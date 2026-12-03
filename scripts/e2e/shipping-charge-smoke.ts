@@ -389,12 +389,13 @@ async function poll(
   client: ChatbotApiHttpClient,
   decisionId: string,
   waitMinutes: number,
+  requirePending = true,
 ): Promise<ShippingChargeDecision | null> {
   const step = '5.poll';
   const deadline = Date.now() + waitMinutes * 60_000;
   let last: string | null = null;
   let errors = 0;
-  let sawPending = false;
+  let sawPending = !requirePending;
   for (;;) {
     try {
       const decision = await client.getShippingChargeDecision(decisionId);
@@ -649,7 +650,10 @@ async function main(): Promise<void> {
   const client = new ChatbotApiHttpClient(new HttpService(axios), config);
 
   // contract-smoke's delivery phone scheme (changes every minute).
-  const runId = Date.now();
+  // Resume mode: RESUME_RUN_ID (the earlier run's runId, which fixes the
+  // phone) + RESUME_DECISION_ID skip steps 2-4 and poll that review.
+  const resumeDecisionId = process.env.RESUME_DECISION_ID;
+  const runId = Number(process.env.RESUME_RUN_ID ?? Date.now());
   const phoneCountryCode = '52';
   const suffix = String(Math.floor(runId / 60_000) % 10_000).padStart(4, '0');
   const phone = `551000${suffix}`;
@@ -681,6 +685,17 @@ async function main(): Promise<void> {
     phone,
     destination,
   };
+  if (resumeDecisionId !== undefined) {
+    skip('2-4', `resume: polling ${resumeDecisionId}`);
+    const resumed = await poll(client, resumeDecisionId, waitMinutes, false);
+    if (!resumed || resumed.status !== 'RESOLVED') {
+      skip('6-7', 'review not RESOLVED');
+      return;
+    }
+    await checkResolution(client, resumed, quoteInput);
+    await ack(client, resumed.id, runId);
+    return;
+  }
   if (!(await quoteReview(client, quoteInput))) {
     skip('3-7', 'the quote is not the review variant');
     return;
