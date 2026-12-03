@@ -61,7 +61,7 @@ Relayed by the backend session (backend `docs/proposals/shipping-support-policy.
 ```
 
 - `review` and `support` come in **every** answer, also PENDING/DENIED, `null` when they do not apply. PENDING/DENIED never carry a non-null `review`.
-- `freeShippingRemainingCents` is optional: an integer > 0, only on a deliverable quote whose `support.policy` is `FREE_OVER_TOTAL` and whose threshold is not met; otherwise omitted.
+- `freeShippingRemainingCents` is optional: an integer > 0, only on a deliverable quote with an unmet `FREE_OVER_TOTAL` rule, with `support` null (the usual case: no support applied yet) or `support.policy` `FREE_OVER_TOTAL`; omitted when another policy wins.
 - **Review variant**: `zoneStatus` FREE, SURCHARGE or CARRIER_ONLY with `quoteId: null`, `expiresAt: null`, zero amounts, `option: null` (also for CARRIER_ONLY, as in PENDING), a non-null `review` and `support: null`. Nothing is stored by the backend; it cannot back a checkout.
 - The chatbot parser (`src/chatbot-api/domain/dtos/shipping-quote.dto.ts`) accepts answers **without** these keys exactly as before (absent = null), so it works before and after the backend emits them. Any other unknown key or value still fails closed, as do `freeShippingRemainingCents` outside a deliverable `FREE_OVER_TOTAL` quote, ≤ 0 or fractional, and a review variant with any amount, quote id, option or support.
 - **Deploy order (mandatory):** deploy the chatbot that accepts the new fields first, then let the backend emit them. A backend that emits them to an older chatbot makes every quote fail closed (the customer is told the shipping could not be calculated).

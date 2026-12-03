@@ -326,13 +326,22 @@ describe('shipping quote response DTO: review and support (S1-S3)', () => {
     expect(normalizeShippingQuoteResponse(body)).toStrictEqual(body);
   });
 
+  it('[S2] accepts freeShippingRemainingCents with support null (no support rule applied yet)', () => {
+    const body = {
+      ...quoteResponse,
+      review: null,
+      support: null,
+      freeShippingRemainingCents: 35000,
+    };
+    expect(normalizeShippingQuoteResponse(body)).toStrictEqual(body);
+  });
+
   it.each([
     ['zero', { support: freeOverTotal, freeShippingRemainingCents: 0 }],
     ['negative', { support: freeOverTotal, freeShippingRemainingCents: -1 }],
     ['fractional', { support: freeOverTotal, freeShippingRemainingCents: 1.5 }],
     ['a string', { support: freeOverTotal, freeShippingRemainingCents: '100' }],
     ['another policy', { support, freeShippingRemainingCents: 100 }],
-    ['a null support', { support: null, freeShippingRemainingCents: 100 }],
     ['no support key', { freeShippingRemainingCents: 100 }],
   ])('[S2] fails closed on freeShippingRemainingCents with %s', (_l, extra) => {
     expect(
