@@ -334,7 +334,17 @@ describe('feed: SHIPPING_CHARGE decisions are known actions (T3 S9; closed STALE
     ],
     ['a negative charge', { ...approve, customerChargeCents: -1 }],
     ['a fractional charge', { ...approve, customerChargeCents: 1.5 }],
-  ])('%s is malformed', (_label, payload) => {
-    expect(parse(payload)).toBeNull();
-  });
+    ['an approval without text', { ...approve, text: undefined }],
+    ['a rejection with a numeric legacyId', { ...reject, legacyId: 7 }],
+  ])(
+    '%s is tolerated as unrecognized: the page still parses (the bot reads the decision by GET)',
+    (_label, payload) => {
+      const page = parse(payload);
+      expect(page).not.toBeNull();
+      expect(page!.items[0]).toMatchObject({
+        type: 'request.answered',
+        payload: { kind: 'unrecognized', raw: payload },
+      });
+    },
+  );
 });

@@ -90,4 +90,4 @@ If something fails, note the message sent, the bot's reply and the time, and che
 ## 5. After deploy
 
 - Tell the backend it can close the legacy receipt `mediaUrl` body and the legacy `chargeCents`/`approvalId` checkout shape.
-- Moving to the real number later only changes `META_PHONE_NUMBER_ID`, `META_ACCESS_TOKEN` (permanent) and drops `META_SANDBOX_RECIPIENT_NORMALIZATION`; then create the `zona_entrega_revisada` and `comprobante_revisado` templates.
+- Moving to the real number later only changes `META_PHONE_NUMBER_ID`, `META_ACCESS_TOKEN` (permanent) and drops `META_SANDBOX_RECIPIENT_NORMALIZATION`; then create the `zona_entrega_revisada`, `comprobante_revisado` and `envio_revisado` templates (body of `envio_revisado` in [minimal shipping](minimal-shipping.md)).

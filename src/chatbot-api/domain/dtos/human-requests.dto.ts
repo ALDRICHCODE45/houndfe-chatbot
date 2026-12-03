@@ -1033,6 +1033,25 @@ const isReplyId = (value: unknown): value is string =>
   typeof value === 'string' && REPLY_ID.test(value);
 
 /** `undefined` = malformed (rejects the page). */
+function parseShippingChargeAnswer(
+  p: Record<string, unknown>,
+  prefix: string | null,
+): RequestAnsweredPayload | undefined {
+  const legacyId = p.legacyId ?? null;
+  if (!isNullableString(legacyId) || !isText(p.text)) return undefined;
+  const common = { kind: 'DECISION' as const, legacyId, text: p.text, prefix };
+  if (p.action === 'REJECT_SHIPPING_CHARGE')
+    return { ...common, subtype: 'SHIPPING_CHARGE', action: p.action };
+  if (p.action === 'APPROVE_SHIPPING_CHARGE' && isCount(p.customerChargeCents))
+    return {
+      ...common,
+      subtype: 'SHIPPING_CHARGE',
+      action: p.action,
+      customerChargeCents: p.customerChargeCents,
+    };
+  return undefined;
+}
+
 function parseAnswered(
   p: Record<string, unknown>,
 ): RequestAnsweredPayload | undefined {
@@ -1069,6 +1088,21 @@ function parseAnswered(
     !KNOWN_ACTIONS[p.subtype]?.includes(p.action)
   )
     return unrecognized();
+
+  // SHIPPING_CHARGE items are informational: the bot reads the decision by
+  // GET /chatbot-api/human-decisions/:id. A malformed one is tolerated as
+  // unrecognized so it can never reject the page and block the feed.
+  if (p.subtype === 'SHIPPING_CHARGE') {
+    const answer = parseShippingChargeAnswer(p, prefix);
+    return (
+      answer ?? {
+        kind: 'unrecognized',
+        text: isText(p.text) ? p.text : null,
+        prefix,
+        raw: p,
+      }
+    );
+  }
 
   const legacyId = p.legacyId ?? null;
   if (!isNullableString(legacyId) || !isText(p.text)) return undefined;
@@ -1141,16 +1175,6 @@ function parseAnswered(
         ...(eta === undefined ? {} : { etaDays: eta }),
       };
     }
-    case 'APPROVE_SHIPPING_CHARGE':
-      if (!isCount(p.customerChargeCents)) return undefined;
-      return {
-        ...common,
-        subtype: 'SHIPPING_CHARGE',
-        action: p.action,
-        customerChargeCents: p.customerChargeCents,
-      };
-    case 'REJECT_SHIPPING_CHARGE':
-      return { ...common, subtype: 'SHIPPING_CHARGE', action: p.action };
     case 'CONFIRM_RECEIPT':
       return { ...common, subtype: 'TRANSFER_RECEIPT', action: p.action };
     case 'REJECT_RECEIPT': {
