@@ -51,6 +51,10 @@ import {
   type DeliveryZoneIntakePort,
   type DeliveryZoneIntakeRequest,
 } from '../../delivery-zones/application/delivery-zone-intake.service';
+import type {
+  ShippingChargeReviewIntakePort,
+  ShippingChargeReviewIntakeRequest,
+} from '../../shipping-charge-reviews/application/shipping-charge-review-intake.service';
 
 export type MinimalShippingRefusal =
   | MinimalOrderIneligibleReason
@@ -73,8 +77,12 @@ export type MinimalShippingResult =
       support?: ShippingSupport | null;
       freeShippingRemainingCents?: number;
     }
-  /** S3: the shipping charge needs a person; nothing was stored. */
-  | { kind: 'shipping_review' }
+  /**
+   * S3: the shipping charge needs a person; no quote was stored. Phase 2 S2:
+   * `registered`/`merged` = the team has the review (the bot tracks it);
+   * `failed` = no review is tracked (phase-1 reply).
+   */
+  | { kind: 'shipping_review'; review: 'registered' | 'merged' | 'failed' }
   | { kind: 'zone_pending'; zipCode: string | null }
   | { kind: 'zone_denied'; zipCode: string | null }
   | MinimalShippingRejection
@@ -264,7 +272,21 @@ export class MinimalShippingService {
     @Inject(DELIVERY_ZONE_INTAKE)
     private readonly zones: DeliveryZoneIntakePort,
     private readonly now: () => number = () => Date.now(),
+    // Phase 2 S2: absent (older wiring, test seams) = phase 1, never registered.
+    private readonly reviews?: ShippingChargeReviewIntakePort,
   ) {}
+
+  /** Phase 2 S2: register the review; never throws, never blocks the reply. */
+  private async registerReview(
+    request: ShippingChargeReviewIntakeRequest,
+  ): Promise<Extract<MinimalShippingResult, { kind: 'shipping_review' }>> {
+    const outcome = this.reviews
+      ? await this.reviews
+          .register(request)
+          .catch(() => ({ kind: 'failed' as const }))
+      : { kind: 'failed' as const };
+    return { kind: 'shipping_review', review: outcome.kind };
+  }
 
   async quote(senderId: string): Promise<MinimalShippingResult> {
     try {
@@ -342,7 +364,21 @@ export class MinimalShippingService {
           );
           if (!committed) return refuse('cart_changed');
         }
-        return { kind: 'shipping_review' };
+        const f =
+          draft.address.kind === 'saved'
+            ? draft.address.snapshot
+            : draft.address.fields;
+        return await this.registerReview({
+          senderId,
+          items: request.data.items,
+          destination: request.data.destination,
+          expectedTotalCents: quote.totalCents,
+          pins: {
+            cartLines: pinLines(quote),
+            destination: minimalShippingDestination(draft.address),
+          },
+          place: { zipCode: f.zipCode, neighborhood: f.neighborhood },
+        });
       }
       const shipping = buildMinimalShippingQuote({
         response,

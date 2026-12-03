@@ -1052,6 +1052,14 @@ export const MINIMAL_SHIPPING_REVIEW_REPLY =
   'El costo de envío de su pedido lo tiene que revisar una persona de nuestro equipo. Si quiere, dígame «hablar con una persona» y el equipo le ayuda; o, si prefiere, puede recoger su pedido en tienda sin costo de envío.';
 
 /**
+ * Shipping support phase 2 S3: the review is registered (or merged) and the
+ * bot writes back when the team decides. No amount, carrier, reason code or
+ * promised time; tú via customer-style pairs (S10).
+ */
+export const MINIMAL_SHIPPING_REVIEW_REGISTERED_REPLY =
+  'El costo de envío de su pedido lo revisa nuestro equipo. Le escribo por aquí en cuanto esté listo.';
+
+/**
  * Server-owned reply for one quote attempt; amounts come only from the
  * backend. A quote is a block (message formatting S2/S3): the «*Envío a
  * domicilio* 🚚» title, the carrier/service line with its cost (names
@@ -1101,7 +1109,10 @@ export function minimalShippingReply(result: MinimalShippingResult): string {
       ].join('\n');
     }
     case 'shipping_review':
-      return MINIMAL_SHIPPING_REVIEW_REPLY;
+      // A failed registration keeps phase 1's reply (a person or pickup).
+      return result.review === 'failed'
+        ? MINIMAL_SHIPPING_REVIEW_REPLY
+        : MINIMAL_SHIPPING_REVIEW_REGISTERED_REPLY;
     case 'zone_pending':
       return `Estamos validando la entrega a ${zipPhrase(result.zipCode)}. Le avisamos por aquí en cuanto quede lista; mientras tanto, si prefiere, puede recoger su pedido en tienda.`;
     case 'zone_denied':

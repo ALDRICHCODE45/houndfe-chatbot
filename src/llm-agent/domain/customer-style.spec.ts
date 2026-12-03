@@ -507,3 +507,16 @@ describe('catalog dead end (L26) tú register', () => {
     );
   });
 });
+
+describe('shipping charge review (phase 2 S3, S10) tú register', () => {
+  const REGISTERED =
+    'El costo de envío de su pedido lo revisa nuestro equipo. Le escribo por aquí en cuanto esté listo.';
+  it('renders the registered-review reply in tú, with no usted leftover', () => {
+    expect(applyCustomerStyle(REGISTERED, style({ register: 'tu' }))).toBe(
+      'El costo de envío de tu pedido lo revisa nuestro equipo. Te escribo por aquí en cuanto esté listo.',
+    );
+  });
+  it('keeps the usted copy byte-identical', () => {
+    expect(applyCustomerStyle(REGISTERED, style())).toBe(REGISTERED);
+  });
+});

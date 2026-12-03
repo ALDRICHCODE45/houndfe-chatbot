@@ -10,6 +10,15 @@ import { LIVE_CONVERSATION_CLIENT } from './domain/live-conversation.port';
 import { SCHEDULING_CLIENT } from './domain/scheduling.port';
 import { ChatbotApiHttpClient } from './infrastructure/chatbot-api-http.client';
 
+/**
+ * DI token for the `ShippingChargeDecisionsClient` port (SHIPPING_CHARGE
+ * review poll, fields-s7.md §7.2), bound to the same HTTP adapter. Declared
+ * here because the port file stays unchanged; the T3 poller injects it.
+ */
+export const SHIPPING_CHARGE_DECISIONS_CLIENT = Symbol(
+  'SHIPPING_CHARGE_DECISIONS_CLIENT',
+);
+
 @Module({
   imports: [HttpModule],
   providers: [
@@ -38,6 +47,10 @@ import { ChatbotApiHttpClient } from './infrastructure/chatbot-api-http.client';
       provide: CUSTOMER_PETS_CLIENT,
       useExisting: ChatbotApiHttpClient,
     },
+    {
+      provide: SHIPPING_CHARGE_DECISIONS_CLIENT,
+      useExisting: ChatbotApiHttpClient,
+    },
   ],
   exports: [
     CHATBOT_API_CLIENT,
@@ -46,6 +59,7 @@ import { ChatbotApiHttpClient } from './infrastructure/chatbot-api-http.client';
     LIVE_CONVERSATION_CLIENT,
     SCHEDULING_CLIENT,
     CUSTOMER_PETS_CLIENT,
+    SHIPPING_CHARGE_DECISIONS_CLIENT,
     ChatbotApiHttpClient,
   ],
 })

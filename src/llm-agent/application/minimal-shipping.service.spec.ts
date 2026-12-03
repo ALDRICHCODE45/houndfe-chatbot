@@ -22,6 +22,10 @@ import { MinimalCartService, parseMinimalCart } from './minimal-cart.service';
 import { MinimalCheckoutService } from './minimal-checkout.service';
 import { MinimalShippingService } from './minimal-shipping.service';
 import { minimalShippingDestination } from '../domain/minimal-shipping';
+import type {
+  ShippingChargeReviewIntakeOutcome,
+  ShippingChargeReviewIntakeRequest,
+} from '../../shipping-charge-reviews/application/shipping-charge-review-intake.service';
 
 const SENDER = '5215550001111';
 const PRODUCT = '11111111-1111-4111-8111-111111111111';
@@ -29,6 +33,7 @@ const CUSTOMER = '22222222-2222-4222-8222-222222222222';
 const ADDRESS = '33333333-3333-4333-8333-333333333333';
 const NOW = Date.parse('2026-11-05T12:00:00.000Z');
 const EXPIRES = '2026-11-05T12:30:00.000Z';
+const REVIEW = 'a1b2c3d4-1111-4222-8333-444455556666';
 const event = (messageId: string) => ({
   receivingPhoneNumberId: '123456789012345',
   senderId: SENDER,
@@ -94,7 +99,8 @@ async function setup(price = 1500) {
   const checkout = new MinimalCheckoutService(client, store);
   const quotes = new FakeShippingQuoteClient();
   const zones = { register: jest.fn<Promise<void>, [unknown]>(async () => undefined) };
-  const service = new MinimalShippingService(store, cart, checkout, quotes, zones, () => NOW);
+  const reviews = { register: jest.fn<Promise<ShippingChargeReviewIntakeOutcome>, [ShippingChargeReviewIntakeRequest]>(async () => ({ kind: 'registered', decisionId: REVIEW, answer: 'CREATED' })) };
+  const service = new MinimalShippingService(store, cart, checkout, quotes, zones, () => NOW, reviews);
   await store.create(SENDER, { lastMessageAt: new Date().toISOString(), data: {
     minimalCart: { items: [{ productId: PRODUCT, quantity: 2, unitPriceCents: price }], idempotencyKey: '', expectedTotalCents: price * 2 },
     legacy: { untouched: true },
@@ -113,7 +119,7 @@ async function setup(price = 1500) {
     if (!ok) throw new Error('fixture CAS failed');
   };
   const stored = async () => parseMinimalCart((await store.get(SENDER))?.data.minimalCart)!.shipping;
-  return { store, api, cart, checkout, quotes, zones, service, confirm, changeCart, stored };
+  return { store, api, cart, checkout, quotes, zones, reviews, service, confirm, changeCart, stored };
 }
 
 // prettier-ignore
@@ -181,22 +187,109 @@ describe('MinimalShippingService (U3: backend-signed quote)', () => {
     expect(h.zones.register).not.toHaveBeenCalled();
   });
 
-  it.each(['FREE', 'SURCHARGE', 'CARRIER_ONLY'] as const)('[S3] a %s review answer drops the earlier quote, keeps the rest of the cart, registers nothing and returns shipping_review', async (zoneStatus) => {
+  const reviewAnswer = (zoneStatus: 'FREE' | 'SURCHARGE' | 'CARRIER_ONLY' = 'CARRIER_ONLY') => backendQuote({
+    zoneStatus, quoteId: null, expiresAt: null, option: null, eta: { days: null, reason: null },
+    costCents: 0, creditCents: 0, customerChargeCents: 0,
+    review: { type: 'SHIPPING_CHARGE', reasonCode: 'SUPPORT_OVER_LIMIT' }, support: null,
+  });
+
+  it.each(['FREE', 'SURCHARGE', 'CARRIER_ONLY'] as const)('[S3 phase 1] a %s review answer drops the earlier quote, keeps the rest of the cart, registers no zone and returns shipping_review', async (zoneStatus) => {
     const h = await setup(); await h.confirm();
-    h.quotes.enqueue(backendQuote()).enqueue(backendQuote({
-      zoneStatus, quoteId: null, expiresAt: null, option: null, eta: { days: null, reason: null },
-      costCents: 0, creditCents: 0, customerChargeCents: 0,
-      review: { type: 'SHIPPING_CHARGE', reasonCode: 'SUPPORT_OVER_LIMIT' }, support: null,
-    }));
+    h.quotes.enqueue(backendQuote()).enqueue(reviewAnswer(zoneStatus));
     await h.service.quote(SENDER);
     const before = structuredClone((await h.store.get(SENDER))!.data.minimalCart) as Record<string, unknown>;
     expect(before).toHaveProperty('shipping');
     const rest = { ...before };
     delete rest.shipping;
-    expect(await h.service.quote(SENDER)).toEqual({ kind: 'shipping_review' });
+    expect(await h.service.quote(SENDER)).toEqual({ kind: 'shipping_review', review: 'registered' });
     // The earlier deliverable quote must not back an order the owner's limit sends to review.
     expect((await h.store.get(SENDER))!.data.minimalCart).toStrictEqual(rest);
     expect(h.zones.register).not.toHaveBeenCalled();
+  });
+
+  it('[S2 phase 1] a review answer with no earlier quote stores nothing', async () => {
+    const h = await setup(); await h.confirm();
+    h.quotes.enqueue(reviewAnswer());
+    const before = structuredClone((await h.store.get(SENDER))!.data.minimalCart);
+    const commit = jest.spyOn(h.store, 'commitMinimalCart');
+    expect(await h.service.quote(SENDER)).toEqual({ kind: 'shipping_review', review: 'registered' });
+    expect(commit).not.toHaveBeenCalled();
+    expect((await h.store.get(SENDER))!.data.minimalCart).toStrictEqual(before);
+  });
+
+  it('[S2] a review answer registers the review once with the cart pins, the saved destination and the place for the summary', async () => {
+    const h = await setup(); await h.confirm();
+    h.quotes.enqueue(reviewAnswer());
+    await h.service.quote(SENDER);
+    expect(h.reviews.register).toHaveBeenCalledTimes(1);
+    expect(h.reviews.register).toHaveBeenCalledWith({
+      senderId: SENDER,
+      items: [{ productId: PRODUCT, quantity: 2 }],
+      destination: { shippingAddressId: ADDRESS },
+      expectedTotalCents: 3000,
+      pins: {
+        cartLines: [{ productId: PRODUCT, quantity: 2, unitPriceCents: 1500, finalPriceCents: 3000 }],
+        destination: { kind: 'saved', addressId: ADDRESS, version: address.version },
+      },
+      place: { zipCode: '06000', neighborhood: 'Centro' },
+    });
+  });
+
+  it('[S2] a NEW address review sends the four loose fields', async () => {
+    const h = await setup(); await h.confirm();
+    await h.checkout.updateDetails(SENDER, { ...address, zipCode: '55635', firstName: null, lastName: null, useNewAddress: true });
+    const offer = await h.checkout.prepareConfirmation(SENDER, event('r1')); offer.onSent?.();
+    await h.checkout.consume({ senderId: SENDER, text: 'SÍ', inboundEvent: event('r2') });
+    h.quotes.enqueue(reviewAnswer());
+    await h.service.quote(SENDER);
+    const sent = h.reviews.register.mock.calls[0][0];
+    expect(sent.destination).toEqual({ zipCode: '55635', state: 'Ciudad de México', municipality: 'Cuauhtémoc', neighborhood: 'Centro' });
+    expect(sent.place).toEqual({ zipCode: '55635', neighborhood: 'Centro' });
+    expect(sent.pins.destination.kind).toBe('new');
+  });
+
+  it('[S2] a MERGED review returns review merged', async () => {
+    const h = await setup(); await h.confirm();
+    h.reviews.register.mockResolvedValueOnce({ kind: 'merged', decisionId: REVIEW });
+    h.quotes.enqueue(reviewAnswer());
+    expect(await h.service.quote(SENDER)).toEqual({ kind: 'shipping_review', review: 'merged' });
+  });
+
+  it('[S3] a failed registration returns review failed', async () => {
+    const h = await setup(); await h.confirm();
+    h.reviews.register.mockResolvedValueOnce({ kind: 'failed', reason: 'customer_open_limit' });
+    h.quotes.enqueue(reviewAnswer());
+    expect(await h.service.quote(SENDER)).toEqual({ kind: 'shipping_review', review: 'failed' });
+  });
+
+  it('[S2] a throwing intake never blocks the reply (review failed)', async () => {
+    const h = await setup(); await h.confirm();
+    h.reviews.register.mockRejectedValueOnce(new Error('down'));
+    h.quotes.enqueue(reviewAnswer());
+    expect(await h.service.quote(SENDER)).toEqual({ kind: 'shipping_review', review: 'failed' });
+  });
+
+  it('[S2] without the intake wired the review answer is review failed (phase 1 reply)', async () => {
+    const h = await setup(); await h.confirm();
+    const bare = new MinimalShippingService(h.store, h.cart, h.checkout, h.quotes, h.zones, () => NOW);
+    h.quotes.enqueue(reviewAnswer());
+    expect(await bare.quote(SENDER)).toEqual({ kind: 'shipping_review', review: 'failed' });
+  });
+
+  it('[S2] a cart CAS lost while dropping the earlier quote registers nothing', async () => {
+    const h = await setup(); await h.confirm();
+    h.quotes.enqueue(backendQuote()).enqueue(reviewAnswer());
+    await h.service.quote(SENDER);
+    jest.spyOn(h.store, 'commitMinimalCart').mockResolvedValueOnce(false);
+    expect(await h.service.quote(SENDER)).toEqual({ kind: 'refused', reason: 'cart_changed' });
+    expect(h.reviews.register).not.toHaveBeenCalled();
+  });
+
+  it.each(['FREE', 'PENDING', 'DENIED'] as const)('[S2] a %s quote registers no review', async (zoneStatus) => {
+    const h = await setup(); await h.confirm();
+    h.quotes.enqueue(zoneStatus === 'FREE' ? backendQuote({ zoneStatus, option: null }) : undeliverable(zoneStatus));
+    await h.service.quote(SENDER);
+    expect(h.reviews.register).not.toHaveBeenCalled();
   });
 
   it('[S4] stores and returns support and freeShippingRemainingCents', async () => {

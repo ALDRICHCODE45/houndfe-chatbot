@@ -387,6 +387,11 @@ const TU_PHRASES: ReadonlyArray<readonly [string, string]> = [
   ['Se lo tenemos apartado', 'Te lo tenemos apartado'],
   ['se lo tenemos apartado', 'te lo tenemos apartado'],
   ['Le aviso en cuanto llegue', 'Te aviso en cuanto llegue'],
+  // Shipping support phase 2 S3: the registered SHIPPING_CHARGE review.
+  [
+    'Le escribo por aquí en cuanto esté listo.',
+    'Te escribo por aquí en cuanto esté listo.',
+  ],
   ['le aviso en cuanto llegue', 'te aviso en cuanto llegue'],
   // Restock backorder T5b (S6): confirm, checkout refusals and reschedule.
   [
