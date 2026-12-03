@@ -12,10 +12,11 @@ Phase 1 only: accept and show the new fields. The SHIPPING_CHARGE human-decision
 - S7. Docs: `docs/contracts/shipping-quotes.md` and `docs/minimal-shipping.md` describe the new fields, the review variant reply and the mandatory deploy order (chatbot accepts → backend emits).
 
 ## Tasks
-- T1 [S1-S7] Accept review/support/freeShippingRemainingCents, review reply, label + upsell display, docs. Route: gentle-ai-worker (context backstop) + parent fix. Commit: —
+- T1 [S1-S7] Accept review/support/freeShippingRemainingCents, review reply, label + upsell display, docs. Route: gentle-ai-worker (context backstop) + parent fix. Commit: a011caa (single slice, 883 authored lines incl. tests/docs: one behavior, kept together).
 
 ## Log
 - L1 (2026-12-03, user): chose «Fase 1 ahora (recomendado)»: "Un cambio chico: el bot acepta review/support, sigue leyendo las cotizaciones viejas y muestra el texto del apoyo. Si llega una cotización en revisión, le avisa al cliente y le ofrece hablar con una persona, sin abrir todavía el circuito de aprobación."
 - L3 (2026-12-03, parent decision on worker q1/q2): S5 label also travels through minimal-order.service.ts and the order-confirmation gate schema (optional key, old persisted summaries stay valid); S6 upsell also printed in the summary (worker option b) and gets the tú pair in customer-style.ts.
 - L4 (2026-12-03): T1 worker done (related 5803 passed); full suite 12837 passed; verify PASS S1-S7 with risks (a) earlier deliverable quote survives a review answer → fixed by parent (RED 3 failed → GREEN, related 2218 passed), (b) tú conversion touches support.label → accepted limit, (c) FREE + upsell → backend never sends it, accepted.
 - L2 (2026-12-03, backend v1 §11): upsell approved; escalation limits start EMPTY (no review until the owner configures amounts); backend slices 4 (review/support/freeShippingRemainingCents) and 5 (SHIPPING_CHARGE) wait for the chatbot's confirmation that acceptance is deployed.
+- L5 (2026-12-03): committed a011caa on feat/shipping-support-phase1. Native review (escalated item 3) unavailable: assess failed with package-local-binary-missing; not retried. Independent verify PASS (L4) stands. Feature closed pending merge/deploy by owner; then confirm deploy step 2 to backend.
