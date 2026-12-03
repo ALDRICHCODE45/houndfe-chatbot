@@ -213,6 +213,18 @@ export function isShippingQuoteReview(
   );
 }
 
+/**
+ * Shared with the SHIPPING_CHARGE review contract
+ * (human-decisions-shipping-charge.dto.ts): its approval carries the same
+ * option/eta/amount fields and must convert into a quote this file accepts.
+ */
+export const ShippingQuoteOptionSchema = option;
+export const ShippingQuoteEtaSchema = eta;
+export const ShippingReviewReasonCodeSchema = review.shape.reasonCode;
+export const ShippingCentsSchema = cents;
+/** Canonical `toISOString()` instant. */
+export const ShippingInstantSchema = instant;
+
 /** Strict parse; any unknown value or key yields `null` (fail closed). */
 export function normalizeShippingQuoteResponse(
   body: unknown,

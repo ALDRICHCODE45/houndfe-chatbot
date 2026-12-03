@@ -9,6 +9,7 @@ import type {
   ReadFeedOptions,
   ReadFeedResult,
 } from '../../chatbot-api/domain/dtos/human-requests.dto';
+import { parseFeedPage } from '../../chatbot-api/domain/dtos/human-requests.dto';
 import type { FeedConsumerLock } from '../domain/human-request-feed';
 import {
   REF,
@@ -161,6 +162,43 @@ describe('HumanRequestFeedConsumer', () => {
       { after: '000000000000', limit: 50, waitSeconds: 25 },
     ]);
     expect(accepted).toEqual(['a', 'b']);
+    await expect(store.readCursor()).resolves.toBe('000000000002');
+  });
+
+  // shipping-charge-review S9: a SHIPPING_CHARGE decision never breaks the page.
+  it('a page with a SHIPPING_CHARGE APPROVE decision is handled and the cursor moves', async () => {
+    const parsed = parseFeedPage({
+      items: [
+        {
+          cursor: '000000000001',
+          deliveryId: 'sc',
+          type: 'request.answered',
+          requestId: 'req-sc',
+          conversationRef: REF,
+          notBefore: null,
+          expiresAt: null,
+          payload: {
+            kind: 'DECISION',
+            subtype: 'SHIPPING_CHARGE',
+            action: 'APPROVE_SHIPPING_CHARGE',
+            legacyId: 'review-1',
+            text: 'Revisamos el envío de su pedido: el cargo de envío es de $90.00 MXN.',
+            prefix: null,
+            customerChargeCents: 9000,
+          },
+        },
+      ],
+      nextCursor: '000000000001',
+    });
+    expect(parsed).not.toBeNull();
+    const { store, accepted, consumer } = build([
+      page([...parsed!.items, cancelledItem('b')], '000000000002'),
+    ]);
+    await expect(consumer.runOnce()).resolves.toEqual({
+      kind: 'page',
+      items: 2,
+    });
+    expect(accepted).toEqual(['sc', 'b']);
     await expect(store.readCursor()).resolves.toBe('000000000002');
   });
 
