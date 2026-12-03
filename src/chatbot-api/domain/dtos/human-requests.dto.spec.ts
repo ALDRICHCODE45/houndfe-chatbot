@@ -263,7 +263,7 @@ describe('parseShippingChargeCreated (201/200/MERGED + legacy)', () => {
   });
 });
 
-describe('feed: SHIPPING_CHARGE decisions stay unrecognized (closed STALE downstream)', () => {
+describe('feed: SHIPPING_CHARGE decisions are known actions (T3 S9; closed STALE as LEGACY_PATH_DELIVERS downstream)', () => {
   const item = (payload: Record<string, unknown>) => ({
     cursor: '000000000010',
     deliveryId: 'b1c00000-1111-4222-8333-444455556666',
@@ -274,34 +274,67 @@ describe('feed: SHIPPING_CHARGE decisions stay unrecognized (closed STALE downst
     expiresAt: null,
     payload,
   });
+  const approve = {
+    kind: 'DECISION',
+    subtype: 'SHIPPING_CHARGE',
+    action: 'APPROVE_SHIPPING_CHARGE',
+    legacyId: REVIEW,
+    text: 'Revisamos el envío de su pedido: el cargo de envío es de $90.00 MXN.',
+    prefix: null,
+    customerChargeCents: 9000,
+  };
+  const reject = {
+    kind: 'DECISION',
+    subtype: 'SHIPPING_CHARGE',
+    action: 'REJECT_SHIPPING_CHARGE',
+    legacyId: REVIEW,
+    text: 'Revisamos el envío de su pedido y por ahora no podemos ajustar el cargo de envío.',
+    prefix: null,
+  };
+  const parse = (payload: Record<string, unknown>) =>
+    parseFeedPage({ items: [item(payload)], nextCursor: '000000000010' });
 
-  it.each([
-    {
-      kind: 'DECISION',
-      subtype: 'SHIPPING_CHARGE',
-      action: 'APPROVE_SHIPPING_CHARGE',
-      legacyId: REVIEW,
-      text: 'Revisamos el envío de su pedido: el cargo de envío es de $90.00 MXN.',
-      prefix: null,
-      customerChargeCents: 9000,
-    },
-    {
+  it('parses APPROVE_SHIPPING_CHARGE with its customer charge', () => {
+    expect(parse(approve)!.items[0]).toMatchObject({
+      type: 'request.answered',
+      payload: {
+        kind: 'DECISION',
+        subtype: 'SHIPPING_CHARGE',
+        action: 'APPROVE_SHIPPING_CHARGE',
+        legacyId: REVIEW,
+        text: approve.text,
+        prefix: null,
+        customerChargeCents: 9000,
+      },
+    });
+  });
+
+  it('parses a free approval (charge 0)', () => {
+    expect(
+      parse({ ...approve, customerChargeCents: 0 })!.items[0],
+    ).toMatchObject({ payload: { kind: 'DECISION', customerChargeCents: 0 } });
+  });
+
+  it('parses REJECT_SHIPPING_CHARGE without money', () => {
+    const payload = (parse(reject)!.items[0] as { payload: object }).payload;
+    expect(payload).toEqual({
       kind: 'DECISION',
       subtype: 'SHIPPING_CHARGE',
       action: 'REJECT_SHIPPING_CHARGE',
       legacyId: REVIEW,
-      text: 'Revisamos el envío de su pedido y por ahora no podemos ajustar el cargo de envío.',
+      text: reject.text,
       prefix: null,
-    },
-  ])('parses $action without rejecting the page', (payload) => {
-    const page = parseFeedPage({
-      items: [item(payload)],
-      nextCursor: '000000000010',
     });
-    expect(page).not.toBeNull();
-    expect(page!.items[0]).toMatchObject({
-      type: 'request.answered',
-      payload: { kind: 'unrecognized', text: payload.text, raw: payload },
-    });
+  });
+
+  it.each([
+    [
+      'an approval without a charge',
+      { ...approve, customerChargeCents: undefined },
+    ],
+    ['a negative charge', { ...approve, customerChargeCents: -1 }],
+    ['a fractional charge', { ...approve, customerChargeCents: 1.5 }],
+  ])('%s is malformed', (_label, payload) => {
+    expect(parse(payload)).toBeNull();
   });
 });

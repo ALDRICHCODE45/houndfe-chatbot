@@ -75,7 +75,12 @@ export interface ShippingChargeReviewRequesterRow {
   providerMessageId: string | null;
   providerAcceptedObservedAt: string | null;
   notifiedAt: string | null;
-  /** Outcome the backend acknowledged (STALE: the cart changed, §7.3). */
+  /**
+   * Outcome the backend acknowledged (STALE: the cart changed, §7.3). While
+   * the row is NOTIFIED with `ackedAt: null`, `'STALE'` is the planned ACK:
+   * the approval notice was accepted but the cart changed (S6), so the ACK
+   * is STALE instead of PROVIDER_ACCEPTED (kept durable for the retries).
+   */
   ackOutcome: RestockApplicationOutcomeCode | null;
   ackedAt: string | null;
   createdAt: string;
@@ -162,6 +167,29 @@ export interface ShippingChargeReviewRequesterStore {
 export const SHIPPING_CHARGE_REVIEW_REQUESTER_STORE = Symbol(
   'SHIPPING_CHARGE_REVIEW_REQUESTER_STORE',
 );
+
+/**
+ * Chatbot-owned utility template for notices outside the 24 h window (the
+ * owner creates it; Meta approves it). Body (es_MX, no parameters): «Hola,
+ * nuestro equipo ya revisó el costo de envío de su pedido. Escríbanos por
+ * aquí y le mostramos cómo continuar.»
+ */
+export const SHIPPING_CHARGE_REVIEW_TEMPLATE = Object.freeze({
+  templateName: 'envio_revisado',
+  languageCode: 'es_MX',
+});
+
+/** S5: the approval notice before the order summary (resumed checkout). */
+export const SHIPPING_CHARGE_REVIEW_RESUMED_TEXT =
+  '¡Listo! Nuestro equipo revisó el costo de envío de su pedido.';
+
+/** S6: approved, but the checkout cannot resume by itself. */
+export const SHIPPING_CHARGE_REVIEW_APPROVED_TEXT =
+  '¡Listo! Nuestro equipo revisó el costo de envío de su pedido. Pídame de nuevo el envío y le muestro el costo.';
+
+/** S7: the staff rejected the charge; store pickup or a person. */
+export const SHIPPING_CHARGE_REVIEW_REJECTED_TEXT =
+  'Nuestro equipo revisó su pedido y no podemos enviarlo con ese costo. Si quiere, puede recogerlo en tienda sin costo de envío, o dígame «hablar con una persona» y el equipo le ayuda.';
 
 /** Contract: the wrapper `summary` is 1..140 chars, no control characters. */
 export const SHIPPING_CHARGE_REVIEW_SUMMARY_MAX_LENGTH = 140;

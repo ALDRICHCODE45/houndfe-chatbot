@@ -519,4 +519,23 @@ describe('shipping charge review (phase 2 S3, S10) tú register', () => {
   it('keeps the usted copy byte-identical', () => {
     expect(applyCustomerStyle(REGISTERED, style())).toBe(REGISTERED);
   });
+
+  // Phase 2 S5-S7 (T3): the outcome notices.
+  it.each([
+    [
+      '¡Listo! Nuestro equipo revisó el costo de envío de su pedido.',
+      '¡Listo! Nuestro equipo revisó el costo de envío de tu pedido.',
+    ],
+    [
+      '¡Listo! Nuestro equipo revisó el costo de envío de su pedido. Pídame de nuevo el envío y le muestro el costo.',
+      '¡Listo! Nuestro equipo revisó el costo de envío de tu pedido. Pídeme de nuevo el envío y te muestro el costo.',
+    ],
+    [
+      'Nuestro equipo revisó su pedido y no podemos enviarlo con ese costo. Si quiere, puede recogerlo en tienda sin costo de envío, o dígame «hablar con una persona» y el equipo le ayuda.',
+      'Nuestro equipo revisó tu pedido y no podemos enviarlo con ese costo. Si quieres, puedes recogerlo en tienda sin costo de envío, o dime «hablar con una persona» y el equipo te ayuda.',
+    ],
+  ])('renders %j in tú and keeps it byte-identical for usted', (usted, tu) => {
+    expect(applyCustomerStyle(usted, style({ register: 'tu' }))).toBe(tu);
+    expect(applyCustomerStyle(usted, style())).toBe(usted);
+  });
 });

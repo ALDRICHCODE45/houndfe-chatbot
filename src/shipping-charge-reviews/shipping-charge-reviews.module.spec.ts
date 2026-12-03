@@ -3,9 +3,14 @@ import { ConfigService } from '@nestjs/config';
 import {
   HUMAN_REQUESTS_CLIENT,
   CHATBOT_API_CLIENT,
+  SHIPPING_CHARGE_DECISIONS_CLIENT,
 } from '../chatbot-api/domain/chatbot-api.client';
-import { SHIPPING_CHARGE_DECISIONS_CLIENT } from '../chatbot-api/chatbot-api.module';
 import { ChatbotApiHttpClient } from '../chatbot-api/infrastructure/chatbot-api-http.client';
+import { HandoffModeService } from '../conversation/application/handoff-mode.service';
+import { WHATSAPP_SENDER } from '../whatsapp/domain/whatsapp-sender.port';
+import { MetaWhatsappSender } from '../whatsapp/infrastructure/meta-whatsapp.sender';
+import { ShippingChargeReviewResumeRegistry } from './domain/shipping-charge-review-resume';
+import { ShippingChargeReviewRuntime } from './shipping-charge-review.runtime';
 import { DatabaseModule } from '../database/database.module';
 import { PG_POOL } from '../database/postgres-pool.provider';
 import {
@@ -44,6 +49,10 @@ describe('ShippingChargeReviewsModule wiring (phase 2 S2)', () => {
       .useValue(http)
       .overrideProvider(CHATBOT_API_CLIENT)
       .useValue(http)
+      .overrideProvider(MetaWhatsappSender)
+      .useValue({})
+      .overrideProvider(WHATSAPP_SENDER)
+      .useValue({ sendText: jest.fn(), sendTemplate: jest.fn() })
       .compile();
     expect(moduleRef.get(SHIPPING_CHARGE_REVIEW_INTAKE)).toBeInstanceOf(
       ShippingChargeReviewIntakeService,
@@ -55,6 +64,19 @@ describe('ShippingChargeReviewsModule wiring (phase 2 S2)', () => {
     expect(
       moduleRef.get(SHIPPING_CHARGE_DECISIONS_CLIENT, { strict: false }),
     ).toBe(http);
+    // T3: the runtime gets the shared HandoffModeService and the registry
+    // the LLM agent module registers its resumer in.
+    const runtime = moduleRef.get(ShippingChargeReviewRuntime, {
+      strict: false,
+    });
+    const handoff = moduleRef.get(HandoffModeService, { strict: false });
+    expect(handoff).toBeInstanceOf(HandoffModeService);
+    // SAFETY: test-only introspection of private constructor fields.
+    const fields = runtime as unknown as { handoff: unknown; resume: unknown };
+    expect(fields.handoff).toBe(handoff);
+    expect(fields.resume).toBe(
+      moduleRef.get(ShippingChargeReviewResumeRegistry),
+    );
     expect(fakePool.connect).not.toHaveBeenCalled();
     expect(fakePool.query).not.toHaveBeenCalled();
     await moduleRef.close();

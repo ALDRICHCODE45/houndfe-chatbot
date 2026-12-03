@@ -257,6 +257,22 @@ export type DeliveryZoneAnswer = DecisionCommon & {
   etaDays?: number;
 };
 
+/**
+ * SHIPPING_CHARGE (fields-s7.md §7.4): informational only. The bot reads the
+ * approved quote from §7.2 (its own poller notifies the customer), so the
+ * delivery closes this item STALE as LEGACY_PATH_DELIVERS.
+ */
+export type ShippingChargeAnswer = DecisionCommon & {
+  subtype: 'SHIPPING_CHARGE';
+} & (
+    | {
+        action: 'APPROVE_SHIPPING_CHARGE';
+        /** Integer ≥ 0; `0` = free shipping. */
+        customerChargeCents: number;
+      }
+    | { action: 'REJECT_SHIPPING_CHARGE' }
+  );
+
 export type TransferReceiptAnswer = DecisionCommon & {
   subtype: 'TRANSFER_RECEIPT';
 } & (
@@ -299,6 +315,7 @@ export type RequestAnsweredPayload =
   | RestockAnswer
   | ExpirationAnswer
   | DeliveryZoneAnswer
+  | ShippingChargeAnswer
   | TransferReceiptAnswer
   | ClarificationAnswer
   | UnrecognizedAnswer;
@@ -1006,6 +1023,7 @@ const KNOWN_ACTIONS: Record<string, readonly string[]> = {
   RESTOCK: ['PROVIDE_RESTOCK_ESTIMATE', 'REPORT_RESTOCK_ESTIMATE_UNAVAILABLE'],
   EXPIRATION: ['PROVIDE_EXPIRATION_TEXT', 'REPORT_EXPIRATION_UNAVAILABLE'],
   DELIVERY_ZONE: ['APPROVE_DELIVERY_ZONE', 'REJECT_DELIVERY_ZONE'],
+  SHIPPING_CHARGE: ['APPROVE_SHIPPING_CHARGE', 'REJECT_SHIPPING_CHARGE'],
   TRANSFER_RECEIPT: ['CONFIRM_RECEIPT', 'REJECT_RECEIPT'],
 };
 
@@ -1123,6 +1141,16 @@ function parseAnswered(
         ...(eta === undefined ? {} : { etaDays: eta }),
       };
     }
+    case 'APPROVE_SHIPPING_CHARGE':
+      if (!isCount(p.customerChargeCents)) return undefined;
+      return {
+        ...common,
+        subtype: 'SHIPPING_CHARGE',
+        action: p.action,
+        customerChargeCents: p.customerChargeCents,
+      };
+    case 'REJECT_SHIPPING_CHARGE':
+      return { ...common, subtype: 'SHIPPING_CHARGE', action: p.action };
     case 'CONFIRM_RECEIPT':
       return { ...common, subtype: 'TRANSFER_RECEIPT', action: p.action };
     case 'REJECT_RECEIPT': {

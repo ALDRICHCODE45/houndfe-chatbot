@@ -392,6 +392,8 @@ const TU_PHRASES: ReadonlyArray<readonly [string, string]> = [
     'Le escribo por aquí en cuanto esté listo.',
     'Te escribo por aquí en cuanto esté listo.',
   ],
+  // Phase 2 S7 (T3): the rejected-review notice.
+  ['Si quiere, puede recogerlo', 'Si quieres, puedes recogerlo'],
   ['le aviso en cuanto llegue', 'te aviso en cuanto llegue'],
   // Restock backorder T5b (S6): confirm, checkout refusals and reschedule.
   [

@@ -56,6 +56,8 @@ import {
 } from '../shipping-charge-reviews/application/shipping-charge-review-intake.service';
 import { DeliveryZoneResumeRegistry } from '../delivery-zones/domain/delivery-zone-resume';
 import { MinimalZoneResumeService } from './application/minimal-zone-resume.service';
+import { ShippingChargeReviewResumeRegistry } from '../shipping-charge-reviews/domain/shipping-charge-review-resume';
+import { MinimalShippingReviewResumeService } from './application/minimal-shipping-review-resume.service';
 import {
   DELIVERY_ZONE_INTAKE,
   type DeliveryZoneIntakePort,
@@ -237,6 +239,26 @@ import { composeSaleFlowSystemPrompt } from '../sale-flow/domain/sale-flow-instr
           shipping,
           order,
         );
+        registry.register(resume);
+        return resume;
+      },
+    },
+    {
+      // Phase 2 S5: an approved SHIPPING_CHARGE review resumes the checkout.
+      // The shipping-charge runtime (imported here, not the reverse) resolves
+      // it through the registry at call time.
+      provide: MinimalShippingReviewResumeService,
+      inject: [
+        MinimalShippingService,
+        MinimalOrderService,
+        ShippingChargeReviewResumeRegistry,
+      ],
+      useFactory: (
+        shipping: MinimalShippingService,
+        order: MinimalOrderService,
+        registry: ShippingChargeReviewResumeRegistry,
+      ) => {
+        const resume = new MinimalShippingReviewResumeService(shipping, order);
         registry.register(resume);
         return resume;
       },

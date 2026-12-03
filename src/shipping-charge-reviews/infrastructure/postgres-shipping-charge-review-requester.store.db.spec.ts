@@ -10,6 +10,12 @@ import {
   type ShippingChargeReviewRequesterRow,
 } from '../domain/shipping-charge-review-requester';
 import { PostgresShippingChargeReviewRequesterStore } from './postgres-shipping-charge-review-requester.store';
+import { FakeShippingChargeClient } from '../../chatbot-api/infrastructure/fake-shipping-charge.client';
+import {
+  ShippingChargeReviewNotifier,
+  type ShippingChargeReviewNotifierPorts,
+} from '../application/shipping-charge-review-notifier';
+import { ShippingChargeReviewPoller } from '../application/shipping-charge-review-poller';
 
 const ddescribe =
   process.env.RUN_DOCKER_TESTS === '1' ? describe : describe.skip;
@@ -224,6 +230,155 @@ ddescribe('shipping charge review requester store (real PostgreSQL)', () => {
     expect(
       await store.transition(ids[1], 'PENDING', { status: 'CLOSED' }),
     ).toMatchObject({ status: 'CLOSED' });
+  });
+
+  describe('T3 poller + notifier over the real table (S4)', () => {
+    const NOW = new Date('2026-12-03T18:05:00.000Z');
+    const approvedResolution = {
+      source: 'REVIEW' as const,
+      outcome: 'APPROVED' as const,
+      resolvedAt: '2026-12-03T18:00:00.000Z',
+      zoneStatus: 'FREE' as const,
+      quoteId: 'shq_1',
+      expiresAt: '2026-12-03T19:00:00.000Z',
+      costCents: 0,
+      creditCents: 0,
+      customerChargeCents: 0,
+      currency: 'MXN' as const,
+      option: null,
+      eta: { days: 2, reason: null },
+      support: null,
+    };
+    const pending = {
+      id: decisions[0],
+      sourceRequestId: ids[0],
+      type: 'SHIPPING_CHARGE' as const,
+      status: 'PENDING' as const,
+      version: 1 as const,
+      createdAt: CREATED,
+      decisionId: decisions[0],
+      snapshot: {
+        branchName: null,
+        reasonCode: 'ORDER_OVER_LIMIT' as const,
+        expectedTotalCents: 120000,
+        items: [{ productId: PRODUCT, variantId: null, quantity: 2 }],
+        destination: { shippingAddressId: ADDRESS },
+      },
+      resolution: null,
+      applyBefore: null,
+    };
+    const harness = (
+      client: FakeShippingChargeClient,
+      sendText: jest.Mock,
+      resume: ShippingChargeReviewNotifierPorts['resumeCheckout'],
+    ) => {
+      let attempt = 0;
+      const ports = {
+        getShippingChargeDecision: (id: string) =>
+          client.getShippingChargeDecision(id),
+        recordRestockApplicationOutcome: (
+          id: string,
+          request: Parameters<
+            ShippingChargeReviewNotifierPorts['recordRestockApplicationOutcome']
+          >[1],
+        ) => client.recordRestockApplicationOutcome(id, request),
+        sendText,
+        sendTemplate: jest.fn(),
+        readLatest: () =>
+          Promise.resolve({
+            kind: 'found',
+            observation: {
+              senderId: SENDER,
+              receivingPhoneNumberId: 'p',
+              messageId: 'wamid.in',
+              providerTimestampSeconds: String(
+                Math.floor(NOW.getTime() / 1000) - 60,
+              ),
+              observedAt: NOW.toISOString(),
+            },
+          }),
+        resumeCheckout: resume,
+      } as unknown as ShippingChargeReviewNotifierPorts;
+      return new ShippingChargeReviewNotifier(
+        store,
+        ports,
+        'p',
+        () => NOW,
+        () => `00000000-0000-4000-8000-${String(++attempt).padStart(12, '0')}`,
+      );
+    };
+
+    it('polls PENDING, resolves after a restart, sends once across two workers and ACKs the planned STALE', async () => {
+      await store.insertOrGet(row(ids[0], { lastPolledAt: null }));
+      const client = new FakeShippingChargeClient();
+      const sendText = jest
+        .fn()
+        .mockResolvedValue({ providerMessageId: 'wamid.t1' });
+      const stale = () => Promise.resolve({ kind: 'stale' as const });
+      // Boot 1: the review is still PENDING.
+      client.enqueueDecision(pending);
+      await new ShippingChargeReviewPoller(
+        store,
+        harness(client, sendText, stale),
+        {},
+        () => NOW,
+      ).tick();
+      expect(
+        await store.listDue(
+          NOW.toISOString(),
+          10,
+          DEFAULT_SHIPPING_CHARGE_REVIEW_POLL_POLICY,
+        ),
+      ).toEqual([]);
+      // Boot 2 (restart, two workers): resolved APPROVED, cart changed.
+      const later = new Date(NOW.getTime() + 60_000);
+      client.enqueueDecision({
+        ...pending,
+        status: 'RESOLVED',
+        version: 2,
+        resolution: approvedResolution,
+        applyBefore: '2026-12-04T18:00:00.000Z',
+      } as never);
+      client.enqueueAck({
+        id: decisions[0],
+        version: 2,
+        attemptId: '00000000-0000-4000-8000-000000000001',
+        outcome: 'STALE',
+        ackReceivedAt: NOW.toISOString(),
+      });
+      const workers = [0, 1].map(
+        () =>
+          new ShippingChargeReviewPoller(
+            store,
+            harness(client, sendText, stale),
+            {},
+            () => later,
+          ),
+      );
+      await Promise.all(workers.map((worker) => worker.tick()));
+      expect(sendText).toHaveBeenCalledTimes(1);
+      expect(client.ackCalls.map((call) => call.request)).toEqual([
+        {
+          attemptId: '00000000-0000-4000-8000-000000000001',
+          expectedResolutionVersion: 2,
+          outcome: 'STALE',
+        },
+      ]);
+      const { rows } = await pool.query<{
+        status: string;
+        delivery_outcome: string;
+        ack_outcome: string;
+      }>(
+        'SELECT status, delivery_outcome, ack_outcome FROM shipping_charge_review_requesters',
+      );
+      expect(rows).toEqual([
+        {
+          status: 'CLOSED',
+          delivery_outcome: 'PROVIDER_ACCEPTED',
+          ack_outcome: 'STALE',
+        },
+      ]);
+    });
   });
 
   it('rejects a summary over 140 chars and a malformed pins key (CHECK)', async () => {

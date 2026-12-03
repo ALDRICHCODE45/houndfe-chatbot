@@ -242,6 +242,11 @@ export interface ShippingChargeDecisionsClient {
   ): Promise<ShippingChargeDecision>;
 }
 
+/** DI token for `ShippingChargeDecisionsClient`, bound to the HTTP adapter. */
+export const SHIPPING_CHARGE_DECISIONS_CLIENT = Symbol(
+  'SHIPPING_CHARGE_DECISIONS_CLIENT',
+);
+
 export const HUMAN_REQUESTS_CLIENT = Symbol('HUMAN_REQUESTS_CLIENT');
 
 /**

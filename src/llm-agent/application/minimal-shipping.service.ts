@@ -35,8 +35,10 @@ import {
 import {
   buildMinimalPickup,
   buildMinimalShippingQuote,
+  isMinimalPickup,
   minimalShippingDestination,
   type MinimalShippingCartLine,
+  type MinimalShippingDestination,
   type MinimalShippingQuote,
 } from '../domain/minimal-shipping';
 import {
@@ -100,6 +102,36 @@ export type MinimalPickupResult =
         | 'cart_changed'
       >;
     };
+/**
+ * Phase 2 S5: storing a staff-approved SHIPPING_CHARGE quote. `stale` = the
+ * cart changed since the review (lines, prices, destination or another
+ * delivery/pickup choice); `unavailable` = anything else (order in flight,
+ * re-quote not deliverable, cart write lost, transient failure).
+ */
+export type MinimalApprovedReviewQuoteResult =
+  | { kind: 'stored' }
+  | { kind: 'stale' }
+  | { kind: 'unavailable' };
+
+const DELIVERABLE_ZONES: ReadonlySet<string> = new Set([
+  'FREE',
+  'SURCHARGE',
+  'CARRIER_ONLY',
+]);
+
+/** Same pinned lines (identity, quantity and prices), in any order. */
+function samePinnedLines(
+  fresh: readonly MinimalShippingCartLine[],
+  pinned: readonly MinimalShippingCartLine[],
+): boolean {
+  return (
+    fresh.length === pinned.length &&
+    pinned.every((line) =>
+      fresh.some((other) => isDeepStrictEqual(other, line)),
+    )
+  );
+}
+
 /** Backend quote rejections; nothing was stored on either side. */
 type MinimalShippingRejection = {
   kind:
@@ -434,6 +466,132 @@ export class MinimalShippingService {
       };
     } catch {
       return refuse('cart_unverified');
+    }
+  }
+
+  /**
+   * Phase 2 S5: store the staff-approved quote of a SHIPPING_CHARGE review
+   * like a normal quote, under one cart CAS, only while the cart (lines and
+   * prices), its merchandise total and the confirmed destination still equal
+   * the review pins and no other delivery/pickup choice was made. An approved
+   * quote that already expired is re-quoted once with the same pins; only a
+   * deliverable, non-review, unexpired answer is stored. Never throws.
+   */
+  async storeApprovedReviewQuote(
+    senderId: string,
+    input: {
+      approved: ShippingQuoteResponse;
+      pins: {
+        cartLines: readonly MinimalShippingCartLine[];
+        destination: MinimalShippingDestination;
+      };
+      expectedTotalCents: number;
+    },
+  ): Promise<MinimalApprovedReviewQuoteResult> {
+    const stale = { kind: 'stale' } as const;
+    const unavailable = { kind: 'unavailable' } as const;
+    try {
+      if (!this.store.commitMinimalCart) return unavailable;
+      // Keep the EXACT raw slot for CAS, never the zod-parsed reconstruction.
+      const raw: unknown = (await this.store.get(senderId))?.data.minimalCart;
+      const stored = parseMinimalCart(raw);
+      if (stored === null) return unavailable;
+      if (stored.idempotencyKey !== '') return unavailable;
+      if (stored.items.length === 0) return stale;
+      // Pickup or a deliverable quote chosen since the review: the customer
+      // moved on. A PENDING/DENIED zone record is replaced like a re-quote.
+      const earlier = stored.shipping;
+      if (
+        earlier !== undefined &&
+        (isMinimalPickup(earlier) || DELIVERABLE_ZONES.has(earlier.zoneStatus))
+      )
+        return stale;
+      const quote = await this.cart.view(senderId);
+      if (!quote.ok) return unavailable;
+      if (quote.items.length === 0) return stale;
+      const lines = pinLines(quote);
+      if (
+        !sameStoredLines(stored, quote) ||
+        quote.totalCents !== input.expectedTotalCents ||
+        !samePinnedLines(lines, input.pins.cartLines)
+      )
+        return stale;
+      const draft = await this.checkout.confirmedDraft(senderId);
+      if (
+        draft === null ||
+        !isDeepStrictEqual(
+          minimalShippingDestination(draft.address),
+          input.pins.destination,
+        )
+      )
+        return stale;
+      const eligibility = evaluateMinimalOrder({
+        quote,
+        confirmedDraft: draft,
+      });
+      if (!eligibility.ok && eligibility.reason !== 'new_address_unsupported')
+        return unavailable;
+      const revalidation = await this.checkout.revalidateSelection(
+        senderId,
+        draft,
+      );
+      if (revalidation === 'reselect') return stale;
+      if (revalidation === 'unavailable') return unavailable;
+      const destination = minimalShippingDestination(draft.address);
+      const expired = (record: MinimalShippingQuote) =>
+        record.expiresAt === null || this.now() >= Date.parse(record.expiresAt);
+      let shipping = buildMinimalShippingQuote({
+        response: input.approved,
+        cartLines: lines,
+        destination,
+      });
+      if (shipping === null || !DELIVERABLE_ZONES.has(shipping.zoneStatus))
+        return unavailable;
+      if (expired(shipping)) {
+        // §7.2: re-quote with the same pins; it returns a fresh approved
+        // quote (review: null), never another escalation.
+        const phone = parseMexicanWhatsAppPhone(senderId);
+        if (phone === null) return unavailable;
+        const request = CreateShippingQuoteInputSchema.safeParse({
+          items: quoteItems(quote.items),
+          phoneCountryCode: phone.phoneCountryCode,
+          phone: phone.phone,
+          destination: quoteDestination(draft.address),
+        });
+        if (!request.success) return unavailable;
+        let response: ShippingQuoteResponse;
+        try {
+          response = await this.api.createShippingQuote(request.data);
+        } catch {
+          return unavailable;
+        }
+        if (isShippingQuoteReview(response)) return unavailable;
+        shipping = buildMinimalShippingQuote({
+          response,
+          cartLines: lines,
+          destination,
+        });
+        if (
+          shipping === null ||
+          !DELIVERABLE_ZONES.has(shipping.zoneStatus) ||
+          expired(shipping)
+        )
+          return unavailable;
+      }
+      // Delivery is a separate slot: reject changes during backend latency.
+      if (
+        !isDeepStrictEqual(draft, await this.checkout.confirmedDraft(senderId))
+      )
+        return stale;
+      const committed = await this.store.commitMinimalCart(
+        senderId,
+        raw,
+        structuredClone({ ...stored, shipping }),
+        new Date(this.now()).toISOString(),
+      );
+      return committed ? { kind: 'stored' } : unavailable;
+    } catch {
+      return unavailable;
     }
   }
 

@@ -443,7 +443,7 @@ describe('HumanRequestDeliveryService', () => {
         prefix: null,
       },
     ])(
-      'a SHIPPING_CHARGE $action item from the wire sends nothing and ACKs STALE',
+      'a SHIPPING_CHARGE $action item from the wire sends nothing and ACKs STALE as LEGACY_PATH_DELIVERS, without a warning (T3)',
       async (payload) => {
         const { service, sender, client, store } = setup();
         const page = parseFeedPage({
@@ -476,8 +476,10 @@ describe('HumanRequestDeliveryService', () => {
         ]);
         await expect(store.getDelivery('sc1')).resolves.toMatchObject({
           localState: 'STALE',
+          decision: 'LEGACY_PATH_DELIVERS',
           ackState: 'ACKED',
         });
+        expect(warn).not.toHaveBeenCalled();
       },
     );
 

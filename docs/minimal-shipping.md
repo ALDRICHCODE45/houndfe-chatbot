@@ -23,7 +23,7 @@ The service credential needs the `shipping:quote` scope for `POST /chatbot-api/s
    | ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
    | `FREE`                                     | “Su envío al código postal {CP} no tiene costo.” + ETA line + next step                                                                                                                       |
    | `SURCHARGE` / `CARRIER_ONLY`               | carrier and service when present, cost, “Usted tiene un crédito de $X por sus productos” when the credit is above zero, “Usted paga $Y”, the ETA line, then «hacer pedido» to see the summary |
-   | review variant (shipping support S3)       | “El costo de envío de su pedido lo tiene que revisar una persona de nuestro equipo. Si quiere, dígame «hablar con una persona» y el equipo le ayuda; o, si prefiere, puede recoger su pedido en tienda sin costo de envío.” Nothing is stored (the cart and a `PENDING` zone quote stay as they were; an earlier deliverable quote is dropped so it cannot back an order the review limit now covers), no amount, carrier, reason code or date is shown, and no order is possible with it. |
+   | review variant (shipping support S3)       | review registered for the staff (phase 2, see [Shipping charge review](#shipping-charge-review-phase-2)): “El costo de envío de su pedido lo revisa nuestro equipo. Le escribo por aquí en cuanto esté listo.” When the registration fails: “El costo de envío de su pedido lo tiene que revisar una persona de nuestro equipo. Si quiere, dígame «hablar con una persona» y el equipo le ayuda; o, si prefiere, puede recoger su pedido en tienda sin costo de envío.” Nothing is stored (the cart and a `PENDING` zone quote stay as they were; an earlier deliverable quote is dropped so it cannot back an order the review limit now covers), no amount, carrier, reason code or date is shown, and no order is possible with it. |
    | `PENDING` (S5)                             | “Estamos validando la entrega a su código postal {CP}. Le avisamos por aquí en cuanto quede lista; mientras tanto, si prefiere, puede recoger su pedido en tienda.”                           |
    | `DENIED` (S4)                              | “Por ahora no tenemos entrega a su código postal {CP}. Puede recoger su pedido en tienda sin costo de envío. ¿Le parece?”                                                                     |
    | `PRICE_OUT_OF_DATE`                        | the cart prices changed: ask to see the cart for the updated prices, then quote again                                                                                                         |
@@ -35,7 +35,7 @@ The service credential needs the `shipping:quote` scope for `POST /chatbot-api/s
 
    The backend always sends `eta: {days, reason}` with `reason` null or `STOCK_PENDING`. `FREE` and `SURCHARGE` have `option: null`; `CARRIER_ONLY` has a carrier option. `PENDING` and `DENIED` carry `quoteId: null`, `expiresAt: null` and zero amounts (the backend stores nothing); any other shape fails closed. Internal codes never reach the customer.
 
-   **Shipping support policy (phase 1).** The quote answer may carry `review`, `support` and `freeShippingRemainingCents` (contract: [shipping quotes](contracts/shipping-quotes.md#shipping-support-policy-fields-phase-1)); an answer without them works exactly as before. `support` and `freeShippingRemainingCents` are stored with the quote in `minimalCart.shipping` (optional; quotes stored before them stay valid). When `support` is non-null and the credit is above zero, the credit sentence is replaced by `support.label` verbatim, in the quote reply and in the order summary (which keeps “(ya descontado del envío)”); with `support` null the text is unchanged. When `freeShippingRemainingCents` is present, the quote reply and the order summary add “Le faltan $X para envío gratis.” (tú: “Te faltan…”). The review variant (`review` non-null) gets the reply in the table above; the SHIPPING_CHARGE human-decision cycle is phase 2. A zone-approval resume whose re-quote comes back as the review variant sends the plain notice without a summary. **Deploy order:** this chatbot first, then the backend starts emitting the fields.
+   **Shipping support policy (phase 1).** The quote answer may carry `review`, `support` and `freeShippingRemainingCents` (contract: [shipping quotes](contracts/shipping-quotes.md#shipping-support-policy-fields-phase-1)); an answer without them works exactly as before. `support` and `freeShippingRemainingCents` are stored with the quote in `minimalCart.shipping` (optional; quotes stored before them stay valid). When `support` is non-null and the credit is above zero, the credit sentence is replaced by `support.label` verbatim, in the quote reply and in the order summary (which keeps “(ya descontado del envío)”); with `support` null the text is unchanged. When `freeShippingRemainingCents` is present, the quote reply and the order summary add “Le faltan $X para envío gratis.” (tú: “Te faltan…”). The review variant (`review` non-null) gets the reply in the table above; the SHIPPING_CHARGE review cycle (phase 2) is described in [Shipping charge review](#shipping-charge-review-phase-2). A zone-approval resume whose re-quote comes back as the review variant sends the plain notice without a summary. **Deploy order:** this chatbot first, then the backend starts emitting the fields.
 
    ETA line: “Llega en aproximadamente N días hábiles” from the backend `eta.days` (or `option.etaDays`); with `eta.reason = STOCK_PENDING` (S7): “La fecha de entrega depende de la reposición de existencias; se la confirmamos en cuanto la tengamos.” No line when the backend gives no ETA.
 
@@ -118,9 +118,56 @@ When a quote comes back `zoneStatus: PENDING`, the customer gets the PENDING rep
 
 **Template dependency.** The owner must create the utility template `zona_entrega_revisada` (`es_MX`, body “Hola, ya revisamos la entrega a su código postal {{1}}. Responda a este mensaje para continuar con su pedido.”) and Meta must approve it. Until then, late notices fail and are recorded once as `DELIVERY_UNKNOWN`. In-window texts are unaffected.
 
+## Shipping charge review (phase 2)
+
+When a quote comes back as the review variant, the bot registers a `SHIPPING_CHARGE` review for the staff, polls the decision, tells the customer the outcome and resumes the checkout. It mirrors the [zone validation](#zone-validation-s5-s8) cycle. Contract (verbatim backend snapshots): [docs/contracts/shipping-charge-review/](contracts/shipping-charge-review/) — `fields-s7.md` (§7.0 intake through the inbox wrapper, §7.2 decision, §7.3 ACK, §7.4 inbox and feed), `contract-requests.md`, `contract-feed.md`. Code: `src/shipping-charge-reviews/`.
+
+**Flow**
+
+1. **Intake.** `MinimalShippingService` calls the intake with the cart lines, the destination it quoted (`{shippingAddressId}` or the four place fields) and the merchandise total. The request is `POST /chatbot-api/requests` with `subtype: "SHIPPING_CHARGE"`, `detail` = the full §7.1 body (its own `sourceRequestId` = the envelope's = `X-Idempotency-Key`, `type: "SHIPPING_CHARGE"`), the customer, `conversationRef = "wa:" + sender`, `lastCustomerMessageAt` and a staff `summary` («2 productos · CP 06700, Roma Norte»: units, ZIP and neighborhood only). One review per sender + pins (items, destination, expected total); a repeated review answer reuses the open requester, and the backend answers `MERGED` for another key with the same pins. The requester row is stored only after the backend answered with a review to poll (`legacy.id`).
+   - Registered or merged: “El costo de envío de su pedido lo revisa nuestro equipo. Le escribo por aquí en cuanto esté listo.” (tú: “…de tu pedido… Te escribo por aquí…”). No amount, carrier, reason code or promised time.
+   - Any error (including `SHIPPING_CHARGE_REVIEW_NOT_REQUIRED`, `EXPECTED_TOTAL_MISMATCH`, `CUSTOMER_OPEN_LIMIT`, rate limits): the phase-1 reply (a person or store pickup). Registration never blocks the reply.
+2. **Poll.** `ShippingChargeReviewPoller` runs on boot and every 60 s, reads a batch of up to 20 due requesters from the database and calls `GET /chatbot-api/human-decisions/:id` with the review id (`SHIPPING_CHARGE_DECISIONS_CLIENT`). Same cadence as DELIVERY_ZONE: at most once per minute during the first hour, then every 5 minutes, no horizon. `PENDING` (or a failed poll) keeps waiting.
+3. **Notify.** On `RESOLVED`:
+   - **Inside the customer's 24 h WhatsApp window**, a text:
+     - `APPROVED`, before `applyBefore`, when the checkout can resume (see below): “¡Listo! Nuestro equipo revisó el costo de envío de su pedido.” followed by the order summary with the ✅ Confirmar pedido / ✏️ Cambiar algo buttons.
+     - `APPROVED` when the checkout cannot resume (or `applyBefore` already passed): “¡Listo! Nuestro equipo revisó el costo de envío de su pedido. Pídame de nuevo el envío y le muestro el costo.”
+     - `REJECTED`: “Nuestro equipo revisó su pedido y no podemos enviarlo con ese costo. Si quiere, puede recogerlo en tienda sin costo de envío, o dígame «hablar con una persona» y el equipo le ayuda.”
+     - tú customers get the tú form: “…de tu pedido.”, “…Pídeme de nuevo el envío y te muestro el costo.”, “Nuestro equipo revisó tu pedido… Si quieres, puedes recogerlo… o dime «hablar con una persona» y el equipo te ayuda.”
+   - **Outside that window, or with no inbound evidence,** the utility template `envio_revisado` (`es_MX`, no parameters). The checkout is never resumed there.
+   - Nothing is sent while the conversation is HUMAN (the row stays `RESOLVED` and is retried).
+
+   **Checkout resume.** For `APPROVED` inside the window, after the `SEND_STARTED` marker and before the text, the notifier asks `MinimalShippingReviewResumeService` (registered by the LLM agent module in `ShippingChargeReviewResumeRegistry`). It resumes only when, read from the stored state:
+   - the sender is the review's customer (same phone);
+   - the cart is non-empty, has no unresolved order attempt, and has no store-pickup choice or deliverable quote made since the review;
+   - the cart lines (products, variants, quantities and prices) and the merchandise total equal the review pins;
+   - the confirmed delivery data still give the pinned destination (saved address id/version or the confirmed new-address fingerprint).
+
+   It then stores the approved quote from the resolution (`quoteId`, amounts, option, ETA, `support: null`) in `minimalCart.shipping` like a normal quote, under one cart CAS, with no backend call. If the approved quote's `expiresAt` already passed, it re-quotes once with the same pins through the quote route; only a deliverable, non-review, unexpired answer is stored. The order summary is prepared through `MinimalOrderService` with the same pending-summary gate as the zone resume: **armed only after Meta accepts the summary message**, so a later «SÍ» or a tap on ✅ Confirmar pedido creates the order with that quote. The summary goes as buttons (plain text if buttons fail or are unsupported); if the conversation turned HUMAN in between, or the summary cannot be sent, it is dropped without arming.
+
+   A changed cart (lines, prices, total, destination, customer, or a pickup/deliverable choice since the review) is **stale**; any other miss (order in flight, re-quote not deliverable or failed, cart write lost, no capability) is **unavailable**. Both send the “Pídame de nuevo el envío…” notice.
+
+4. **ACK.** `POST /chatbot-api/human-decisions/:id/application-outcome`, identical to DELIVERY_ZONE (`expectedResolutionVersion: 2`, `attemptId`):
+   - `PROVIDER_ACCEPTED` when Meta accepted the text or template before `applyBefore`.
+   - `STALE` (no send evidence) when the approval notice was accepted but the cart was stale (§7.3: “STALE covers a changed cart that could not resume”). The planned STALE is stored on the row (`ack_outcome = 'STALE'` with `acked_at` null while `NOTIFIED`) so a retry sends the same body.
+   - `DELIVERY_UNKNOWN` when the send failed (for example, the template is not approved yet) or the bot crashed mid-send.
+   - Acceptance after `applyBefore` is recorded locally as `PROVIDER_ACCEPTED_LATE` with no ACK.
+   - A transient ACK failure is retried on the next tick with the same `attemptId` and body; a 4xx closes the requester locally.
+
+**Feed.** The staff resolution also writes a `request.answered` `DECISION` item with `subtype: "SHIPPING_CHARGE"` (`APPROVE_SHIPPING_CHARGE` with `customerChargeCents` / `REJECT_SHIPPING_CHARGE`). The parser knows these actions; the delivery closes the item `STALE` as `LEGACY_PATH_DELIVERS` without a warning and sends nothing: the poller above (reading §7.2) is the only path that messages the customer.
+
+**Durability.** Each requester is a row in `shipping_charge_review_requesters` (migration `6000000000000_shipping_charge_review_requesters.js`, required by preflight). Status moves `PENDING → RESOLVED → SEND_STARTED → NOTIFIED → CLOSED`, every step a status compare-and-set: two workers never both send, and a row found in `SEND_STARTED` after a restart is recorded `DELIVERY_UNKNOWN`, never resent. A restart resumes from the table.
+
+**Template dependency (runbook).** The owner must create the utility template `envio_revisado` in Meta (`es_MX`, category utility, no variables) with this body and Meta must approve it:
+
+> Hola, nuestro equipo ya revisó el costo de envío de su pedido. Escríbanos por aquí y le mostramos cómo continuar.
+
+Until then, late notices fail and are recorded once as `DELIVERY_UNKNOWN`. In-window texts are unaffected. The name and language are fixed in code (`SHIPPING_CHARGE_REVIEW_TEMPLATE`), like `zona_entrega_revisada`; no environment variable is needed.
+
 ## Not ready for production
 
 - **Zone template:** late zone notices need the `zona_entrega_revisada` template approved by Meta (see Zone validation).
+- **Shipping charge template:** late shipping-charge review notices need the `envio_revisado` template approved by Meta (see [Shipping charge review](#shipping-charge-review-phase-2)).
 - **Zone backend:** the DELIVERY_ZONE routes live on backend branch `feat/shipping-zones`, not yet in `main`.
 - Cart CAS and WhatsApp delivery are not one transaction; partial failures may require reconciliation.
 
