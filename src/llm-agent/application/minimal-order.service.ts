@@ -821,6 +821,11 @@ export class MinimalOrderService {
           ? null
           : { carrier: record.option.carrier, service: record.option.service },
       eta: minimalShippingEta(record),
+      // Shipping support S5/S6: only when the stored quote has them.
+      ...(record.support ? { supportLabel: record.support.label } : {}),
+      ...(record.freeShippingRemainingCents === undefined
+        ? {}
+        : { freeShippingRemainingCents: record.freeShippingRemainingCents }),
     };
   }
 

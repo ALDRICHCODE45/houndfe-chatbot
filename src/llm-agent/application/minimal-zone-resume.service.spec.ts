@@ -514,6 +514,27 @@ describe('MinimalZoneResumeService (S4: zone approved resumes checkout)', () => 
       },
     );
 
+    it.each(['FREE', 'SURCHARGE'] as const)(
+      '[support S3] the re-quote comes back as the %s review variant: no summary, PENDING quote kept',
+      async (zoneType) => {
+        const h = await setup();
+        const before = structuredClone(await h.minimalCart());
+        h.quotes.enqueue(
+          backendQuote({
+            zoneStatus: zoneType,
+            quoteId: null,
+            expiresAt: null,
+            eta: { days: null, reason: null },
+            review: { type: 'SHIPPING_CHARGE', reasonCode: 'ORDER_OVER_LIMIT' },
+            support: null,
+          }),
+        );
+        await expectFallback(h, zoneType);
+        expect(h.quotes.calls).toHaveLength(1);
+        expect(await h.minimalCart()).toStrictEqual(before);
+      },
+    );
+
     it('the quote comes back CARRIER_ONLY while the zone was approved as FREE', async () => {
       const h = await setup();
       h.quotes.enqueue(

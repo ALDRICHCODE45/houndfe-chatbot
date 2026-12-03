@@ -479,6 +479,8 @@ const TU_PHRASES: ReadonlyArray<readonly [string, string]> = [
   ['Usted tiene un crédito de', 'Tienes un crédito de'],
   ['sin costo para usted', 'sin costo para ti'],
   ['Usted paga', 'Pagas'],
+  // Shipping support S6: the free-shipping upsell.
+  ['Le faltan', 'Te faltan'],
   ['Si está de acuerdo', 'Si estás de acuerdo'],
   ['Tengo un pedido suyo', 'Tengo un pedido tuyo'],
   ['el nombre del producto que busca?', 'el nombre del producto que buscas?'],

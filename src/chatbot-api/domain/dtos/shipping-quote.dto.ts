@@ -97,40 +97,115 @@ const amounts = {
   currency: z.literal('MXN'),
   eta,
 };
+/**
+ * Shipping support policy (phase 1). `review` and `support` come in every
+ * quote answer, null when they do not apply; an answer without them (before
+ * the backend emits them) parses exactly as before, keys left absent.
+ */
+export type ShippingSupportPolicy =
+  | 'PER_UNIT'
+  | 'FREE_OVER_TOTAL'
+  | 'PERCENT_OF_SHIPPING'
+  | 'FIXED_PER_ORDER';
+const review = z
+  .object({
+    type: z.literal('SHIPPING_CHARGE'),
+    reasonCode: z.enum(['ORDER_OVER_LIMIT', 'SUPPORT_OVER_LIMIT']),
+  })
+  .strict();
+const support = z
+  .object({
+    policy: z.enum([
+      'PER_UNIT',
+      'FREE_OVER_TOTAL',
+      'PERCENT_OF_SHIPPING',
+      'FIXED_PER_ORDER',
+    ]),
+    label: z.string().min(1),
+  })
+  .strict();
+export type ShippingSupport = z.infer<typeof support>;
+/** Only on a deliverable FREE_OVER_TOTAL quote whose threshold is not met. */
+const freeShippingRemainingCents = z.number().int().min(1).max(2147483647);
+
 const deliverable = z
   .object({
     quoteId: z.string().min(1),
     expiresAt: instant,
     ...amounts,
+    review: z.null().optional(),
+    support: support.nullable().optional(),
+    freeShippingRemainingCents: freeShippingRemainingCents.optional(),
   })
   .strict();
 const zero = z.literal(0);
+const notStored = {
+  quoteId: z.null(),
+  expiresAt: z.null(),
+  ...amounts,
+  costCents: zero,
+  creditCents: zero,
+  customerChargeCents: zero,
+};
 
 /**
  * FREE and SURCHARGE carry no carrier option; CARRIER_ONLY does. DENIED and
  * PENDING are not stored by the backend: null quoteId and expiresAt, zero
- * amounts.
+ * amounts, never a review. The review variant (S3) is a deliverable zone
+ * whose shipping charge needs a person: not stored either, null option,
+ * zero amounts, a non-null `review` and a null `support`.
  */
-const shippingQuoteResponse = z.discriminatedUnion('zoneStatus', [
-  deliverable.extend({
-    zoneStatus: z.enum(['FREE', 'SURCHARGE']),
-    option: z.null(),
-  }),
-  deliverable.extend({ zoneStatus: z.literal('CARRIER_ONLY'), option }),
-  z
-    .object({
-      quoteId: z.null(),
-      expiresAt: z.null(),
-      zoneStatus: z.enum(['PENDING', 'DENIED']),
-      option: option.nullable(),
-      ...amounts,
-      costCents: zero,
-      creditCents: zero,
-      customerChargeCents: zero,
-    })
-    .strict(),
-]);
+const shippingQuoteResponse = z
+  .union([
+    z.discriminatedUnion('zoneStatus', [
+      deliverable.extend({
+        zoneStatus: z.enum(['FREE', 'SURCHARGE']),
+        option: z.null(),
+      }),
+      deliverable.extend({ zoneStatus: z.literal('CARRIER_ONLY'), option }),
+      z
+        .object({
+          ...notStored,
+          zoneStatus: z.enum(['PENDING', 'DENIED']),
+          option: option.nullable(),
+          review: z.null().optional(),
+          support: support.nullable().optional(),
+        })
+        .strict(),
+    ]),
+    z
+      .object({
+        ...notStored,
+        zoneStatus: z.enum(['FREE', 'SURCHARGE', 'CARRIER_ONLY']),
+        option: z.null(),
+        review,
+        support: z.null().optional(),
+      })
+      .strict(),
+  ])
+  .refine(
+    (body) =>
+      !('freeShippingRemainingCents' in body) ||
+      body.freeShippingRemainingCents === undefined ||
+      body.support?.policy === 'FREE_OVER_TOTAL',
+  );
 export type ShippingQuoteResponse = z.infer<typeof shippingQuoteResponse>;
+/** The S3 answer: the shipping charge of this order needs a person. */
+export type ShippingQuoteReviewResponse = Extract<
+  ShippingQuoteResponse,
+  { review: { type: 'SHIPPING_CHARGE' } }
+>;
+
+/** True for the review variant (S3); it never backs an order. */
+export function isShippingQuoteReview(
+  response: ShippingQuoteResponse,
+): response is ShippingQuoteReviewResponse {
+  return (
+    'review' in response &&
+    response.review !== null &&
+    response.review !== undefined
+  );
+}
 
 /** Strict parse; any unknown value or key yields `null` (fail closed). */
 export function normalizeShippingQuoteResponse(

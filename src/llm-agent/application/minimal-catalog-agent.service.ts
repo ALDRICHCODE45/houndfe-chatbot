@@ -226,7 +226,10 @@ import {
   type MinimalShippingRefusal,
   type MinimalShippingResult,
 } from './minimal-shipping.service';
-import { minimalShippingEtaLine } from '../domain/minimal-shipping';
+import {
+  minimalFreeShippingRemainingLine,
+  minimalShippingEtaLine,
+} from '../domain/minimal-shipping';
 import {
   TITLE_EMOJI,
   bold,
@@ -1041,6 +1044,14 @@ const zipPhrase = (zipCode: string | null) =>
   zipCode === null ? 'su código postal' : `su código postal ${zipCode}`;
 
 /**
+ * Shipping support S3: the backend says a person must review this order's
+ * shipping charge. No amount, carrier, reason code or date; talk to a person
+ * (the talk-to-human intent) or pick up in store. Only existing tu pairs.
+ */
+export const MINIMAL_SHIPPING_REVIEW_REPLY =
+  'El costo de envío de su pedido lo tiene que revisar una persona de nuestro equipo. Si quiere, dígame «hablar con una persona» y el equipo le ayuda; o, si prefiere, puede recoger su pedido en tienda sin costo de envío.';
+
+/**
  * Server-owned reply for one quote attempt; amounts come only from the
  * backend. A quote is a block (message formatting S2/S3): the «*Envío a
  * domicilio* 🚚» title, the carrier/service line with its cost (names
@@ -1058,6 +1069,9 @@ export function minimalShippingReply(result: MinimalShippingResult): string {
       const carrier = result.option
         ? plain(`${result.option.carrier} ${result.option.service}`)
         : '';
+      const upsell = minimalFreeShippingRemainingLine(
+        result.freeShippingRemainingCents,
+      );
       return [
         sectionTitle('Envío a domicilio', TITLE_EMOJI.shipping),
         ...(result.zoneStatus === 'FREE'
@@ -1070,17 +1084,24 @@ export function minimalShippingReply(result: MinimalShippingResult): string {
               carrier === ''
                 ? `Costo: ${money(result.costCents)}`
                 : `${carrier} — ${money(result.costCents)}`,
+              // Shipping support S5: the backend label replaces the credit sentence.
               ...(result.creditCents > 0
                 ? [
-                    `Usted tiene un crédito de ${money(result.creditCents)} por sus productos.`,
+                    result.support
+                      ? result.support.label
+                      : `Usted tiene un crédito de ${money(result.creditCents)} por sus productos.`,
                   ]
                 : []),
               bold(`Usted paga: ${money(result.customerChargeCents)}`),
             ]),
+        // Shipping support S6: the free-shipping upsell.
+        ...(upsell === null ? [] : [upsell]),
         // F1: the order summary follows in the same reply; no magic phrase.
         ...(eta === null ? [] : [eta]),
       ].join('\n');
     }
+    case 'shipping_review':
+      return MINIMAL_SHIPPING_REVIEW_REPLY;
     case 'zone_pending':
       return `Estamos validando la entrega a ${zipPhrase(result.zipCode)}. Le avisamos por aquí en cuanto quede lista; mientras tanto, si prefiere, puede recoger su pedido en tienda.`;
     case 'zone_denied':

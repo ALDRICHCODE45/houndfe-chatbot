@@ -7,6 +7,7 @@ import {
 import {
   CreateShippingQuoteInputSchema,
   CUSTOMER_PHONE_AMBIGUOUS,
+  isShippingQuoteReview,
   DUPLICATE_CART_LINE,
   INVALID_SHIPPING_DESTINATION,
   PACKAGING_DATA_MISSING,
@@ -17,6 +18,7 @@ import {
   VARIANT_NOT_FOUND,
   type CreateShippingQuoteInput,
   type ShippingQuoteResponse,
+  type ShippingSupport,
 } from '../../chatbot-api/domain/dtos/shipping-quote.dto';
 import { ChatbotApiError } from '../../chatbot-api/domain/errors';
 import {
@@ -67,7 +69,12 @@ export type MinimalShippingResult =
       option: ShippingQuoteResponse['option'];
       eta: MinimalShippingQuote['eta'];
       zipCode: string | null;
+      /** Shipping support policy; absent before the backend emits it. */
+      support?: ShippingSupport | null;
+      freeShippingRemainingCents?: number;
     }
+  /** S3: the shipping charge needs a person; nothing was stored. */
+  | { kind: 'shipping_review' }
   | { kind: 'zone_pending'; zipCode: string | null }
   | { kind: 'zone_denied'; zipCode: string | null }
   | MinimalShippingRejection
@@ -307,6 +314,36 @@ export class MinimalShippingService {
       } catch (error) {
         return rejectionOf(error);
       }
+      // S3: never stored as a deliverable quote. An earlier deliverable quote
+      // is dropped (like PENDING/DENIED overwrite it) so it cannot back an
+      // order the owner's limit now sends to review; the rest of the cart,
+      // and a PENDING zone quote, stay.
+      if (isShippingQuoteReview(response)) {
+        const earlier = stored.shipping;
+        if (
+          earlier !== undefined &&
+          'quoteId' in earlier &&
+          earlier.quoteId !== null
+        ) {
+          if (
+            !isDeepStrictEqual(
+              draft,
+              await this.checkout.confirmedDraft(senderId),
+            )
+          )
+            return refuse('address_changed');
+          const rest = { ...stored };
+          delete rest.shipping;
+          const committed = await this.store.commitMinimalCart(
+            senderId,
+            raw,
+            structuredClone(rest),
+            new Date(this.now()).toISOString(),
+          );
+          if (!committed) return refuse('cart_changed');
+        }
+        return { kind: 'shipping_review' };
+      }
       const shipping = buildMinimalShippingQuote({
         response,
         cartLines: pinLines(quote),
@@ -350,6 +387,14 @@ export class MinimalShippingService {
         option: shipping.option,
         eta: shipping.eta,
         zipCode,
+        ...(shipping.support === undefined
+          ? {}
+          : { support: shipping.support }),
+        ...(shipping.freeShippingRemainingCents === undefined
+          ? {}
+          : {
+              freeShippingRemainingCents: shipping.freeShippingRemainingCents,
+            }),
       };
     } catch {
       return refuse('cart_unverified');

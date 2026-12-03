@@ -181,6 +181,40 @@ describe('MinimalShippingService (U3: backend-signed quote)', () => {
     expect(h.zones.register).not.toHaveBeenCalled();
   });
 
+  it.each(['FREE', 'SURCHARGE', 'CARRIER_ONLY'] as const)('[S3] a %s review answer drops the earlier quote, keeps the rest of the cart, registers nothing and returns shipping_review', async (zoneStatus) => {
+    const h = await setup(); await h.confirm();
+    h.quotes.enqueue(backendQuote()).enqueue(backendQuote({
+      zoneStatus, quoteId: null, expiresAt: null, option: null, eta: { days: null, reason: null },
+      costCents: 0, creditCents: 0, customerChargeCents: 0,
+      review: { type: 'SHIPPING_CHARGE', reasonCode: 'SUPPORT_OVER_LIMIT' }, support: null,
+    }));
+    await h.service.quote(SENDER);
+    const before = structuredClone((await h.store.get(SENDER))!.data.minimalCart) as Record<string, unknown>;
+    expect(before).toHaveProperty('shipping');
+    const rest = { ...before };
+    delete rest.shipping;
+    expect(await h.service.quote(SENDER)).toEqual({ kind: 'shipping_review' });
+    // The earlier deliverable quote must not back an order the owner's limit sends to review.
+    expect((await h.store.get(SENDER))!.data.minimalCart).toStrictEqual(rest);
+    expect(h.zones.register).not.toHaveBeenCalled();
+  });
+
+  it('[S4] stores and returns support and freeShippingRemainingCents', async () => {
+    const h = await setup(); await h.confirm();
+    const support = { policy: 'FREE_OVER_TOTAL', label: 'Envío gratis desde $1,500.00' } as const;
+    h.quotes.enqueue(backendQuote({ review: null, support, freeShippingRemainingCents: 25000 }));
+    expect(await h.service.quote(SENDER)).toMatchObject({ kind: 'quoted', support, freeShippingRemainingCents: 25000 });
+    expect(await h.stored()).toMatchObject({ support, freeShippingRemainingCents: 25000 });
+  });
+
+  it('[S4] a quote without support returns no support keys', async () => {
+    const h = await setup(); await h.confirm();
+    h.quotes.enqueue(backendQuote());
+    const result = await h.service.quote(SENDER);
+    expect(result).not.toHaveProperty('support');
+    expect(result).not.toHaveProperty('freeShippingRemainingCents');
+  });
+
   it('[S7] keeps the STOCK_PENDING eta in the stored quote and the result', async () => {
     const h = await setup(); await h.confirm();
     h.quotes.enqueue(backendQuote({ eta: { days: null, reason: 'STOCK_PENDING' } }));

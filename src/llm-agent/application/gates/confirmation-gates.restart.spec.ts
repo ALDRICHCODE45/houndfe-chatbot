@@ -203,6 +203,98 @@ describe('order confirmation gate survives a restart (S4)', () => {
   });
 });
 
+describe('order confirmation gate: shipping support fields (support S5/S6)', () => {
+  const boot = (w: ReturnType<typeof world>) => {
+    const gates = w.gates();
+    return { gates, order: new DurableOrderConfirmation(gates) };
+  };
+  const deliverySnapshot = (
+    extra: Record<string, unknown> = {},
+  ): MinimalOrderSnapshot => ({
+    customerId: '',
+    shippingAddressId: '',
+    draft: newAddressDraft(),
+    items: [
+      {
+        productId: PRODUCT,
+        name: 'Croquetas',
+        quantity: 2,
+        unitPriceCents: 1500,
+        finalPriceCents: 3000,
+      },
+    ],
+    totalCents: 3000,
+    shipping: {
+      quoteId: 'quote-1',
+      customerChargeCents: 5000,
+      creditCents: 12000,
+      option: { carrier: 'DHL', service: 'Express' },
+      eta: { days: 2 },
+      ...extra,
+    },
+  });
+
+  async function restored(snapshot: MinimalOrderSnapshot) {
+    const w = world();
+    const first = boot(w);
+    const offer = first.order.prepare({
+      senderId: SENDER,
+      inboundEvent: EVENT('wamid.offer'),
+      snapshot,
+    });
+    if (offer.kind !== 'offer') throw new Error('expected an offer');
+    offer.onSent();
+    await first.gates.settle(SENDER);
+    const restarted = boot(w);
+    await restarted.gates.begin(SENDER);
+    return { offer, restarted };
+  }
+
+  it('a pending delivery summary persisted without support fields restores and confirms unchanged', async () => {
+    const { offer, restarted } = await restored(deliverySnapshot());
+    await expect(
+      restarted.order.consume({
+        senderId: SENDER,
+        text: 'SÍ',
+        inboundEvent: EVENT('wamid.yes'),
+      }),
+    ).resolves.toEqual({
+      kind: 'candidate',
+      reference: offer.reference,
+      snapshot: deliverySnapshot(),
+    });
+  });
+
+  it('a pending summary with supportLabel and freeShippingRemainingCents restores them', async () => {
+    const snapshot = deliverySnapshot({
+      supportLabel: 'Apoyo de envío por pieza',
+      freeShippingRemainingCents: 45000,
+    });
+    const { restarted } = await restored(snapshot);
+    const replay = await restarted.order.consume({
+      senderId: SENDER,
+      text: 'hacer pedido',
+      inboundEvent: EVENT('wamid.offer'),
+    });
+    expect(replay).toMatchObject({
+      kind: 'reoffer',
+      reply: renderMinimalOrderSummary(snapshot),
+    });
+    expect(renderMinimalOrderSummary(snapshot)).toContain(
+      'Apoyo de envío por pieza (ya descontado del envío)\nLe faltan $450.00 para envío gratis.',
+    );
+  });
+
+  it.each([
+    ['another unknown shipping key', { surprise: true }],
+    ['an empty supportLabel', { supportLabel: '' }],
+    ['a zero freeShippingRemainingCents', { freeShippingRemainingCents: 0 }],
+  ])('drops a persisted summary with %s (strict schema)', async (_l, extra) => {
+    const { restarted } = await restored(deliverySnapshot(extra));
+    expect(restarted.order.status(SENDER)).toBeNull();
+  });
+});
+
 describe('checkout confirmation gates survive a restart (S4)', () => {
   const boot = (w: ReturnType<typeof world>) => {
     const gates = w.gates();

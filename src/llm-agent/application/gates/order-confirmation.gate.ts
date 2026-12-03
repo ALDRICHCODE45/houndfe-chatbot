@@ -52,6 +52,9 @@ const shipping = z.union([
       })
       .nullable()
       .optional(),
+    // Shipping support S5/S6: absent on summaries persisted before them.
+    supportLabel: z.string().min(1).optional(),
+    freeShippingRemainingCents: z.number().int().positive().optional(),
   }),
   z.strictObject({ mode: z.literal('pickup') }),
 ]);
