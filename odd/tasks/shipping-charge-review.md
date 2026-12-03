@@ -19,7 +19,7 @@ Normative contract (verbatim snapshots of backend main bd4a47cb): docs/contracts
 ## Tasks
 - T1 [S1] Contract DTOs + HTTP client + fakes for the SHIPPING_CHARGE wrapper intake, decision GET and ACK. Route: gentle-ai-worker. Commit: 4b90d7a
 - T2 [S2,S3,S10] Requester store (Postgres + migration + in-memory), intake from the review answer, customer replies. Route: gentle-ai-worker. Commit: d849c2a
-- T3 [S4-S11] Poller, notifier, resume, template, feed check, docs. Route: gentle-ai-worker. Commit: —
+- T3 [S4-S11] Poller, notifier, resume, template, feed check, docs. Route: gentle-ai-worker. Commit: 36cb378
 - T4 [S12] Live smoke vs dev. Route: parent. Commit: —
 
 ## Log
@@ -28,3 +28,4 @@ Normative contract (verbatim snapshots of backend main bd4a47cb): docs/contracts
 - L3 (2026-12-03): backend main bd4a47cb deployed to dev :3003; chatbot production runs 8a6334a (phase 1 + fix 6655db7).
 - L4 (2026-12-03): T1 done (related 5039 passed, tsc/eslint clean). New port ShippingChargeDecisionsClient (needs a DI token in chatbot-api.module.ts in T2); fake src/chatbot-api/infrastructure/fake-shipping-charge.client.ts. Feed SHIPPING_CHARGE DECISION items close STALE as UNKNOWN_KIND with a warning (not LEGACY_PATH_DELIVERS): T3 adds SHIPPING_CHARGE to the known actions so it closes LEGACY_PATH_DELIVERS without the warning. Strict choices: snapshot items[].variantId present (nullable); APPROVED support null (contract §7.2 line 148); envelope customer vs detail phone not compared locally.
 - L5 (2026-12-03): T2 done in d849c2a (related 4797 passed, Docker DB spec 9/9, tsc/eslint clean). Module src/shipping-charge-reviews (statuses PENDING/RESOLVED/SEND_STARTED/NOTIFIED/CLOSED, 60 s poll policy, pins key SHA-256), migration 6000000000000 in preflight, SHIPPING_CHARGE_DECISIONS_CLIENT token in chatbot-api.module.ts. Requester stored only after the backend answers (a store failure after POST self-heals on the next quote via MERGED). Optional re-quote on SHIPPING_CHARGE_REVIEW_NOT_REQUIRED not done (phase-1 text).
+- L6 (2026-12-03): T3 done in 36cb378 (related 5906 passed, zone regression 92/92, Docker DB spec 10/10, tsc/eslint clean). Planned STALE kept in ack_outcome with acked_at null while NOTIFIED; template name is a code constant like DELIVERY_ZONE_TEMPLATE; stale = pickup/deliverable quote chosen since, address unconfirmed, other phone; unavailable = order in flight, promo review, lost CAS, failed re-quote. A malformed SHIPPING_CHARGE feed item rejects the page like the other subtypes (contract-feed.md:15).
