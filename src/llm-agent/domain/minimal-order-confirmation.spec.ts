@@ -533,6 +533,58 @@ describe('order summary S2 layout (message formatting F2b)', () => {
     );
   });
 
+  it('[support S5] a support label replaces the credit sentence, keeping «(ya descontado del envío)»', () => {
+    const snapshot = threeItems();
+    const shipping = {
+      ...snapshot.shipping!,
+      supportLabel: 'Apoyo de envío por pieza',
+    };
+    expect(renderMinimalOrderSummary({ ...snapshot, shipping })).toBe(
+      threeItemsUsted.replace(
+        'Usted tiene un crédito de $120.00 por sus productos (ya descontado del envío)',
+        'Apoyo de envío por pieza (ya descontado del envío)',
+      ),
+    );
+  });
+
+  it('[support S5] without a support label the summary stays byte-identical', () => {
+    expect(renderMinimalOrderSummary(threeItems())).toBe(threeItemsUsted);
+  });
+
+  it('[support S6] freeShippingRemainingCents adds the upsell line before the ETA', () => {
+    const snapshot = threeItems();
+    const shipping = {
+      ...snapshot.shipping!,
+      freeShippingRemainingCents: 45000,
+    };
+    const summary = renderMinimalOrderSummary({ ...snapshot, shipping });
+    expect(summary).toBe(
+      threeItemsUsted.replace(
+        'Llega en aproximadamente 2 días hábiles.',
+        'Le faltan $450.00 para envío gratis.\nLlega en aproximadamente 2 días hábiles.',
+      ),
+    );
+    expect(applyCustomerStyle(summary, TU)).toContain(
+      'Te faltan $450.00 para envío gratis.',
+    );
+  });
+
+  it('[support S5,S6] the label and the upsell bind the order only when present', () => {
+    const snapshot = threeItems();
+    const labelled = {
+      ...snapshot,
+      shipping: { ...snapshot.shipping!, supportLabel: 'Apoyo' },
+    };
+    const upsold = {
+      ...snapshot,
+      shipping: { ...snapshot.shipping!, freeShippingRemainingCents: 100 },
+    };
+    expect(sameMinimalOrder(snapshot, structuredClone(snapshot))).toBe(true);
+    expect(sameMinimalOrder(labelled, structuredClone(labelled))).toBe(true);
+    expect(sameMinimalOrder(snapshot, labelled)).toBe(false);
+    expect(sameMinimalOrder(snapshot, upsold)).toBe(false);
+  });
+
   it('[S3] keeps the title emoji for a customer with emojis, and caps body emojis as before', () => {
     const styled = applyCustomerStyle(
       `😊😊 Listo\n\n${renderMinimalOrderSummary(threeItems())}`,

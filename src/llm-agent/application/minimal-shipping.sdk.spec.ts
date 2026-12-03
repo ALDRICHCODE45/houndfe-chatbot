@@ -32,6 +32,11 @@ import {
 } from './minimal-order.service';
 import { MinimalShippingService } from './minimal-shipping.service';
 import { CostGuardService } from './cost-guard.service';
+import { applyCustomerStyle } from '../domain/customer-style';
+
+/** S3: the exact review reply (usted). */
+const SHIPPING_REVIEW_REPLY =
+  'El costo de envío de su pedido lo tiene que revisar una persona de nuestro equipo. Si quiere, dígame «hablar con una persona» y el equipo le ayuda; o, si prefiere, puede recoger su pedido en tienda sin costo de envío.';
 
 const SENDER = '5215550001111';
 const PRODUCT = '11111111-1111-4111-8111-111111111111';
@@ -192,6 +197,49 @@ describe('minimal shipping SDK public seam', () => {
     expect(result.reply).not.toContain('*Resumen de su pedido* 🧾');
     expect(result.reply).toContain('Su envío al código postal 06000 no tiene costo.');
   });
+  it.each(['FREE', 'SURCHARGE', 'CARRIER_ONLY'] as const)('[S3] a %s review answer tells the customer a person reviews the charge; no amounts, no order', async zoneStatus => {
+    const h = await setup();
+    h.quotes.enqueue(backendQuote({
+      zoneStatus, quoteId: null, expiresAt: null, option: null, eta: { days: null, reason: null },
+      costCents: 0, creditCents: 0, customerChargeCents: 0,
+      review: { type: 'SHIPPING_CHARGE', reasonCode: 'ORDER_OVER_LIMIT' }, support: null,
+    }));
+    const before = structuredClone((await h.store.get(SENDER))!.data.minimalCart);
+    const result = await h.turn('Quiero envío a domicilio', [call('requestShippingQuote'), say()]);
+    if (result.kind !== 'handled') throw new Error('reply');
+    expect(result.reply).toBe(SHIPPING_REVIEW_REPLY);
+    expect((await h.store.get(SENDER))!.data.minimalCart).toStrictEqual(before);
+    const prompts = JSON.stringify(h.models.at(-1)!.doGenerateCalls.map(c => c.prompt));
+    expect(prompts).toContain('"shipping":"shipping_review"');
+    expect(prompts).toContain('"ok":false');
+    await h.turn('Pedido', [call('prepareOrder'), say()]);
+    expect(h.api.createCheckout).not.toHaveBeenCalled();
+  });
+  it('[support S5,S6] the summary after a quote shows the support label and the upsell; SÍ still orders with that quoteId', async () => {
+    const h = await setup();
+    h.quotes.enqueue(backendQuote({
+      creditCents: 5000, customerChargeCents: 15000, review: null,
+      support: { policy: 'FREE_OVER_TOTAL', label: 'Envío gratis desde $1,500.00' }, freeShippingRemainingCents: 40000,
+    }));
+    const quoted = await h.turn('Quiero envío a domicilio', [call('requestShippingQuote'), say()]);
+    if (quoted.kind !== 'handled') throw new Error('reply');
+    expect(quoted.reply.startsWith('*Resumen de su pedido* 🧾')).toBe(true);
+    expect(quoted.reply).toContain(
+      '*Envío:* Carrier Ground — $150.00\nEnvío gratis desde $1,500.00 (ya descontado del envío)\nLe faltan $400.00 para envío gratis.\nLlega en aproximadamente 3 días hábiles.');
+    expect(quoted.reply).not.toContain('crédito');
+    quoted.onSent?.();
+    await h.turn('SÍ', []);
+    expect(h.api.createCheckout).toHaveBeenCalledTimes(1);
+    expect((h.api.createCheckout.mock.calls[0]?.[0] as { sale?: unknown } | undefined)?.sale).toMatchObject({ shipping: { quoteId: 'q1' }, expectedTotalCents: 18000 });
+  });
+  it('[support S5] without support the summary keeps the credit sentence', async () => {
+    const h = await setup();
+    h.quotes.enqueue(backendQuote({ creditCents: 5000, customerChargeCents: 15000 }));
+    const quoted = await h.turn('Quiero envío a domicilio', [call('requestShippingQuote'), say()]);
+    if (quoted.kind !== 'handled') throw new Error('reply');
+    expect(quoted.reply).toContain('*Envío:* Carrier Ground — $150.00\nUsted tiene un crédito de $50.00 por sus productos (ya descontado del envío)\nLlega en');
+    expect(quoted.reply).not.toContain('Le faltan');
+  });
   it('[S7] a STOCK_PENDING eta says the delivery date depends on restock', async () => {
     const h = await setup();
     h.quotes.enqueue(backendQuote({ eta: { days: null, reason: 'STOCK_PENDING' } }));
@@ -270,6 +318,31 @@ describe('U4 customer shipping conversation', () => {
   it('[S3] FREE says there is no cost for that ZIP, with the ETA line', () => {
     expect(quoted({ zoneStatus: 'FREE', costCents: 0, creditCents: 0, customerChargeCents: 0, option: null, eta: { days: 1, reason: null } })).toBe(
       '*Envío a domicilio* 🚚\nSu envío al código postal 06000 no tiene costo.\nLlega en aproximadamente 1 día hábil.');
+  });
+  it('[S3] the review reply: a person reviews the charge, talk to a person or pick up; no amount, carrier, code or date', () => {
+    const reply = minimalShippingReply({ kind: 'shipping_review' });
+    expect(reply).toBe(SHIPPING_REVIEW_REPLY);
+    expect(reply).not.toMatch(/\$|\d|[A-Z]{3,}_[A-Z]+|Llega en|días hábiles/);
+    expect(applyCustomerStyle(reply, { register: 'tu', emojis: false, tone: 'neutral' })).toBe(
+      'El costo de envío de tu pedido lo tiene que revisar una persona de nuestro equipo. Si quieres, dime «hablar con una persona» y el equipo te ayuda; o, si prefieres, puedes recoger tu pedido en tienda sin costo de envío.');
+  });
+  it('[S5] a support label replaces the credit sentence verbatim', () => {
+    expect(quoted({ support: { policy: 'PER_UNIT', label: 'Apoyo de envío por pieza' } })).toBe(
+      '*Envío a domicilio* 🚚\nEnvíos Perros Estándar — $300.00\nApoyo de envío por pieza\n*Usted paga: $60.00*\nLlega en aproximadamente 4 días hábiles.');
+  });
+  it('[S5] a support label with no credit adds no line; support null keeps today\'s text byte for byte', () => {
+    expect(quoted({ creditCents: 0, customerChargeCents: 30000, support: { policy: 'PER_UNIT', label: 'Apoyo' } })).not.toContain('Apoyo');
+    expect(quoted({ support: null })).toBe(quoted());
+    expect(quoted({ support: null })).toContain('Usted tiene un crédito de $240.00 por sus productos.');
+  });
+  it('[S6] freeShippingRemainingCents adds the upsell line after the charge', () => {
+    const support = { policy: 'FREE_OVER_TOTAL', label: 'Envío gratis desde $1,500.00' } as const;
+    expect(quoted({ support, freeShippingRemainingCents: 125050 })).toBe(
+      '*Envío a domicilio* 🚚\nEnvíos Perros Estándar — $300.00\nEnvío gratis desde $1,500.00\n*Usted paga: $60.00*\nLe faltan $1,250.50 para envío gratis.\nLlega en aproximadamente 4 días hábiles.');
+    expect(quoted({ support, creditCents: 0, customerChargeCents: 30000, freeShippingRemainingCents: 5000 })).toContain(
+      '*Usted paga: $300.00*\nLe faltan $50.00 para envío gratis.');
+    expect(applyCustomerStyle(quoted({ support, freeShippingRemainingCents: 5000 }), { register: 'tu', emojis: false, tone: 'neutral' })).toContain(
+      'Te faltan $50.00 para envío gratis.');
   });
   it('[S7] STOCK_PENDING replaces the day count', () => {
     expect(quoted({ eta: { days: null, reason: 'STOCK_PENDING' } })).toContain(

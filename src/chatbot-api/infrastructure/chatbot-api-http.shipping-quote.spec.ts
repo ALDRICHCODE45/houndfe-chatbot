@@ -116,6 +116,53 @@ describe('shipping quote mocked HTTP contract', () => {
     expect(error).toMatchObject({ statusCode: 201, responseBody: body });
   });
 
+  it('[S1,S2] resolves a quote with support and freeShippingRemainingCents', async () => {
+    const body = {
+      ...quote,
+      zoneStatus: 'SURCHARGE',
+      review: null,
+      support: {
+        policy: 'FREE_OVER_TOTAL',
+        label: 'Envío gratis desde $1,500',
+      },
+      freeShippingRemainingCents: 25000,
+    };
+    request.mockReturnValue(of(response(body)));
+    await expect(client.createShippingQuote(input)).resolves.toStrictEqual(
+      body,
+    );
+  });
+
+  it('[S3] resolves the review variant', async () => {
+    const body = {
+      ...quote,
+      quoteId: null,
+      expiresAt: null,
+      eta: { days: null, reason: null },
+      review: { type: 'SHIPPING_CHARGE', reasonCode: 'ORDER_OVER_LIMIT' },
+      support: null,
+    };
+    request.mockReturnValue(of(response(body)));
+    await expect(client.createShippingQuote(input)).resolves.toStrictEqual(
+      body,
+    );
+  });
+
+  it('[S1] fails closed on a PENDING answer with a review', async () => {
+    const body = {
+      ...quote,
+      zoneStatus: 'PENDING',
+      quoteId: null,
+      expiresAt: null,
+      review: { type: 'SHIPPING_CHARGE', reasonCode: 'ORDER_OVER_LIMIT' },
+      support: null,
+    };
+    request.mockReturnValue(of(response(body)));
+    await expect(client.createShippingQuote(input)).rejects.toBeInstanceOf(
+      UpstreamError,
+    );
+  });
+
   it('does not retry an ambiguous POST network failure', async () => {
     request.mockReturnValue(throwError(() => ({ code: 'ETIMEDOUT' })));
     await expect(client.createShippingQuote(input)).rejects.toBeInstanceOf(

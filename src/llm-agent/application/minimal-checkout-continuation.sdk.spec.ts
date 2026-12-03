@@ -45,7 +45,7 @@ const call = (toolName: string, input: unknown = {}) =>
   ]);
 const say = (text = 'Texto del modelo.') =>
   step([{ type: 'text', text }], 'stop');
-const freeQuote = (): ShippingQuoteResponse => ({
+const freeQuote = (): Extract<ShippingQuoteResponse, { quoteId: string }> => ({
   quoteId: 'q1',
   expiresAt: new Date(Date.now() + 30 * 60000).toISOString(),
   zoneStatus: 'FREE',

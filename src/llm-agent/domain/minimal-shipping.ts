@@ -94,7 +94,9 @@ const deliverableZones: ReadonlySet<string> = new Set([
 /**
  * Mirrors the backend DTO so every accepted response re-parses from the slot.
  * PENDING/DENIED carry null quoteId and expiresAt; older slots may lack
- * `eta.reason` or store `eta: null`.
+ * `eta.reason` or store `eta: null`, and slots from before the shipping
+ * support policy lack `support` and `freeShippingRemainingCents` (S4). The
+ * review variant (S3) is never stored.
  */
 export const minimalShippingQuoteSchema = z
   .strictObject({
@@ -124,6 +126,19 @@ export const minimalShippingQuoteSchema = z
         reason: z.literal('STOCK_PENDING').nullable().optional(),
       })
       .nullable(),
+    support: z
+      .strictObject({
+        policy: z.enum([
+          'PER_UNIT',
+          'FREE_OVER_TOTAL',
+          'PERCENT_OF_SHIPPING',
+          'FIXED_PER_ORDER',
+        ]),
+        label: z.string().min(1),
+      })
+      .nullable()
+      .optional(),
+    freeShippingRemainingCents: money.refine((value) => value > 0).optional(),
     destinationPin: destinationSchema,
     cartPin: cartLinesSchema,
   })
@@ -152,6 +167,13 @@ export function buildMinimalShippingQuote(input: {
     customerChargeCents: r.customerChargeCents,
     currency: r.currency,
     eta: r.eta ?? null,
+    ...('support' in r && r.support !== undefined
+      ? { support: r.support }
+      : {}),
+    ...('freeShippingRemainingCents' in r &&
+    r.freeShippingRemainingCents !== undefined
+      ? { freeShippingRemainingCents: r.freeShippingRemainingCents }
+      : {}),
     destinationPin: input.destination,
     cartPin: input.cartLines,
   });
@@ -243,6 +265,19 @@ export function minimalShippingEtaLine(
   return eta.days === 1
     ? 'Llega en aproximadamente 1 día hábil.'
     : `Llega en aproximadamente ${eta.days} días hábiles.`;
+}
+
+/**
+ * Shipping support S6: the free-shipping upsell, only when the backend sent
+ * how much is missing (a FREE_OVER_TOTAL threshold not met yet).
+ */
+export function minimalFreeShippingRemainingLine(
+  freeShippingRemainingCents: number | undefined,
+): string | null {
+  return freeShippingRemainingCents === undefined ||
+    freeShippingRemainingCents <= 0
+    ? null
+    : `Le faltan ${formatMoney(freeShippingRemainingCents)} para envío gratis.`;
 }
 
 /**

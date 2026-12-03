@@ -14,7 +14,10 @@ import { toMexicanState } from './mexican-state';
 import type { MinimalCheckoutDraft } from '../../conversation/domain/minimal-checkout-draft';
 import { bindRestockInboundEvent } from '../../human-decisions/domain/restock-source-identity';
 import { classifyConfirmationReply } from './confirmation-reply';
-import { minimalShippingEtaLine } from './minimal-shipping';
+import {
+  minimalFreeShippingRemainingLine,
+  minimalShippingEtaLine,
+} from './minimal-shipping';
 import {
   TITLE_EMOJI,
   bold,
@@ -111,6 +114,12 @@ export type MinimalOrderShipping =
         readonly service: string;
       } | null;
       readonly eta?: MinimalShippingEta | null;
+      /**
+       * Shipping support S5/S6: the backend label shown instead of the credit
+       * sentence, and the free-shipping upsell. Absent unless the quote had them.
+       */
+      readonly supportLabel?: string;
+      readonly freeShippingRemainingCents?: number;
     }
   | { readonly mode: 'pickup' };
 
@@ -265,6 +274,18 @@ function canonicalize(snapshot: MinimalOrderSnapshot): string {
             snapshot.shipping.option?.service ?? null,
             snapshot.shipping.eta?.days ?? null,
             snapshot.shipping.eta?.reason ?? null,
+            // Shipping support: only when present, so older content is unchanged.
+            ...(snapshot.shipping.supportLabel === undefined
+              ? []
+              : [['supportLabel', snapshot.shipping.supportLabel]]),
+            ...(snapshot.shipping.freeShippingRemainingCents === undefined
+              ? []
+              : [
+                  [
+                    'freeShippingRemainingCents',
+                    snapshot.shipping.freeShippingRemainingCents,
+                  ],
+                ]),
           ]
         : [snapshot.shipping.mode],
   ]);
@@ -445,16 +466,24 @@ function shippingLines(snapshot: MinimalOrderSnapshot): string[] {
     : '';
   const charge = shipping.customerChargeCents;
   const eta = minimalShippingEtaLine(shipping.eta);
+  const upsell = minimalFreeShippingRemainingLine(
+    shipping.freeShippingRemainingCents,
+  );
   return [
     ...(charge > 0
       ? [bold(`Total de productos: ${money(snapshot.totalCents)}`)]
       : []),
     `${bold('Envío:')} ${carrier}${charge === 0 ? 'sin costo' : money(charge)}`,
+    // Shipping support S5: the backend label replaces the credit sentence.
     ...((shipping.creditCents ?? 0) > 0
       ? [
-          `Usted tiene un crédito de ${money(shipping.creditCents ?? 0)} por sus productos (ya descontado del envío)`,
+          `${
+            shipping.supportLabel ??
+            `Usted tiene un crédito de ${money(shipping.creditCents ?? 0)} por sus productos`
+          } (ya descontado del envío)`,
         ]
       : []),
+    ...(upsell === null ? [] : [upsell]),
     ...(eta === null ? [] : [eta]),
     bold(`Total a pagar: ${money(snapshot.totalCents + charge)}`),
   ];

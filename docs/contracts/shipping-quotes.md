@@ -48,6 +48,24 @@ Request:
 - `eta.reason` is null or `"STOCK_PENDING"`.
 - Until the Skydropx adapter exists, a CARRIER_ONLY zone answers 503.
 
+### Shipping support policy fields (phase 1)
+
+Relayed by the backend session (backend `docs/proposals/shipping-support-policy.md` §10, v0.2, unchanged in v1 §11). Every quote answer gains:
+
+```json
+{
+  "review": { "type": "SHIPPING_CHARGE", "reasonCode": "ORDER_OVER_LIMIT | SUPPORT_OVER_LIMIT" },
+  "support": { "policy": "PER_UNIT | FREE_OVER_TOTAL | PERCENT_OF_SHIPPING | FIXED_PER_ORDER", "label": "..." },
+  "freeShippingRemainingCents": 25000
+}
+```
+
+- `review` and `support` come in **every** answer, also PENDING/DENIED, `null` when they do not apply. PENDING/DENIED never carry a non-null `review`.
+- `freeShippingRemainingCents` is optional: an integer > 0, only on a deliverable quote whose `support.policy` is `FREE_OVER_TOTAL` and whose threshold is not met; otherwise omitted.
+- **Review variant**: `zoneStatus` FREE, SURCHARGE or CARRIER_ONLY with `quoteId: null`, `expiresAt: null`, zero amounts, `option: null` (also for CARRIER_ONLY, as in PENDING), a non-null `review` and `support: null`. Nothing is stored by the backend; it cannot back a checkout.
+- The chatbot parser (`src/chatbot-api/domain/dtos/shipping-quote.dto.ts`) accepts answers **without** these keys exactly as before (absent = null), so it works before and after the backend emits them. Any other unknown key or value still fails closed, as do `freeShippingRemainingCents` outside a deliverable `FREE_OVER_TOTAL` quote, ≤ 0 or fractional, and a review variant with any amount, quote id, option or support.
+- **Deploy order (mandatory):** deploy the chatbot that accepts the new fields first, then let the backend emit them. A backend that emits them to an older chatbot makes every quote fail closed (the customer is told the shipping could not be calculated).
+
 Errors (`body.error`):
 
 | Status | Codes                                                                                                             |

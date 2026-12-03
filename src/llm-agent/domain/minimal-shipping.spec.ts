@@ -147,6 +147,63 @@ describe('Minimal shipping backend quote record (U3)', () => {
     ).toBe(false);
   });
 
+  it('[S4] stores support and freeShippingRemainingCents verbatim with the quote', () => {
+    const support = {
+      policy: 'FREE_OVER_TOTAL',
+      label: 'Envío gratis desde $1,500.00',
+    };
+    const built = record({
+      review: null,
+      support,
+      freeShippingRemainingCents: 25000,
+    });
+    expect(built.support).toEqual(support);
+    expect(built.freeShippingRemainingCents).toBe(25000);
+    expect(built).not.toHaveProperty('review');
+    expect(minimalShippingQuoteSchema.safeParse(built).success).toBe(true);
+    expect(isShippingCurrent(built, context())).toBe('current');
+    expect(record({ support: null })).toHaveProperty('support', null);
+  });
+
+  it('[S4] a quote stored without support stays valid and unchanged', () => {
+    const stored = record();
+    expect(stored).not.toHaveProperty('support');
+    expect(stored).not.toHaveProperty('freeShippingRemainingCents');
+    expect(minimalShippingQuoteSchema.parse(stored)).toStrictEqual(stored);
+    expect(isShippingCurrent(stored, context())).toBe('current');
+  });
+
+  it.each([
+    ['an unknown policy', { support: { policy: 'X', label: 'a' } }],
+    ['a zero remaining amount', { freeShippingRemainingCents: 0 }],
+    ['a review', { review: null }],
+  ])('[S4] a stored quote with %s fails the strict schema', (_l, extra) => {
+    expect(
+      minimalShippingQuoteSchema.safeParse({ ...record(), ...extra }).success,
+    ).toBe(false);
+  });
+
+  it('[S3] never stores the review variant as a quote', () => {
+    for (const zoneStatus of ['FREE', 'SURCHARGE', 'CARRIER_ONLY'])
+      expect(
+        buildMinimalShippingQuote({
+          response: response({
+            zoneStatus,
+            quoteId: null,
+            expiresAt: null,
+            option: null,
+            costCents: 0,
+            creditCents: 0,
+            customerChargeCents: 0,
+            review: { type: 'SHIPPING_CHARGE', reasonCode: 'ORDER_OVER_LIMIT' },
+            support: null,
+          }),
+          cartLines: lines,
+          destination: minimalShippingDestination(savedAddress),
+        }),
+      ).toBeNull();
+  });
+
   it('[U1b] rejects a stored deliverable quote without expiresAt', () => {
     expect(
       minimalShippingQuoteSchema.safeParse({ ...record(), expiresAt: null })
