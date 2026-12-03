@@ -125,7 +125,10 @@ const support = z
   })
   .strict();
 export type ShippingSupport = z.infer<typeof support>;
-/** Only on a deliverable FREE_OVER_TOTAL quote whose threshold is not met. */
+/**
+ * Only on a deliverable quote with an unmet FREE_OVER_TOTAL rule, with
+ * `support` null or a FREE_OVER_TOTAL support.
+ */
 const freeShippingRemainingCents = z.number().int().min(1).max(2147483647);
 
 const deliverable = z
@@ -187,6 +190,9 @@ const shippingQuoteResponse = z
     (body) =>
       !('freeShippingRemainingCents' in body) ||
       body.freeShippingRemainingCents === undefined ||
+      // The unmet FREE_OVER_TOTAL rule is what yields the remainder, so the
+      // applied support is usually null; another winning policy omits it.
+      body.support === null ||
       body.support?.policy === 'FREE_OVER_TOTAL',
   );
 export type ShippingQuoteResponse = z.infer<typeof shippingQuoteResponse>;
