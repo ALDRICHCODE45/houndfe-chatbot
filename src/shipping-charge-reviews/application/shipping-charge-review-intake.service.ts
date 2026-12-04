@@ -1,3 +1,4 @@
+import { conversationRefFor } from '../../backend-outbox/domain/backend-outbox';
 import { Logger } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import type { HumanRequestsClient } from '../../chatbot-api/domain/chatbot-api.client';
@@ -142,7 +143,7 @@ export class ShippingChargeReviewIntakeService implements ShippingChargeReviewIn
       type: 'SHIPPING_CHARGE',
       phoneCountryCode: phone.phoneCountryCode,
       phone: phone.phone,
-      conversationRef: `wa:${senderId}`,
+      conversationRef: conversationRefFor(senderId),
       lastCustomerMessageAt: await this.lastCustomerMessageAt(senderId, now),
       items: request.items,
       destination: request.destination,
