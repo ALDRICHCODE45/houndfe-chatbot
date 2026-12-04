@@ -33,10 +33,16 @@ import {
 import { MinimalShippingService } from './minimal-shipping.service';
 import { CostGuardService } from './cost-guard.service';
 import { applyCustomerStyle } from '../domain/customer-style';
+import type { ShippingChargeReviewIntakeOutcome } from '../../shipping-charge-reviews/application/shipping-charge-review-intake.service';
 
 /** S3: the exact review reply (usted). */
 const SHIPPING_REVIEW_REPLY =
   'El costo de envío de su pedido lo tiene que revisar una persona de nuestro equipo. Si quiere, dígame «hablar con una persona» y el equipo le ayuda; o, si prefiere, puede recoger su pedido en tienda sin costo de envío.';
+
+/** Phase 2 S3: the review was registered (or merged) for the team. */
+const SHIPPING_REVIEW_REGISTERED_REPLY =
+  'El costo de envío de su pedido lo revisa nuestro equipo. Le escribo por aquí en cuanto esté listo.';
+const REVIEW_ID = 'a1b2c3d4-1111-4222-8333-444455556666';
 
 const SENDER = '5215550001111';
 const PRODUCT = '11111111-1111-4111-8111-111111111111';
@@ -91,7 +97,7 @@ const say = () =>
   step([{ type: 'text', text: 'Inventado $999. Pedido creado.' }], 'stop');
 
 // prettier-ignore
-async function setup(options: { absent?: boolean; free?: boolean; unconfirmed?: boolean } = {}) {
+async function setup(options: { absent?: boolean; free?: boolean; unconfirmed?: boolean; review?: ShippingChargeReviewIntakeOutcome } = {}) {
   const price = options.free ? 50001 : 1500;
   const store = new InMemoryConversationStore();
   const api = {
@@ -108,7 +114,8 @@ async function setup(options: { absent?: boolean; free?: boolean; unconfirmed?: 
   const cart = new MinimalCartService(client, store);
   const checkout = new MinimalCheckoutService(client, store);
   const quotes = new FakeShippingQuoteClient();
-  const shipping = new MinimalShippingService(store, cart, checkout, quotes, { register: async () => undefined });
+  const reviews = { register: jest.fn(async () => options.review ?? ({ kind: 'failed', reason: 'backend_unavailable' } as const)) };
+  const shipping = new MinimalShippingService(store, cart, checkout, quotes, { register: async () => undefined }, undefined, reviews);
   const order = new MinimalOrderService(client, store, cart, checkout, config, shipping);
   let script: unknown[] = [];
   const seen: Array<{ tools?: Record<string, unknown>; system?: unknown }> = [];
@@ -122,7 +129,7 @@ async function setup(options: { absent?: boolean; free?: boolean; unconfirmed?: 
   const offer = await checkout.prepareConfirmation(SENDER, event('d1')); offer.onSent?.();
   if (!options.unconfirmed) await checkout.consume({ senderId: SENDER, text: 'SÍ', inboundEvent: event('d2') });
   const turn = (text: string, steps: unknown[]) => { script = steps; return agent.tryHandle({ senderId: SENDER, text, inboundEvent: event(`wamid.${Math.random()}`) }); };
-  return { api, store, quotes, seen, models, turn, agent, setScript: (steps: unknown[]) => { script = steps; } };
+  return { api, store, quotes, reviews, seen, models, turn, agent, setScript: (steps: unknown[]) => { script = steps; } };
 }
 
 // prettier-ignore
@@ -197,7 +204,28 @@ describe('minimal shipping SDK public seam', () => {
     expect(result.reply).not.toContain('*Resumen de su pedido* 🧾');
     expect(result.reply).toContain('Su envío al código postal 06000 no tiene costo.');
   });
-  it.each(['FREE', 'SURCHARGE', 'CARRIER_ONLY'] as const)('[S3] a %s review answer tells the customer a person reviews the charge; no amounts, no order', async zoneStatus => {
+  it.each([
+    [{ kind: 'registered', decisionId: REVIEW_ID, answer: 'CREATED' }],
+    [{ kind: 'registered', decisionId: REVIEW_ID, answer: 'ALREADY_OPEN' }],
+    [{ kind: 'merged', decisionId: REVIEW_ID }],
+  ] as const)('[phase 2 S2,S3] a registered review (%o) tells the customer the team reviews it; no amounts, no order', async review => {
+    const h = await setup({ review });
+    h.quotes.enqueue(backendQuote({
+      zoneStatus: 'CARRIER_ONLY', quoteId: null, expiresAt: null, option: null, eta: { days: null, reason: null },
+      costCents: 0, creditCents: 0, customerChargeCents: 0,
+      review: { type: 'SHIPPING_CHARGE', reasonCode: 'ORDER_OVER_LIMIT' }, support: null,
+    }));
+    const result = await h.turn('Quiero envío a domicilio', [call('requestShippingQuote'), say()]);
+    if (result.kind !== 'handled') throw new Error('reply');
+    expect(result.reply).toBe(SHIPPING_REVIEW_REGISTERED_REPLY);
+    expect(h.reviews.register).toHaveBeenCalledTimes(1);
+    const prompts = JSON.stringify(h.models.at(-1)!.doGenerateCalls.map(c => c.prompt));
+    expect(prompts).toContain('"shipping":"shipping_review"');
+    expect(prompts).toContain('"ok":false');
+    await h.turn('Pedido', [call('prepareOrder'), say()]);
+    expect(h.api.createCheckout).not.toHaveBeenCalled();
+  });
+  it.each(['FREE', 'SURCHARGE', 'CARRIER_ONLY'] as const)('[S3] a %s review answer whose registration failed keeps the phase-1 reply; no amounts, no order', async zoneStatus => {
     const h = await setup();
     h.quotes.enqueue(backendQuote({
       zoneStatus, quoteId: null, expiresAt: null, option: null, eta: { days: null, reason: null },
@@ -319,8 +347,16 @@ describe('U4 customer shipping conversation', () => {
     expect(quoted({ zoneStatus: 'FREE', costCents: 0, creditCents: 0, customerChargeCents: 0, option: null, eta: { days: 1, reason: null } })).toBe(
       '*Envío a domicilio* 🚚\nSu envío al código postal 06000 no tiene costo.\nLlega en aproximadamente 1 día hábil.');
   });
-  it('[S3] the review reply: a person reviews the charge, talk to a person or pick up; no amount, carrier, code or date', () => {
-    const reply = minimalShippingReply({ kind: 'shipping_review' });
+  it.each(['registered', 'merged'] as const)('[phase 2 S3,S10] the %s review reply: the team reviews it and writes back; no amount, carrier, code or date; tú form', review => {
+    const reply = minimalShippingReply({ kind: 'shipping_review', review });
+    expect(reply).toBe(SHIPPING_REVIEW_REGISTERED_REPLY);
+    expect(reply).not.toMatch(/\$|\d|[A-Z]{3,}_[A-Z]+|Llega en|días hábiles/);
+    expect(applyCustomerStyle(reply, { register: 'usted', emojis: false, tone: 'neutral' })).toBe(SHIPPING_REVIEW_REGISTERED_REPLY);
+    expect(applyCustomerStyle(reply, { register: 'tu', emojis: false, tone: 'neutral' })).toBe(
+      'El costo de envío de tu pedido lo revisa nuestro equipo. Te escribo por aquí en cuanto esté listo.');
+  });
+  it('[S3] the failed review reply: a person reviews the charge, talk to a person or pick up; no amount, carrier, code or date', () => {
+    const reply = minimalShippingReply({ kind: 'shipping_review', review: 'failed' });
     expect(reply).toBe(SHIPPING_REVIEW_REPLY);
     expect(reply).not.toMatch(/\$|\d|[A-Z]{3,}_[A-Z]+|Llega en|días hábiles/);
     expect(applyCustomerStyle(reply, { register: 'tu', emojis: false, tone: 'neutral' })).toBe(

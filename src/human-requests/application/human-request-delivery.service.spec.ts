@@ -1,5 +1,6 @@
 import { Logger } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
+import { parseFeedPage } from '../../chatbot-api/domain/dtos/human-requests.dto';
 import type {
   DeliveryOutcomeInput,
   PendingDeliveriesResult,
@@ -421,6 +422,66 @@ describe('HumanRequestDeliveryService', () => {
       });
       expect(warn).toHaveBeenCalledWith(expect.stringContaining('POLL'));
     });
+
+    // shipping-charge-review S9: the bot reads §7.2, never the feed item.
+    it.each([
+      {
+        kind: 'DECISION',
+        subtype: 'SHIPPING_CHARGE',
+        action: 'APPROVE_SHIPPING_CHARGE',
+        legacyId: 'review-1',
+        text: 'Revisamos el envío de su pedido: el cargo de envío es de $90.00 MXN.',
+        prefix: null,
+        customerChargeCents: 9000,
+      },
+      {
+        kind: 'DECISION',
+        subtype: 'SHIPPING_CHARGE',
+        action: 'REJECT_SHIPPING_CHARGE',
+        legacyId: 'review-1',
+        text: 'Revisamos el envío de su pedido y por ahora no podemos ajustar el cargo de envío.',
+        prefix: null,
+      },
+    ])(
+      'a SHIPPING_CHARGE $action item from the wire sends nothing and ACKs STALE as LEGACY_PATH_DELIVERS, without a warning (T3)',
+      async (payload) => {
+        const { service, sender, client, store } = setup();
+        const page = parseFeedPage({
+          items: [
+            {
+              cursor: '000000000010',
+              deliveryId: 'sc1',
+              type: 'request.answered',
+              requestId: 'req-sc1',
+              conversationRef: REF,
+              notBefore: null,
+              expiresAt: null,
+              payload,
+            },
+          ],
+          nextCursor: '000000000010',
+        });
+        expect(page).not.toBeNull();
+        await service.accept(page!.items[0]);
+        expect(sender.sent).toEqual([]);
+        expect(client.acks).toEqual([
+          {
+            deliveryId: 'sc1',
+            body: {
+              outcome: 'STALE',
+              attemptId: attemptId(1),
+              attemptedAt: NOW.toISOString(),
+            },
+          },
+        ]);
+        await expect(store.getDelivery('sc1')).resolves.toMatchObject({
+          localState: 'STALE',
+          decision: 'LEGACY_PATH_DELIVERS',
+          ackState: 'ACKED',
+        });
+        expect(warn).not.toHaveBeenCalled();
+      },
+    );
 
     it('a send with no conversationRef is not attempted: ACK STALE', async () => {
       const { service, sender, client, store } = setup();

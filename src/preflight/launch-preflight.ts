@@ -121,6 +121,8 @@ export const REQUIRED_MIGRATIONS = [
   '5800000000000_conversation_gate_pet_choice.js',
   '5900000000000_customer_profile_drop_legacy_pet.js',
   '5950000000000_customer_profile_last_suggestion.js',
+  // Durable SHIPPING_CHARGE review requesters (phase 2 review cycle).
+  '6000000000000_shipping_charge_review_requesters.js',
 ] as const;
 
 export const CLIENT_ROUTES: readonly (readonly [string, string, string])[] = [

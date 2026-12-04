@@ -10,6 +10,7 @@ import type { PayInStoreHold } from './dtos/pay-in-store.dto';
 import type { ExpirationIntakeInput } from './dtos/human-decisions-expiration.dto';
 import type { ExpirationIntakeReceipt } from './dtos/human-decisions-expiration-receipt.dto';
 import type { ExpirationDecision } from './dtos/human-decisions-expiration-decision.dto';
+import type { ShippingChargeDecision } from './dtos/human-decisions-shipping-charge.dto';
 import type {
   DeliveryZoneIntakeInput,
   DeliveryZoneRequester,
@@ -223,6 +224,28 @@ export interface ChatbotApiClient {
    *  (scope `human-decisions:read`), safe GET retry policy. */
   getDeliveryZoneRequester(requesterId: string): Promise<DeliveryZoneRequester>;
 }
+
+/**
+ * SHIPPING_CHARGE review poll (docs/contracts/shipping-charge-review/
+ * fields-s7.md §7.2), a separate port so existing `ChatbotApiClient` fakes
+ * stay valid. Implemented by the same HTTP adapter. The intake goes through
+ * `HumanRequestsClient.createHumanRequest` (subtype SHIPPING_CHARGE) and the
+ * ACK is DELIVERY_ZONE's: `ChatbotApiClient.recordRestockApplicationOutcome`
+ * with the review id.
+ */
+export interface ShippingChargeDecisionsClient {
+  /** `GET /chatbot-api/human-decisions/:id` by review id (the create's
+   *  `legacy.id`, scope `human-decisions:read`), safe GET retry policy,
+   *  strict PENDING / RESOLVED APPROVED / RESOLVED REJECTED bound to the id. */
+  getShippingChargeDecision(
+    decisionId: string,
+  ): Promise<ShippingChargeDecision>;
+}
+
+/** DI token for `ShippingChargeDecisionsClient`, bound to the HTTP adapter. */
+export const SHIPPING_CHARGE_DECISIONS_CLIENT = Symbol(
+  'SHIPPING_CHARGE_DECISIONS_CLIENT',
+);
 
 export const HUMAN_REQUESTS_CLIENT = Symbol('HUMAN_REQUESTS_CLIENT');
 

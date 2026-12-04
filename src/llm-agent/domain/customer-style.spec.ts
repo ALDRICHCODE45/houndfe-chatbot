@@ -507,3 +507,35 @@ describe('catalog dead end (L26) tú register', () => {
     );
   });
 });
+
+describe('shipping charge review (phase 2 S3, S10) tú register', () => {
+  const REGISTERED =
+    'El costo de envío de su pedido lo revisa nuestro equipo. Le escribo por aquí en cuanto esté listo.';
+  it('renders the registered-review reply in tú, with no usted leftover', () => {
+    expect(applyCustomerStyle(REGISTERED, style({ register: 'tu' }))).toBe(
+      'El costo de envío de tu pedido lo revisa nuestro equipo. Te escribo por aquí en cuanto esté listo.',
+    );
+  });
+  it('keeps the usted copy byte-identical', () => {
+    expect(applyCustomerStyle(REGISTERED, style())).toBe(REGISTERED);
+  });
+
+  // Phase 2 S5-S7 (T3): the outcome notices.
+  it.each([
+    [
+      '¡Listo! Nuestro equipo revisó el costo de envío de su pedido.',
+      '¡Listo! Nuestro equipo revisó el costo de envío de tu pedido.',
+    ],
+    [
+      '¡Listo! Nuestro equipo revisó el costo de envío de su pedido. Pídame de nuevo el envío y le muestro el costo.',
+      '¡Listo! Nuestro equipo revisó el costo de envío de tu pedido. Pídeme de nuevo el envío y te muestro el costo.',
+    ],
+    [
+      'Nuestro equipo revisó su pedido y no podemos enviarlo con ese costo. Si quiere, puede recogerlo en tienda sin costo de envío, o dígame «hablar con una persona» y el equipo le ayuda.',
+      'Nuestro equipo revisó tu pedido y no podemos enviarlo con ese costo. Si quieres, puedes recogerlo en tienda sin costo de envío, o dime «hablar con una persona» y el equipo te ayuda.',
+    ],
+  ])('renders %j in tú and keeps it byte-identical for usted', (usted, tu) => {
+    expect(applyCustomerStyle(usted, style({ register: 'tu' }))).toBe(tu);
+    expect(applyCustomerStyle(usted, style())).toBe(usted);
+  });
+});

@@ -2,6 +2,13 @@ import type { DeliveryZoneIntakeInput } from './human-decisions-delivery-zone.dt
 import type { ExpirationIntakeInput } from './human-decisions-expiration.dto';
 import type { RestockIntakeInput } from './human-decisions.dto';
 import {
+  normalizeShippingChargeDecision,
+  normalizeShippingChargeIntake,
+  type ShippingChargeDecision,
+  type ShippingChargeIntakeInput,
+  type ShippingChargeQuoteErrorCode,
+} from './human-decisions-shipping-charge.dto';
+import {
   parseAlreadyScheduled,
   parseScheduledBookingFields,
   parseSlotUnavailable,
@@ -91,6 +98,9 @@ export type CreateWrappedHumanRequestInput = CreateHumanRequestCommon &
     | { subtype: 'RESTOCK'; detail: RestockIntakeInput }
     | { subtype: 'EXPIRATION'; detail: ExpirationIntakeInput }
     | { subtype: 'DELIVERY_ZONE'; detail: DeliveryZoneIntakeInput }
+    /** fields-s7.md §7.0: `detail` = the full §7.1 body, its
+     *  `sourceRequestId` equal to the envelope's. */
+    | { subtype: 'SHIPPING_CHARGE'; detail: ShippingChargeIntakeInput }
   );
 
 export type CreateHumanRequestInput =
@@ -135,7 +145,22 @@ export type ValidationErrorResult = {
 };
 
 export type CreateHumanRequestResult =
-  | { kind: 'ok'; status: 201 | 200; response: HumanRequestCreated }
+  | {
+      kind: 'ok';
+      status: 201 | 200;
+      response: HumanRequestCreated;
+      /** SHIPPING_CHARGE only: `legacy` parsed (§7.2); poll its `id`. On a
+       *  MERGED (or request-less) answer it is the existing review. */
+      shippingChargeDecision?: ShippingChargeDecision;
+    }
+  /** SHIPPING_CHARGE (§7.0): quote normally instead. */
+  | { kind: 'SHIPPING_CHARGE_REVIEW_NOT_REQUIRED' }
+  /** SHIPPING_CHARGE: the cart total changed. */
+  | { kind: 'EXPECTED_TOTAL_MISMATCH'; currentTotalCents: number | null }
+  /** SHIPPING_CHARGE: the zone is DENIED. */
+  | { kind: 'DELIVERY_ZONE_DENIED' }
+  /** SHIPPING_CHARGE: a quote engine code, same meaning as on the quote. */
+  | { kind: 'SHIPPING_QUOTE_ERROR'; code: ShippingChargeQuoteErrorCode }
   | { kind: 'CUSTOMER_OPEN_LIMIT'; limit: number | null; open: number | null }
   | {
       kind: 'CUSTOMER_RATE_LIMITED';
@@ -232,6 +257,22 @@ export type DeliveryZoneAnswer = DecisionCommon & {
   etaDays?: number;
 };
 
+/**
+ * SHIPPING_CHARGE (fields-s7.md §7.4): informational only. The bot reads the
+ * approved quote from §7.2 (its own poller notifies the customer), so the
+ * delivery closes this item STALE as LEGACY_PATH_DELIVERS.
+ */
+export type ShippingChargeAnswer = DecisionCommon & {
+  subtype: 'SHIPPING_CHARGE';
+} & (
+    | {
+        action: 'APPROVE_SHIPPING_CHARGE';
+        /** Integer ≥ 0; `0` = free shipping. */
+        customerChargeCents: number;
+      }
+    | { action: 'REJECT_SHIPPING_CHARGE' }
+  );
+
 export type TransferReceiptAnswer = DecisionCommon & {
   subtype: 'TRANSFER_RECEIPT';
 } & (
@@ -274,6 +315,7 @@ export type RequestAnsweredPayload =
   | RestockAnswer
   | ExpirationAnswer
   | DeliveryZoneAnswer
+  | ShippingChargeAnswer
   | TransferReceiptAnswer
   | ClarificationAnswer
   | UnrecognizedAnswer;
@@ -928,6 +970,34 @@ export function parseHumanRequestCreated(
   };
 }
 
+/**
+ * SHIPPING_CHARGE create answer (fields-s7.md §7.0): `legacy` must parse as a
+ * §7.2 decision. CREATED/REPLAYED with a request carry our own review
+ * (bound to `sourceRequestId`, no `mergedIntoId`); MERGED is the existing
+ * review's request (`mergedIntoId = id`); a request-less answer (`id: null`)
+ * is RESOLVED with the existing review to poll. Null otherwise.
+ */
+export function parseShippingChargeCreated(
+  created: HumanRequestCreated,
+  sourceRequestId: string,
+): ShippingChargeDecision | null {
+  const decision = normalizeShippingChargeDecision(created.legacy);
+  if (decision === null) return null;
+  if (created.id === null)
+    return created.status === 'RESOLVED' &&
+      created.folio === null &&
+      created.mergedIntoId === null &&
+      created.outcome !== 'MERGED'
+      ? decision
+      : null;
+  if (created.outcome === 'MERGED')
+    return created.mergedIntoId === created.id ? decision : null;
+  return created.mergedIntoId === null &&
+    decision.sourceRequestId.toLowerCase() === sourceRequestId.toLowerCase()
+    ? decision
+    : null;
+}
+
 export function parseHumanRequestCancelled(
   body: unknown,
 ): HumanRequestCancelled | null {
@@ -953,6 +1023,7 @@ const KNOWN_ACTIONS: Record<string, readonly string[]> = {
   RESTOCK: ['PROVIDE_RESTOCK_ESTIMATE', 'REPORT_RESTOCK_ESTIMATE_UNAVAILABLE'],
   EXPIRATION: ['PROVIDE_EXPIRATION_TEXT', 'REPORT_EXPIRATION_UNAVAILABLE'],
   DELIVERY_ZONE: ['APPROVE_DELIVERY_ZONE', 'REJECT_DELIVERY_ZONE'],
+  SHIPPING_CHARGE: ['APPROVE_SHIPPING_CHARGE', 'REJECT_SHIPPING_CHARGE'],
   TRANSFER_RECEIPT: ['CONFIRM_RECEIPT', 'REJECT_RECEIPT'],
 };
 
@@ -962,6 +1033,25 @@ const isReplyId = (value: unknown): value is string =>
   typeof value === 'string' && REPLY_ID.test(value);
 
 /** `undefined` = malformed (rejects the page). */
+function parseShippingChargeAnswer(
+  p: Record<string, unknown>,
+  prefix: string | null,
+): RequestAnsweredPayload | undefined {
+  const legacyId = p.legacyId ?? null;
+  if (!isNullableString(legacyId) || !isText(p.text)) return undefined;
+  const common = { kind: 'DECISION' as const, legacyId, text: p.text, prefix };
+  if (p.action === 'REJECT_SHIPPING_CHARGE')
+    return { ...common, subtype: 'SHIPPING_CHARGE', action: p.action };
+  if (p.action === 'APPROVE_SHIPPING_CHARGE' && isCount(p.customerChargeCents))
+    return {
+      ...common,
+      subtype: 'SHIPPING_CHARGE',
+      action: p.action,
+      customerChargeCents: p.customerChargeCents,
+    };
+  return undefined;
+}
+
 function parseAnswered(
   p: Record<string, unknown>,
 ): RequestAnsweredPayload | undefined {
@@ -998,6 +1088,21 @@ function parseAnswered(
     !KNOWN_ACTIONS[p.subtype]?.includes(p.action)
   )
     return unrecognized();
+
+  // SHIPPING_CHARGE items are informational: the bot reads the decision by
+  // GET /chatbot-api/human-decisions/:id. A malformed one is tolerated as
+  // unrecognized so it can never reject the page and block the feed.
+  if (p.subtype === 'SHIPPING_CHARGE') {
+    const answer = parseShippingChargeAnswer(p, prefix);
+    return (
+      answer ?? {
+        kind: 'unrecognized',
+        text: isText(p.text) ? p.text : null,
+        prefix,
+        raw: p,
+      }
+    );
+  }
 
   const legacyId = p.legacyId ?? null;
   if (!isNullableString(legacyId) || !isText(p.text)) return undefined;
@@ -1880,6 +1985,18 @@ export function isCreateHumanRequestInput(
   input: unknown,
 ): input is CreateHumanRequestInput {
   if (!isRecord(input) || !isText(input.sourceRequestId)) return false;
+  if (input.subtype === 'SHIPPING_CHARGE') {
+    const detail = normalizeShippingChargeIntake(input.detail);
+    return (
+      detail !== null &&
+      // Raw bytes: the envelope key, the detail key and the header match.
+      detail.sourceRequestId === input.sourceRequestId &&
+      (input.customer === undefined || isRecord(input.customer)) &&
+      (input.summary === undefined ||
+        (isText(input.summary) &&
+          input.summary.length <= HUMAN_REQUEST_SUMMARY_MAX_LENGTH))
+    );
+  }
   if (
     input.subtype === 'RESTOCK' ||
     input.subtype === 'EXPIRATION' ||
@@ -1927,5 +2044,10 @@ export function toCreateHumanRequestBody(
   for (const key of keys)
     if (source[key] !== undefined && source[key] !== null)
       body[key] = source[key];
+  // SHIPPING_CHARGE: only the exact §7.1 keys, as validated.
+  if (input.subtype === 'SHIPPING_CHARGE') {
+    const detail = normalizeShippingChargeIntake(input.detail);
+    if (detail !== null) body.detail = detail;
+  }
   return body;
 }

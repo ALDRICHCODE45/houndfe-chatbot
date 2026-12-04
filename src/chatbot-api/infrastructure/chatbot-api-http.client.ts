@@ -13,6 +13,7 @@ import type { AppConfig } from '../../config/configuration';
 import type {
   ChatbotApiClient,
   HumanRequestsClient,
+  ShippingChargeDecisionsClient,
 } from '../domain/chatbot-api.client';
 import type { AttachReceiptTransportOptions } from '../domain/chatbot-api.client';
 import type { ConversationMirrorClient } from '../domain/conversation-mirror.port';
@@ -195,6 +196,12 @@ import {
   type DeliveryZoneRequester,
 } from '../domain/dtos/human-decisions-delivery-zone.dto';
 import {
+  SHIPPING_CHARGE_INTAKE_ERRORS,
+  normalizeShippingChargeDecision,
+  type ShippingChargeDecision,
+  type ShippingChargeIntakeErrorCode,
+} from '../domain/dtos/human-decisions-shipping-charge.dto';
+import {
   normalizeRestockApplicationOutcome,
   normalizeRestockApplicationOutcomeAck,
   normalizeRestockDecision,
@@ -221,6 +228,7 @@ import {
   parseHumanRequestCreated,
   parseOpenRequestsPage,
   parsePendingDeliveries,
+  parseShippingChargeCreated,
   toCreateHumanRequestBody,
   type CancelHumanRequestInput,
   type CancelHumanRequestResult,
@@ -308,6 +316,7 @@ export class ChatbotApiHttpClient
   implements
     ChatbotApiClient,
     HumanRequestsClient,
+    ShippingChargeDecisionsClient,
     ConversationMirrorClient,
     LiveConversationClient,
     SchedulingClient,
@@ -1346,6 +1355,10 @@ export class ChatbotApiHttpClient
       const failure = documentedFailure(error);
       if (failure === null) throw error;
       const { status, code, body, retryAfterSeconds } = failure;
+      if (input.subtype === 'SHIPPING_CHARGE') {
+        const shipping = shippingChargeFailure(status, code, body);
+        if (shipping !== null) return shipping;
+      }
       if (status === 409 && code === 'CUSTOMER_OPEN_LIMIT')
         return {
           kind: code,
@@ -1389,7 +1402,63 @@ export class ChatbotApiHttpClient
         extractErrorCode(response.data),
       );
     }
-    return { kind: 'ok', status: response.status, response: created };
+    if (input.subtype !== 'SHIPPING_CHARGE')
+      return { kind: 'ok', status: response.status, response: created };
+    // fields-s7.md §7.0: `legacy` is the review to poll; fail closed.
+    const decision = parseShippingChargeCreated(created, input.sourceRequestId);
+    if (decision === null) {
+      throw new UpstreamError(
+        'Chatbot API SHIPPING_CHARGE create response was invalid',
+        response.status,
+        response.data,
+        extractErrorCode(response.data),
+      );
+    }
+    return {
+      kind: 'ok',
+      status: response.status,
+      response: created,
+      shippingChargeDecision: decision,
+    };
+  }
+
+  /** SHIPPING_CHARGE poll (fields-s7.md §7.2) by review id (`legacy.id`):
+   * UUID-validated before any request, safe GET retry policy, HTTP 200 bound
+   * to the requested id. The ACK is DELIVERY_ZONE's
+   * (`recordRestockApplicationOutcome`, §7.3). */
+  async getShippingChargeDecision(
+    decisionId: string,
+  ): Promise<ShippingChargeDecision> {
+    if (!DECISION_ID_UUID.test(decisionId)) {
+      throw new ChatbotApiError(
+        'SHIPPING_CHARGE decision id failed local UUID validation',
+        null,
+        undefined,
+        null,
+      );
+    }
+    const response = await this.requestWithResponse<unknown>(
+      {
+        method: 'GET',
+        url: `/chatbot-api/human-decisions/${encodeURIComponent(decisionId)}`,
+      },
+      { retryable: true },
+    );
+    const body = response.data;
+    const decision = normalizeShippingChargeDecision(body);
+    if (
+      response.status !== 200 ||
+      decision === null ||
+      decision.id.toLowerCase() !== decisionId.toLowerCase()
+    ) {
+      throw new UpstreamError(
+        'Chatbot API SHIPPING_CHARGE poll response was invalid',
+        response.status,
+        body,
+        extractErrorCode(body),
+      );
+    }
+    return decision;
   }
 
   /** `POST /chatbot-api/requests/:id/cancel` (5a): exactly one POST with the
@@ -2752,6 +2821,32 @@ function documentedFailure(error: unknown): {
     retryAfterSeconds:
       error instanceof RateLimitError ? error.retryAfterSeconds : null,
   };
+}
+
+/** A SHIPPING_CHARGE intake code (fields-s7.md §7.0) with its documented
+ *  status as a typed result; null for anything else (the generic mapping
+ *  applies, so a code under another status still fails closed). */
+function shippingChargeFailure(
+  status: number,
+  code: string | null,
+  body: unknown,
+): CreateHumanRequestResult | null {
+  if (code === null || !Object.hasOwn(SHIPPING_CHARGE_INTAKE_ERRORS, code))
+    return null;
+  const known = code as ShippingChargeIntakeErrorCode;
+  if (SHIPPING_CHARGE_INTAKE_ERRORS[known] !== status) return null;
+  switch (known) {
+    case 'SHIPPING_CHARGE_REVIEW_NOT_REQUIRED':
+    case 'DELIVERY_ZONE_DENIED':
+      return { kind: known };
+    case 'EXPECTED_TOTAL_MISMATCH':
+      return {
+        kind: known,
+        currentTotalCents: numberField(body, 'currentTotalCents'),
+      };
+    default:
+      return { kind: 'SHIPPING_QUOTE_ERROR', code: known };
+  }
 }
 
 function numberField(body: unknown, key: string): number | null {

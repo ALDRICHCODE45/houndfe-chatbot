@@ -3,6 +3,7 @@ import { Module } from '@nestjs/common';
 import {
   CHATBOT_API_CLIENT,
   HUMAN_REQUESTS_CLIENT,
+  SHIPPING_CHARGE_DECISIONS_CLIENT,
 } from './domain/chatbot-api.client';
 import { CONVERSATION_MIRROR_CLIENT } from './domain/conversation-mirror.port';
 import { CUSTOMER_PETS_CLIENT } from './domain/customer-pets.port';
@@ -38,6 +39,10 @@ import { ChatbotApiHttpClient } from './infrastructure/chatbot-api-http.client';
       provide: CUSTOMER_PETS_CLIENT,
       useExisting: ChatbotApiHttpClient,
     },
+    {
+      provide: SHIPPING_CHARGE_DECISIONS_CLIENT,
+      useExisting: ChatbotApiHttpClient,
+    },
   ],
   exports: [
     CHATBOT_API_CLIENT,
@@ -46,6 +51,7 @@ import { ChatbotApiHttpClient } from './infrastructure/chatbot-api-http.client';
     LIVE_CONVERSATION_CLIENT,
     SCHEDULING_CLIENT,
     CUSTOMER_PETS_CLIENT,
+    SHIPPING_CHARGE_DECISIONS_CLIENT,
     ChatbotApiHttpClient,
   ],
 })

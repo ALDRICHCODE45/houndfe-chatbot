@@ -279,6 +279,12 @@ describe('runLaunchPreflight', () => {
     );
   });
 
+  it('requires the SHIPPING_CHARGE review requester migration', () => {
+    expect(REQUIRED_MIGRATIONS).toContain(
+      '6000000000000_shipping_charge_review_requesters.js',
+    );
+  });
+
   it('fails when a human-decision migration is absent from disk', () => {
     const name = '3100000000000_customer_inbound_observations.js';
     const report = run(

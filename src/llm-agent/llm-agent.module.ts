@@ -49,8 +49,15 @@ import { MinimalPaymentService } from './application/minimal-payment.service';
 import { ReceiptReviewStatusRegistry } from './domain/receipt-review-status';
 import { MinimalShippingService } from './application/minimal-shipping.service';
 import { DeliveryZonesModule } from '../delivery-zones/delivery-zones.module';
+import { ShippingChargeReviewsModule } from '../shipping-charge-reviews/shipping-charge-reviews.module';
+import {
+  SHIPPING_CHARGE_REVIEW_INTAKE,
+  type ShippingChargeReviewIntakePort,
+} from '../shipping-charge-reviews/application/shipping-charge-review-intake.service';
 import { DeliveryZoneResumeRegistry } from '../delivery-zones/domain/delivery-zone-resume';
 import { MinimalZoneResumeService } from './application/minimal-zone-resume.service';
+import { ShippingChargeReviewResumeRegistry } from '../shipping-charge-reviews/domain/shipping-charge-review-resume';
+import { MinimalShippingReviewResumeService } from './application/minimal-shipping-review-resume.service';
 import {
   DELIVERY_ZONE_INTAKE,
   type DeliveryZoneIntakePort,
@@ -117,6 +124,8 @@ import { composeSaleFlowSystemPrompt } from '../sale-flow/domain/sale-flow-instr
     HumanDecisionsModule,
     // S5: PENDING zones register a DELIVERY_ZONE requester (always on).
     DeliveryZonesModule,
+    // Phase 2 S2: review-variant quotes register a SHIPPING_CHARGE review.
+    ShippingChargeReviewsModule,
     // S1: persistent customer memory (style, names, last order).
     CustomerProfileModule,
     // Restock backorder S1: the backorder port and the late-bound holder of
@@ -185,6 +194,7 @@ import { composeSaleFlowSystemPrompt } from '../sale-flow/domain/sale-flow-instr
         MinimalCheckoutService,
         CHATBOT_API_CLIENT,
         DELIVERY_ZONE_INTAKE,
+        SHIPPING_CHARGE_REVIEW_INTAKE,
       ],
       useFactory: (
         store: ConversationStore,
@@ -192,7 +202,17 @@ import { composeSaleFlowSystemPrompt } from '../sale-flow/domain/sale-flow-instr
         checkout: MinimalCheckoutService,
         api: ChatbotApiClient,
         zones: DeliveryZoneIntakePort,
-      ) => new MinimalShippingService(store, cart, checkout, api, zones),
+        reviews: ShippingChargeReviewIntakePort,
+      ) =>
+        new MinimalShippingService(
+          store,
+          cart,
+          checkout,
+          api,
+          zones,
+          undefined,
+          reviews,
+        ),
     },
     {
       // S4: an approved delivery zone resumes the customer's checkout. The
@@ -219,6 +239,26 @@ import { composeSaleFlowSystemPrompt } from '../sale-flow/domain/sale-flow-instr
           shipping,
           order,
         );
+        registry.register(resume);
+        return resume;
+      },
+    },
+    {
+      // Phase 2 S5: an approved SHIPPING_CHARGE review resumes the checkout.
+      // The shipping-charge runtime (imported here, not the reverse) resolves
+      // it through the registry at call time.
+      provide: MinimalShippingReviewResumeService,
+      inject: [
+        MinimalShippingService,
+        MinimalOrderService,
+        ShippingChargeReviewResumeRegistry,
+      ],
+      useFactory: (
+        shipping: MinimalShippingService,
+        order: MinimalOrderService,
+        registry: ShippingChargeReviewResumeRegistry,
+      ) => {
+        const resume = new MinimalShippingReviewResumeService(shipping, order);
         registry.register(resume);
         return resume;
       },
