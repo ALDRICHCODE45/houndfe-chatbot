@@ -1,3 +1,4 @@
+import { CHATBOT_API_TIMEOUTS_MS } from '../../chatbot-api/infrastructure/chatbot-api-http.client';
 import { conversationRefFor } from '../../backend-outbox/domain/backend-outbox';
 import { Logger } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
@@ -178,6 +179,9 @@ export class ShippingChargeReviewIntakeService implements ShippingChargeReviewIn
           phone: intake.phone,
         },
         summary,
+        // The backend re-quotes synchronously (a live carrier quote for
+        // CARRIER_ONLY): give it the quote's budget, not the 10 s default.
+        timeoutMs: CHATBOT_API_TIMEOUTS_MS.shippingQuote,
         detail: intake,
       });
     } catch (error) {

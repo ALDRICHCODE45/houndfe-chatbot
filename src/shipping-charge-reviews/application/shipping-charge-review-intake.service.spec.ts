@@ -165,6 +165,9 @@ describe('ShippingChargeReviewIntakeService (S2)', () => {
         subtype: 'SHIPPING_CHARGE',
         customer: { phoneCountryCode: '52', phone: '5512345678' },
         summary: '3 productos · CP 06700, Roma Norte',
+        // The backend re-quotes synchronously (carrier included): same
+        // budget as the quote itself.
+        timeoutMs: 45_000,
         detail: {
           sourceRequestId: ids[0],
           type: 'SHIPPING_CHARGE',
