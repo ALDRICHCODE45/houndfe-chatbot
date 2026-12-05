@@ -31,9 +31,10 @@ const SENDER = '5215550001111';
 const NOW = new Date('2026-11-12T16:20:00.000Z');
 const TU: CustomerStyle = { register: 'tu', emojis: false, tone: 'casual' };
 
-const GREETING = 'Le atiende Ana del equipo HoundFe.';
+// Audit 2026-12 S8: the staff name is never shown to the customer.
+const GREETING = 'Le atiende una persona del equipo HoundFe.';
 const GREETING_NO_NAME = 'Le atiende una persona del equipo HoundFe.';
-const REASSIGNED = 'Ahora le atiende Luis, del equipo HoundFe.';
+const REASSIGNED = 'Ahora le atiende otra persona del equipo HoundFe.';
 const REASSIGNED_NO_NAME = 'Ahora le atiende otra persona del equipo HoundFe.';
 const FAREWELL =
   'Listo, terminó la atención con el equipo. Si necesita algo más, aquí sigo para ayudarle.';
@@ -621,7 +622,12 @@ describe('LiveConversationService (T4)', () => {
       ['usted with a name', null, 'Ana', GREETING],
       ['usted without a name', null, null, GREETING_NO_NAME],
       ['usted with a blank name', null, '  ', GREETING_NO_NAME],
-      ['tú with a name', TU, 'Ana', 'Te atiende Ana del equipo HoundFe.'],
+      [
+        'tú with a name',
+        TU,
+        'Ana',
+        'Te atiende una persona del equipo HoundFe.',
+      ],
       [
         'tú without a name',
         TU,
@@ -635,11 +641,11 @@ describe('LiveConversationService (T4)', () => {
       expect(texts(h)).toEqual([expected]);
     });
 
-    it('never rewrites a staff name that looks like copy', async () => {
+    it('never shows the staff name, even one that looks like copy (S8)', async () => {
       const h = setup();
       h.setStyle(TU);
       await h.service.accept(started('s3b', { staffFirstName: 'Dígame$&' }));
-      expect(texts(h)).toEqual(['Te atiende Dígame$& del equipo HoundFe.']);
+      expect(texts(h)).toEqual(['Te atiende una persona del equipo HoundFe.']);
     });
 
     it.each([
@@ -933,7 +939,7 @@ describe('LiveConversationService (T4)', () => {
         'tú with a name',
         TU,
         'Luis',
-        'Ahora te atiende Luis, del equipo HoundFe.',
+        'Ahora te atiende otra persona del equipo HoundFe.',
       ],
       [
         'tú without a name',

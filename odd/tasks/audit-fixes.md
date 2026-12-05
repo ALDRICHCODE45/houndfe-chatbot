@@ -12,10 +12,13 @@ Owner runs the manual audit on the Meta test number in production (chatbot eece7
 
 - S7. Bug A6b (after deploying 6d3169b): «Seguir con la compra» → fulfilment question → tap [Envío a domicilio] → «Dime «quiero comprar» para ver tus direcciones guardadas y elige cuál usar para la entrega.» (MINIMAL_CHECKOUT_RESELECT_REPLY). Cause: a saved-address draft persisted from the earlier broken turn, but the in-memory selected address reference is gone (deploy restart / registry TTL), so revalidation returns 'reselect'. Expected: the bot re-finds the address itself (same snapshot id in a fresh lookup, or the only saved address) and shows «*Confirma tus datos de entrega*» with buttons; with several addresses and the old one gone, it lists them (model flow) — it never tells the customer to type a command like «quiero comprar» (S1).
 
+- S8. Owner (verbatim): «algo que no me encanta del todo es ese mensaje que se manda, en este caso le atiende el Super, porque asi me llamo, super admin y toma mi primer nombre me imagino, pero no me gusta, deberia ser sin el nombre, algo como "Le atiende un colaborador del equipo houndfe o algo asi, no se"». The live greeting and reassignment notices never show the staff name: «Le atiende una persona del equipo HoundFe.» / «Ahora le atiende otra persona del equipo HoundFe.» (tú: «Te atiende…»).
+
 ## Tasks
 - T1 [S1-S3] Deterministic pick when the model does not call a cart tool + guard against action promises without a write. Route: gentle-ai-worker. Commit: 534caeb
 - T2 [S4] Presentations one per line. Route: —. Commit: —
 - T4 [S1,S7] Auto re-select the saved address on 'reselect' and drop the «Dime «quiero comprar»…» instruction. Route: gentle-ai-worker. Commit: 5dd6183
+- T6 [S8] Live notices without the staff name. Route: parent inline. Commit: COMMIT_T6
 - T3 [S5,S6] Server handles the [Envío a domicilio] tap (continueToOrder / prepareConfirmation / single saved address) + broadened imitation guard. Route: gentle-ai-worker. Commit: 1329071
 
 ## Log
