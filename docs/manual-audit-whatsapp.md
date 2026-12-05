@@ -335,7 +335,7 @@ Cada pedido que confirmes crea una venta real CONFIRMED en el POS (`AGENTS.md`, 
    - Bot: «Con gusto, ya le pedí a una persona del equipo que le atienda. En cuanto alguien esté disponible, le escribe por aquí.» (`src/whatsapp/domain/out-of-hours-policy.ts:9`).
    - POS: conversación nueva en la bandeja.
 2. En el POS, «Atender».
-   - Bot: «Le atiende {nombre} del equipo HoundFe.» (o «Le atiende una persona del equipo HoundFe.», `human-request-feed.ts:335`).
+   - Bot: «Le atiende una persona del equipo HoundFe.» (nunca el nombre de quien atiende, `human-request-feed.ts:335`).
 3. El equipo escribe dos mensajes y vos contestás uno.
    - Te llegan los mensajes del equipo por el número del bot. El bot **no** contesta mientras atiende una persona. Tu mensaje se ve en el POS.
 4. En el POS, «Finalizar y devolver al bot» (`docs/intervencion-humana-diseno.md:57`).

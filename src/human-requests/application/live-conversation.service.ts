@@ -22,9 +22,7 @@ import type {
 import { describeError } from '../../common/log-safe';
 import {
   LIVE_FAREWELL,
-  LIVE_GREETING,
   LIVE_GREETING_NO_NAME,
-  LIVE_REASSIGNED,
   LIVE_REASSIGNED_NO_NAME,
   LIVE_RESUME,
   liveNotice,
@@ -317,7 +315,7 @@ export class LiveConversationService implements LiveConversationHandler {
     senderId: string,
     item: ConversationStartedItem,
   ): Promise<LivePlan> {
-    const { handoffEpoch: epoch, requestId, staffFirstName } = item.payload;
+    const { handoffEpoch: epoch, requestId } = item.payload;
     // 1. One durable compare-and-set to HUMAN, BEFORE the ack.
     let duplicate = false;
     const applied = await this.ports.mode.applyStarted(
@@ -421,10 +419,11 @@ export class LiveConversationService implements LiveConversationHandler {
       action: 'send',
       decision: 'SESSION_STARTED',
       senderId,
+      // Audit 2026-12 S8: the staff member's name is never shown.
       text: liveNotice(
-        LIVE_GREETING,
         LIVE_GREETING_NO_NAME,
-        staffFirstName,
+        LIVE_GREETING_NO_NAME,
+        null,
         style,
       ),
       guard: this.guard(senderId, epoch, 'HUMAN'),
@@ -456,7 +455,7 @@ export class LiveConversationService implements LiveConversationHandler {
     senderId: string,
     item: ConversationReassignedItem,
   ): Promise<LivePlan> {
-    const { handoffEpoch: epoch, staffFirstName } = item.payload;
+    const { handoffEpoch: epoch } = item.payload;
     const state = await this.ports.mode.getState(senderId);
     if (state.epoch !== epoch)
       return { action: 'stale', decision: 'STALE_EPOCH' };
@@ -470,9 +469,9 @@ export class LiveConversationService implements LiveConversationHandler {
       decision: 'REASSIGNED_NOTICE',
       senderId,
       text: liveNotice(
-        LIVE_REASSIGNED,
         LIVE_REASSIGNED_NO_NAME,
-        staffFirstName,
+        LIVE_REASSIGNED_NO_NAME,
+        null,
         style,
       ),
       guard: this.guard(senderId, epoch, 'HUMAN'),

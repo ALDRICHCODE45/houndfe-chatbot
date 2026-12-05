@@ -329,13 +329,11 @@ export const OVERDUE_NOTICE =
   'Todavía no tengo respuesta del equipo; sigue pendiente y le aviso en cuanto la tenga.';
 
 // Live conversation (unit 11) customer notices, S5 (owner-approved usted
-// copy; the tú variants are curated pairs in `customer-style.ts`). `{nombre}`
-// is replaced AFTER styling, so the staff name is never rewritten.
+// copy; the tú variants are curated pairs in `customer-style.ts`). Audit
+// 2026-12 S8: the staff member's name is never shown to the customer.
 export const LIVE_NAME_PLACEHOLDER = '{nombre}';
-export const LIVE_GREETING = 'Le atiende {nombre} del equipo HoundFe.';
 export const LIVE_GREETING_NO_NAME =
   'Le atiende una persona del equipo HoundFe.';
-export const LIVE_REASSIGNED = 'Ahora le atiende {nombre}, del equipo HoundFe.';
 export const LIVE_REASSIGNED_NO_NAME =
   'Ahora le atiende otra persona del equipo HoundFe.';
 export const LIVE_FAREWELL =
