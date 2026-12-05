@@ -205,7 +205,7 @@ describe('SchedulingStateService (offer / appointment state)', () => {
     const commit = jest.spyOn(h.store, 'commitScheduling');
     const tooMany = {
       ...OFFER,
-      slots: Array.from({ length: 4 }, () => OFFER.slots[0]),
+      slots: Array.from({ length: 11 }, () => OFFER.slots[0]),
     };
     await expect(h.service.storeOffer(SENDER, tooMany)).rejects.toBeInstanceOf(
       SchedulingStateInvalidError,

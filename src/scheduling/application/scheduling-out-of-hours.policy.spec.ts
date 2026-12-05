@@ -1067,16 +1067,41 @@ describe('SchedulingOutOfHoursPolicy review advisories (T4 fold-in)', () => {
     });
   });
 
-  describe('(2) never more than 3 slots in an offer', () => {
-    const FOUR = [
-      ...THREE,
-      { startsAt: '2026-11-13T16:30:00.000Z', withinWindow: false },
-    ];
+  describe('(2) every slot the backend returns is offered, up to 10', () => {
+    /** `count` consecutive 30-minute slots from Fri 09:00 (Mexico City). */
+    const slotsOf = (count: number) =>
+      Array.from({ length: count }, (_, index) => ({
+        startsAt: new Date(
+          Date.parse(SLOT_1) + index * 30 * 60_000,
+        ).toISOString(),
+        withinWindow: index % 2 === 0,
+      }));
 
-    it('planAsk truncates to 3 before storing and offering', async () => {
-      const h = setup({ slots: slotsOk(FOUR) });
-      const plan = await h.policy.planAsk(ASK);
-      expect(plan).toEqual({
+    it.each<[number, number]>([
+      [5, 5],
+      [10, 10],
+      [12, 10],
+    ])(
+      'planAsk with %i slots from the API stores and offers %i',
+      async (returned, offered) => {
+        const h = setup({ slots: slotsOk(slotsOf(returned)) });
+        const plan = await h.policy.planAsk(ASK);
+        expect(plan).toEqual({
+          kind: 'reply',
+          text: offerText(
+            OPEN_WHEN,
+            slotsOf(offered).map((slot) => label(slot.startsAt)),
+          ),
+        });
+        expect((await h.state.read(SENDER)).offer?.slots).toEqual(
+          slotsOf(offered),
+        );
+      },
+    );
+
+    it('planAsk with 3 slots keeps the exact 3-slot offer (R5)', async () => {
+      const h = setup({ slots: slotsOk(THREE) });
+      await expect(h.policy.planAsk(ASK)).resolves.toEqual({
         kind: 'reply',
         text: offerText(
           OPEN_WHEN,
@@ -1086,24 +1111,53 @@ describe('SchedulingOutOfHoursPolicy review advisories (T4 fold-in)', () => {
       expect((await h.state.read(SENDER)).offer?.slots).toEqual(THREE);
     });
 
-    it('the SLOT_UNAVAILABLE re-offer truncates to 3', async () => {
-      const h = setup({
-        create: [
-          {
-            kind: 'SLOT_UNAVAILABLE',
-            slots: FOUR,
-            timeZone: ZONE,
-            whatsappWindowClosesAt: WINDOW_CLOSES,
-          },
-        ],
-      });
-      await withOffer(h);
-      await expect(h.policy.handleReply(reply('1'))).resolves.toEqual({
-        kind: 'reply',
-        text: slotTakenText(THREE.map((slot) => label(slot.startsAt))),
-      });
-      expect((await h.state.read(SENDER)).offer?.slots).toEqual(THREE);
-    });
+    it.each<[number, number]>([
+      [5, 5],
+      [12, 10],
+    ])(
+      'the SLOT_UNAVAILABLE re-offer with %i fresh slots stores %i',
+      async (returned, offered) => {
+        const h = setup({
+          create: [
+            {
+              kind: 'SLOT_UNAVAILABLE',
+              slots: slotsOf(returned),
+              timeZone: ZONE,
+              whatsappWindowClosesAt: WINDOW_CLOSES,
+            },
+          ],
+        });
+        await withOffer(h);
+        await expect(h.policy.handleReply(reply('1'))).resolves.toEqual({
+          kind: 'reply',
+          text: slotTakenText(
+            slotsOf(offered).map((slot) => label(slot.startsAt)),
+          ),
+        });
+        expect((await h.state.read(SENDER)).offer?.slots).toEqual(
+          slotsOf(offered),
+        );
+      },
+    );
+
+    it.each<[string]>([['7'], ['el séptimo'], ['la de las 12:00']])(
+      'the customer can choose the 7th of 7 offered slots with %j',
+      async (text) => {
+        const seventh = slotsOf(7)[6].startsAt; // Fri 12:00
+        const h = setup({
+          slots: slotsOk(slotsOf(7)),
+          create: [booked({}, seventh)],
+        });
+        const offer = await withOffer(h);
+        expect(offer.slots).toHaveLength(7);
+        await expect(
+          h.policy.handleReply(reply(text, 'wamid.CHOICE')),
+        ).resolves.toEqual({ kind: 'reply', text: bookedText(label(seventh)) });
+        expect(h.createHumanRequest).toHaveBeenCalledWith(
+          expect.objectContaining({ scheduledFor: seventh }),
+        );
+      },
+    );
   });
 
   describe('(3) the key of a booking that gave up', () => {

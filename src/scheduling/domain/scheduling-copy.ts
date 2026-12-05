@@ -9,9 +9,8 @@
  * The only deviation from the literal template is grammatical: "a las
  * {hora}" becomes "a la 1:00 p. m." for one o'clock (`atTime`).
  */
+import { MAX_OFFERED_SLOTS } from '../../conversation/domain/scheduling-state';
 import { atTime, type SlotLabel } from './slot-time';
-
-const MAX_OFFERED = 3;
 
 const at = (slot: SlotLabel): string => `${slot.day} ${atTime(slot.time)}`;
 
@@ -19,9 +18,9 @@ const at = (slot: SlotLabel): string => `${slot.day} ${atTime(slot.time)}`;
 const stop = (text: string): string => (text.endsWith('.') ? text : `${text}.`);
 
 function numbered(slots: readonly SlotLabel[]): string {
-  if (slots.length < 1 || slots.length > MAX_OFFERED) {
+  if (slots.length < 1 || slots.length > MAX_OFFERED_SLOTS) {
     throw new RangeError(
-      `Expected 1-${MAX_OFFERED} slots, got ${slots.length}`,
+      `Expected 1-${MAX_OFFERED_SLOTS} slots, got ${slots.length}`,
     );
   }
   return slots.map((slot, index) => `${index + 1}. ${at(slot)}`).join('\n');

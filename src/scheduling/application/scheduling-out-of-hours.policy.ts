@@ -11,6 +11,7 @@ import type { SchedulingClient } from '../../chatbot-api/domain/scheduling.port'
 import { describeError } from '../../common/log-safe';
 import {
   isOfferExpired,
+  MAX_OFFERED_SLOTS,
   type SchedulingOffer,
 } from '../../conversation/domain/scheduling-state';
 import type { HumanRequestCreateService } from '../../human-requests/application/human-request-create.service';
@@ -94,8 +95,6 @@ const MAX_BOOKING_ATTEMPTS = 3;
 const BACKOFF_MS = [1_000, 3_000];
 const RETRY_BUDGET_MS = 10_000;
 const RETRY_FLOOR_MS = 1_000;
-/** The write guard rejects more than this many slots in an offer. */
-const MAX_OFFERED = 3;
 /** A second unclear answer drops the offer. */
 const MAX_UNCLEAR = 2;
 
@@ -175,7 +174,7 @@ export class SchedulingOutOfHoursPolicy implements OutOfHoursPolicy {
       return { kind: 'create_then_reply', closedReply: noSlotsText(openWhen) };
 
     const offer: SchedulingOffer = {
-      slots: answer.slots.slice(0, MAX_OFFERED).map((slot) => ({
+      slots: answer.slots.slice(0, MAX_OFFERED_SLOTS).map((slot) => ({
         startsAt: slot.startsAt,
         withinWindow: slot.withinWindow,
       })),
@@ -392,7 +391,7 @@ export class SchedulingOutOfHoursPolicy implements OutOfHoursPolicy {
   ): Promise<ReplyOutcome> {
     if (slots.length === 0) return this.onNothingFree(senderId, offer);
     const fresh: SchedulingOffer = {
-      slots: slots.slice(0, MAX_OFFERED).map((slot) => ({
+      slots: slots.slice(0, MAX_OFFERED_SLOTS).map((slot) => ({
         startsAt: slot.startsAt,
         withinWindow: slot.withinWindow,
       })),

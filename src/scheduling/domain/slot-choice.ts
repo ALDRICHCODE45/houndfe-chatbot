@@ -39,7 +39,42 @@ const ORDINALS: Record<string, number> = {
   tercero: 2,
   tercera: 2,
   tercer: 2,
+  '4': 3,
+  cuatro: 3,
+  cuarto: 3,
+  cuarta: 3,
+  '5': 4,
+  cinco: 4,
+  quinto: 4,
+  quinta: 4,
+  '6': 5,
+  seis: 5,
+  sexto: 5,
+  sexta: 5,
+  '7': 6,
+  siete: 6,
+  septimo: 6,
+  septima: 6,
+  setimo: 6,
+  setima: 6,
+  '8': 7,
+  ocho: 7,
+  octavo: 7,
+  octava: 7,
+  '9': 8,
+  nueve: 8,
+  noveno: 8,
+  novena: 8,
+  '10': 9,
+  diez: 9,
+  decimo: 9,
+  decima: 9,
 };
+
+/** Options 1–3 were the only ones before offers of up to 10 slots. Against a
+ *  shorter offer, an out-of-range 1–3 stays `unclear` (as always), while an
+ *  out-of-range 4–10 keeps its old reading as a time ("la 4" = 4 o'clock). */
+const LEGACY_OPTIONS = 3;
 
 const WEEKDAYS: Record<string, number> = {
   domingo: 0,
@@ -162,9 +197,9 @@ export function parseSlotChoice(
   const ordinal = text.match(ORDINAL);
   if (ordinal) {
     const index = ORDINALS[ordinal[1]];
-    return index < slots.length
-      ? { kind: 'slot', index, startsAt: slots[index].startsAt }
-      : UNCLEAR;
+    if (index < slots.length)
+      return { kind: 'slot', index, startsAt: slots[index].startsAt };
+    if (index < LEGACY_OPTIONS) return UNCLEAR;
   }
 
   // "de la mañana/tarde/noche" is a day period, not the day "mañana".

@@ -3,6 +3,7 @@ import {
   effectiveRescheduleCount,
   OFFER_TTL_MS,
   isOfferExpired,
+  MAX_OFFERED_SLOTS,
   normalizeSchedulingState,
   readSchedulingState,
   type SchedulingAppointment,
@@ -67,11 +68,11 @@ describe('readSchedulingState', () => {
     ).toEqual({ offer: OFFER, appointment: null });
   });
 
-  it('rejects more than 3 offered slots, unparsable instants and bad subtypes', () => {
+  it('rejects more than 10 offered slots, unparsable instants and bad subtypes', () => {
     const slot = OFFER.slots[0];
     expect(
       readSchedulingState({
-        offer: { ...OFFER, slots: [slot, slot, slot, slot] },
+        offer: { ...OFFER, slots: Array.from({ length: 11 }, () => slot) },
       }).offer,
     ).toBeNull();
     expect(
@@ -197,6 +198,48 @@ describe('normalizeSchedulingState (write guard)', () => {
         appointment: { ...APPOINTMENT, requestId: '' },
       }),
     ).toBeNull();
+  });
+});
+
+describe('offer slot cap (backoffice slotsOffered 1–10)', () => {
+  const slotsOf = (count: number) =>
+    Array.from({ length: count }, (_, index) => ({
+      startsAt: new Date(
+        Date.parse('2026-11-13T15:00:00.000Z') + index * 30 * 60_000,
+      ).toISOString(),
+      withinWindow: index % 2 === 0,
+    }));
+
+  it('MAX_OFFERED_SLOTS is 10', () => {
+    expect(MAX_OFFERED_SLOTS).toBe(10);
+  });
+
+  it('an offer of 10 slots reads and normalizes', () => {
+    const raw = { offer: { ...OFFER, slots: slotsOf(10) }, appointment: null };
+    expect(readSchedulingState(raw)).toEqual(raw);
+    expect(normalizeSchedulingState(raw)).toEqual(raw);
+  });
+
+  it('an offer of 11 slots is ignored by the reader and refused by the guard', () => {
+    const raw = { offer: { ...OFFER, slots: slotsOf(11) }, appointment: null };
+    expect(readSchedulingState(raw).offer).toBeNull();
+    expect(normalizeSchedulingState(raw)).toBeNull();
+  });
+
+  it('stored offers of 1–3 slots stay valid, byte-identical', () => {
+    for (const count of [1, 2, 3]) {
+      const raw = {
+        offer: { ...OFFER, slots: slotsOf(count) },
+        appointment: APPOINTMENT,
+      };
+      const stored = JSON.stringify(raw);
+      expect(JSON.stringify(readSchedulingState(JSON.parse(stored)))).toBe(
+        stored,
+      );
+      expect(JSON.stringify(normalizeSchedulingState(JSON.parse(stored)))).toBe(
+        stored,
+      );
+    }
   });
 });
 
