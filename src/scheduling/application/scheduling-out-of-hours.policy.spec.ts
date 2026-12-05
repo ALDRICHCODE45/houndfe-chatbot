@@ -22,7 +22,7 @@ import {
   ASK_TEAM_RATE_LIMITED_REPLY,
   TALK_TO_HUMAN_QUEUED_REPLY,
 } from '../../human-requests/domain/human-request-create';
-import { TALK_TO_HUMAN_OUT_OF_HOURS_REPLY } from '../../whatsapp/domain/out-of-hours-policy';
+import { TALK_TO_HUMAN_OUT_OF_HOURS_FALLBACK_REPLY } from '../../whatsapp/domain/out-of-hours-policy';
 import {
   alreadyBookedText,
   bookedOutOfWindowText,
@@ -445,17 +445,46 @@ describe('SchedulingOutOfHoursPolicy.planAsk (T3: out-of-hours branch)', () => {
     await expect(h.policy.planAsk(ASK)).resolves.toEqual({ kind: 'default' });
   });
 
-  it('outOfHoursReply (after an unscheduled create) is the fixed text', async () => {
+  it('outOfHoursReply (after an unscheduled create) says when the team reopens, with the policy clock', async () => {
     const h = setup();
     await expect(
       h.policy.outOfHoursReply({
         senderId: SENDER,
         requestId: 'r',
         merged: false,
-        businessHours: { openNow: false, nextOpenAt: NEXT_OPEN },
+        businessHours: {
+          openNow: false,
+          nextOpenAt: NEXT_OPEN,
+          timeZone: ZONE,
+        },
       }),
-    ).resolves.toBe(TALK_TO_HUMAN_OUT_OF_HOURS_REPLY);
+    ).resolves.toBe(
+      'En este momento estamos fuera de horario. Volvemos a atender mañana a las 9:00 a. m.; ya dejé su solicitud y le escriben en cuanto abramos.',
+    );
   });
+
+  it.each([
+    ['without timeZone', { openNow: false, nextOpenAt: NEXT_OPEN }],
+    [
+      'without nextOpenAt',
+      { openNow: false, nextOpenAt: null, timeZone: ZONE },
+    ],
+  ])(
+    'outOfHoursReply %s is the fallback (never a weekly schedule)',
+    async (_l, businessHours) => {
+      const h = setup();
+      await expect(
+        h.policy.outOfHoursReply({
+          senderId: SENDER,
+          requestId: 'r',
+          merged: false,
+          businessHours,
+        }),
+      ).resolves.toBe(
+        'En este momento estamos fuera de horario. Ya dejé su solicitud y le escriben en cuanto abramos.',
+      );
+    },
+  );
 });
 
 describe('SchedulingOutOfHoursPolicy.handleReply (T3: the customer answers the offer)', () => {
@@ -813,7 +842,7 @@ describe('SchedulingOutOfHoursPolicy.handleReply (T3: the customer answers the o
       },
     );
 
-    it('a booking answer without scheduledFor (a backend that ignored it) is never "agendado": the fixed out-of-hours text', async () => {
+    it('a booking answer without scheduledFor (a backend that ignored it) is never "agendado": the out-of-hours fallback text', async () => {
       const h = setup({
         create: [
           {
@@ -833,7 +862,7 @@ describe('SchedulingOutOfHoursPolicy.handleReply (T3: the customer answers the o
       await withOffer(h);
       await expect(h.policy.handleReply(reply('1'))).resolves.toEqual({
         kind: 'reply',
-        text: TALK_TO_HUMAN_OUT_OF_HOURS_REPLY,
+        text: TALK_TO_HUMAN_OUT_OF_HOURS_FALLBACK_REPLY,
       });
       const read = await h.state.read(SENDER);
       expect(read.offer).toBeNull();
@@ -1012,7 +1041,7 @@ describe('SchedulingOutOfHoursPolicy review advisories (T4 fold-in)', () => {
       });
     });
 
-    it('a booking answer with no schedule still answers the fixed copy when the offer cannot be dropped', async () => {
+    it('a booking answer with no schedule still answers the fallback copy when the offer cannot be dropped', async () => {
       const h = setup({
         create: [
           {
@@ -1033,7 +1062,7 @@ describe('SchedulingOutOfHoursPolicy review advisories (T4 fold-in)', () => {
       jest.spyOn(h.state, 'clearOffer').mockRejectedValue(new Error('y'));
       await expect(h.policy.handleReply(reply('1'))).resolves.toEqual({
         kind: 'reply',
-        text: TALK_TO_HUMAN_OUT_OF_HOURS_REPLY,
+        text: TALK_TO_HUMAN_OUT_OF_HOURS_FALLBACK_REPLY,
       });
     });
   });

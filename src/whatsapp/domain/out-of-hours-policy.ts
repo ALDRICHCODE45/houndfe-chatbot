@@ -1,4 +1,5 @@
 import type { HumanRequestBusinessHours } from '../../chatbot-api/domain/dtos/human-requests.dto';
+import { formatWhen } from '../../common/business-time';
 
 /**
  * T8 / S5: the customer copy for "quiero hablar con una persona". Owner
@@ -7,8 +8,37 @@ import type { HumanRequestBusinessHours } from '../../chatbot-api/domain/dtos/hu
  */
 export const TALK_TO_HUMAN_IN_HOURS_REPLY =
   'Con gusto, ya le pedí a una persona del equipo que le atienda. En cuanto alguien esté disponible, le escribe por aquí.';
-export const TALK_TO_HUMAN_OUT_OF_HOURS_REPLY =
-  'Nuestro equipo atiende de lunes a sábado de 9 a 19 h. Ya dejé su solicitud y le escriben en cuanto abramos.';
+/**
+ * Out of hours when the reopening time is unknown (no `nextOpenAt`, no
+ * `timeZone`, or it cannot be formatted) and whenever a policy fails. Never a
+ * hardcoded weekly schedule: the owner configures hours and closed dates per
+ * branch in the backoffice.
+ */
+export const TALK_TO_HUMAN_OUT_OF_HOURS_FALLBACK_REPLY =
+  'En este momento estamos fuera de horario. Ya dejé su solicitud y le escriben en cuanto abramos.';
+
+/**
+ * The out-of-hours copy from the create answer's calendar verdict: with a
+ * `nextOpenAt` and the branch `timeZone`, "Volvemos a atender {cuándo}"
+ * (`formatWhen`: "mañana a las 9:00 a. m." | "el lunes a las 9:00 a. m." |
+ * "el lunes 14 de diciembre a las 9:00 a. m."), so a holiday or a changed
+ * schedule is told right; otherwise the fallback. Never throws.
+ */
+export function outOfHoursReplyFor(
+  businessHours: HumanRequestBusinessHours,
+  now: Date,
+): string {
+  const { openNow, nextOpenAt, timeZone } = businessHours;
+  if (openNow || nextOpenAt === null || !timeZone)
+    return TALK_TO_HUMAN_OUT_OF_HOURS_FALLBACK_REPLY;
+  let when: string;
+  try {
+    when = formatWhen(nextOpenAt, timeZone, now);
+  } catch {
+    return TALK_TO_HUMAN_OUT_OF_HOURS_FALLBACK_REPLY;
+  }
+  return `En este momento estamos fuera de horario. Volvemos a atender ${when}; ya dejé su solicitud y le escriben en cuanto abramos.`;
+}
 
 /** What the policy knows about the request the backend just accepted. */
 export interface OutOfHoursContext {
@@ -66,7 +96,7 @@ export type ReplyOutcome = { kind: 'pass' } | { kind: 'reply'; text: string };
  * customer's next plain text BEFORE the LLM turn (the slot choice). All
  * return usted copy (the dispatcher styles it) and may throw: the callers
  * then fall back (`planAsk` → default flow, `handleReply` → normal turn,
- * `outOfHoursReply` → the fixed text).
+ * `outOfHoursReply` → the fallback text).
  */
 export interface OutOfHoursPolicy {
   outOfHoursReply(context: OutOfHoursContext): Promise<string>;
@@ -76,10 +106,22 @@ export interface OutOfHoursPolicy {
 
 export const OUT_OF_HOURS_POLICY = Symbol('OUT_OF_HOURS_POLICY');
 
-/** Default: the fixed "lunes a sábado de 9 a 19 h" text, whatever the day. */
-export class FixedHoursOutOfHoursPolicy implements OutOfHoursPolicy {
+export interface BusinessHoursPolicyOptions {
+  /** Injectable for tests; "hoy"/"mañana" are relative to it. */
+  clock?: () => Date;
+}
+
+/** Default: the reopening time from the create answer's `businessHours`. */
+export class BusinessHoursOutOfHoursPolicy implements OutOfHoursPolicy {
+  private readonly clock: () => Date;
+
+  constructor(options: BusinessHoursPolicyOptions = {}) {
+    this.clock = options.clock ?? (() => new Date());
+  }
+
   outOfHoursReply(context: OutOfHoursContext): Promise<string> {
-    void context;
-    return Promise.resolve(TALK_TO_HUMAN_OUT_OF_HOURS_REPLY);
+    return Promise.resolve(
+      outOfHoursReplyFor(context.businessHours, this.clock()),
+    );
   }
 }

@@ -7,7 +7,7 @@ import {
 } from '../../human-requests/domain/human-request-create';
 import {
   TALK_TO_HUMAN_IN_HOURS_REPLY,
-  TALK_TO_HUMAN_OUT_OF_HOURS_REPLY,
+  TALK_TO_HUMAN_OUT_OF_HOURS_FALLBACK_REPLY,
   type OutOfHoursPolicy,
 } from '../domain/out-of-hours-policy';
 import { TalkToHumanService } from './talk-to-human.service';
@@ -75,7 +75,7 @@ describe('TalkToHumanService.handle', () => {
     );
   });
 
-  it('out of hours (openNow false): the fixed out-of-hours text by default', async () => {
+  it('out of hours (openNow false): the fallback text by default (no timeZone)', async () => {
     const h = setup(
       registered({
         businessHours: {
@@ -85,7 +85,33 @@ describe('TalkToHumanService.handle', () => {
       }),
     );
     await expect(h.service.handle(INPUT)).resolves.toBe(
-      TALK_TO_HUMAN_OUT_OF_HOURS_REPLY,
+      TALK_TO_HUMAN_OUT_OF_HOURS_FALLBACK_REPLY,
+    );
+  });
+
+  it('out of hours with nextOpenAt + timeZone: the default policy says when the team reopens', async () => {
+    const h = setup(
+      registered({
+        businessHours: {
+          openNow: false,
+          // Far from any plausible "now": the absolute wording is stable.
+          nextOpenAt: '2030-03-04T15:00:00.000Z',
+          timeZone: 'America/Mexico_City',
+        },
+      }),
+    );
+    await expect(h.service.handle(INPUT)).resolves.toBe(
+      'En este momento estamos fuera de horario. Volvemos a atender el lunes 4 de marzo a las 9:00 a. m.; ya dejé su solicitud y le escriben en cuanto abramos.',
+    );
+  });
+
+  it('a failing policy fallback is never a weekly schedule', async () => {
+    const h = setup(
+      registered({ businessHours: { openNow: false, nextOpenAt: null } }),
+      { outOfHoursReply: () => Promise.reject(new Error('boom')) },
+    );
+    await expect(h.service.handle(INPUT)).resolves.toBe(
+      'En este momento estamos fuera de horario. Ya dejé su solicitud y le escriben en cuanto abramos.',
     );
   });
 
@@ -118,13 +144,13 @@ describe('TalkToHumanService.handle', () => {
     expect(outOfHoursReply).not.toHaveBeenCalled();
   });
 
-  it('a failing policy falls back to the fixed out-of-hours text', async () => {
+  it('a failing policy falls back to the out-of-hours fallback text', async () => {
     const h = setup(
       registered({ businessHours: { openNow: false, nextOpenAt: null } }),
       { outOfHoursReply: () => Promise.reject(new Error('boom')) },
     );
     await expect(h.service.handle(INPUT)).resolves.toBe(
-      TALK_TO_HUMAN_OUT_OF_HOURS_REPLY,
+      TALK_TO_HUMAN_OUT_OF_HOURS_FALLBACK_REPLY,
     );
   });
 
@@ -276,7 +302,7 @@ describe('TalkToHumanService.handle', () => {
     it('the default policy (none provided) never asks a plan', async () => {
       const h = setup(registered({ businessHours: closed }));
       await expect(h.service.handle(INPUT)).resolves.toBe(
-        TALK_TO_HUMAN_OUT_OF_HOURS_REPLY,
+        TALK_TO_HUMAN_OUT_OF_HOURS_FALLBACK_REPLY,
       );
     });
   });

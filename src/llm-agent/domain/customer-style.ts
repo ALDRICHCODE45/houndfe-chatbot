@@ -232,9 +232,11 @@ const TU_PHRASES: ReadonlyArray<readonly [string, string]> = [
     'Con gusto, ya le pedí a una persona del equipo que le atienda. En cuanto alguien esté disponible, le escribe por aquí.',
     'Con gusto, ya le pedí a una persona del equipo que te atienda. En cuanto alguien esté disponible, te escribe por aquí.',
   ],
+  // Out of hours: "Volvemos a atender {cuándo}; ya dejé su solicitud…"
+  // (the capitalized fallback is covered by the scheduling pair below).
   [
-    'Nuestro equipo atiende de lunes a sábado de 9 a 19 h. Ya dejé su solicitud y le escriben en cuanto abramos.',
-    'Nuestro equipo atiende de lunes a sábado de 9 a 19 h. Ya dejé tu solicitud y te escriben en cuanto abramos.',
+    'ya dejé su solicitud y le escriben en cuanto abramos',
+    'ya dejé tu solicitud y te escriben en cuanto abramos',
   ],
   [
     'Estoy registrando su solicitud para que le atienda una persona del equipo; le aviso por aquí.',

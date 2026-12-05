@@ -25,7 +25,8 @@ import {
 } from '../../human-requests/domain/human-request-feed';
 import { parseMexicanWhatsAppPhone } from '../../sale-flow/domain/mexican-whatsapp-phone';
 import {
-  TALK_TO_HUMAN_OUT_OF_HOURS_REPLY,
+  outOfHoursReplyFor,
+  TALK_TO_HUMAN_OUT_OF_HOURS_FALLBACK_REPLY,
   type AskContext,
   type AskPlan,
   type OutOfHoursContext,
@@ -136,10 +137,12 @@ export class SchedulingOutOfHoursPolicy implements OutOfHoursPolicy {
     this.sleep = options.sleep ?? realSleep;
   }
 
-  /** After an unscheduled create the copy is the unit 11 fixed text. */
+  /** After an unscheduled create: the reopening time from the create
+   *  answer's `businessHours` (or the fallback). */
   outOfHoursReply(context: OutOfHoursContext): Promise<string> {
-    void context;
-    return Promise.resolve(TALK_TO_HUMAN_OUT_OF_HOURS_REPLY);
+    return Promise.resolve(
+      outOfHoursReplyFor(context.businessHours, this.clock()),
+    );
   }
 
   async planAsk(context: AskContext): Promise<AskPlan> {
@@ -341,7 +344,7 @@ export class SchedulingOutOfHoursPolicy implements OutOfHoursPolicy {
         `booking answer for ${this.masked(senderId)} carries no schedule; answering the out-of-hours copy`,
       );
       await this.dropOffer(senderId);
-      return { kind: 'reply', text: TALK_TO_HUMAN_OUT_OF_HOURS_REPLY };
+      return { kind: 'reply', text: TALK_TO_HUMAN_OUT_OF_HOURS_FALLBACK_REPLY };
     }
     await this.recordOpen(senderId, requestId, offer.subtype);
     // The backend confirmed the booking: whatever happens to the LOCAL
@@ -424,7 +427,7 @@ export class SchedulingOutOfHoursPolicy implements OutOfHoursPolicy {
           kind: 'reply',
           text:
             offer.openWhen === undefined
-              ? TALK_TO_HUMAN_OUT_OF_HOURS_REPLY
+              ? TALK_TO_HUMAN_OUT_OF_HOURS_FALLBACK_REPLY
               : noSlotsText(offer.openWhen),
         };
       case 'queued':

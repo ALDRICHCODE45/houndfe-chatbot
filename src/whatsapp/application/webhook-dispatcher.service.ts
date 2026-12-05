@@ -222,7 +222,8 @@ export class WebhookDispatcherService {
       Partial<Pick<HumanRequestDeliveryService, 'onHumanCustomerInbound'>>,
     // T8 / S6 talk to a person. Optional for harnesses: without the team
     // service the turn runs as before. `OUT_OF_HOURS_POLICY` is the unit 14
-    // branch point; nothing provides it yet, so the fixed text applies.
+    // branch point (SchedulingModule provides it); without it the default
+    // policy answers from the create answer's businessHours.
     @Optional()
     @Inject(HumanRequestCreateService)
     team?: Pick<HumanRequestCreateService, 'requestTalkToHuman'>,
