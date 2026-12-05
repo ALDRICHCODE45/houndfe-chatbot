@@ -529,6 +529,13 @@ export class MinimalOrderService {
       return 'backorderReply' in reply
         ? reply.backorderReply
         : orderReply(reply);
+    // Audit T4: the backend rejected the saved address and the selection was
+    // cleared; re-find it and offer the delivery data for a fresh SÍ.
+    if (reply === MINIMAL_CHECKOUT_RESELECT_REPLY)
+      return this.checkout.prepareConfirmation(
+        input.senderId,
+        input.inboundEvent,
+      );
     // This reply only follows a cleared key (first attempt, or a later one
     // whose earlier attempt the status read resolved), so re-quoting is safe.
     if (reply === MINIMAL_ORDER_SHIPPING_REQUOTE_REPLY)
@@ -684,7 +691,14 @@ export class MinimalOrderService {
         draft,
       );
       if (revalidation === 'reselect') {
-        return { ok: false, reply: MINIMAL_CHECKOUT_RESELECT_REPLY };
+        // Audit T4: the checkout re-selects the saved address itself; the
+        // delivery confirmation (fresh data or the re-select question) is
+        // offered again instead of a dead end.
+        return {
+          ok: false,
+          reply: MINIMAL_CHECKOUT_RESELECT_REPLY,
+          reason: 'delivery_unconfirmed',
+        };
       }
       if (revalidation === 'unavailable') {
         return { ok: false, reply: MINIMAL_CHECKOUT_LOOKUP_UNAVAILABLE_REPLY };

@@ -543,3 +543,19 @@ describe('shipping charge review (phase 2 S3, S10) tú register', () => {
     expect(applyCustomerStyle(usted, style())).toBe(usted);
   });
 });
+
+describe('audit T4 re-select questions tú register', () => {
+  it.each([
+    [
+      'Necesito confirmar de nuevo su dirección de entrega: ¿enviamos su pedido a una de sus direcciones guardadas o prefiere darme una nueva?',
+      'Necesito confirmar de nuevo tu dirección de entrega: ¿enviamos tu pedido a una de tus direcciones guardadas o prefieres darme una nueva?',
+    ],
+    [
+      'Para crear su pedido primero necesito su dirección de entrega: ¿lo enviamos a una de sus direcciones guardadas o prefiere escribirme una dirección nueva?',
+      'Para crear tu pedido primero necesito tu dirección de entrega: ¿lo enviamos a una de tus direcciones guardadas o prefieres escribirme una dirección nueva?',
+    ],
+  ])('renders %j in tú and keeps it byte-identical for usted', (usted, tu) => {
+    expect(applyCustomerStyle(usted, style({ register: 'tu' }))).toBe(tu);
+    expect(applyCustomerStyle(usted, style())).toBe(usted);
+  });
+});

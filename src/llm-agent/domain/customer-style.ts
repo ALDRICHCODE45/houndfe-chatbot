@@ -480,6 +480,12 @@ const TU_PHRASES: ReadonlyArray<readonly [string, string]> = [
   ],
   ['no puedo cambiar cómo lo recibe.', 'no puedo cambiar cómo lo recibes.'],
   ['cómo recibirá su pedido', 'cómo recibirás tu pedido'],
+  // Audit T4: re-select and address-required questions (no command).
+  ['o prefiere darme una nueva?', 'o prefieres darme una nueva?'],
+  [
+    'o prefiere escribirme una dirección nueva?',
+    'o prefieres escribirme una dirección nueva?',
+  ],
   ['después deberá confirmar', 'después deberás confirmar'],
   ['necesito que confirme', 'necesito que confirmes'],
   ['para que lo confirme de nuevo', 'para que lo confirmes de nuevo'],

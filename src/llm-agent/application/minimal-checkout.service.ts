@@ -41,12 +41,13 @@ export const MINIMAL_CHECKOUT_INVALID_STATE_REPLY =
   'Indique un estado válido de México para su dirección de entrega; después deberá confirmar nuevamente sus datos de entrega.';
 
 export const MINIMAL_CHECKOUT_ADDRESS_REQUIRED_REPLY =
-  'Para crear su pedido primero necesito su dirección de entrega. Dígame «quiero comprar» para ver sus direcciones guardadas o escríbame una dirección nueva.';
+  'Para crear su pedido primero necesito su dirección de entrega: ¿lo enviamos a una de sus direcciones guardadas o prefiere escribirme una dirección nueva?';
 
 export const MINIMAL_CHECKOUT_INCOMPLETE_REPLY =
   'Para mostrarle el resumen de entrega aún me falta:';
+/** Audit T4 (S1): asks, never tells the customer to type a command. */
 export const MINIMAL_CHECKOUT_RESELECT_REPLY =
-  'Dígame «quiero comprar» para ver sus direcciones guardadas y elija cuál usar para la entrega.';
+  'Necesito confirmar de nuevo su dirección de entrega: ¿enviamos su pedido a una de sus direcciones guardadas o prefiere darme una nueva?';
 export const MINIMAL_CHECKOUT_LOOKUP_UNAVAILABLE_REPLY =
   'Por ahora no puedo verificar su dirección guardada. Intente de nuevo en un momento.';
 
@@ -164,7 +165,12 @@ export type MinimalPickupIdentity =
   | { kind: 'name_required' }
   | { kind: 'ambiguous' }
   | { kind: 'unavailable' };
-type Revalidation = MinimalCheckoutRevalidation;
+/**
+ * Internal outcome; `refreshed` means the saved address was re-selected with
+ * different data (draft rewritten, prior confirmation revoked), so the
+ * customer must see and confirm the fresh summary.
+ */
+type Revalidation = MinimalCheckoutRevalidation | 'refreshed';
 
 /** Server-owned incomplete reply listing the missing data in gate order. */
 export function minimalCheckoutIncompleteReply(
@@ -273,11 +279,14 @@ export class MinimalCheckoutService {
   }
 
   /** Fresh saved-address check for order placement; see `revalidate`. */
-  revalidateSelection(
+  async revalidateSelection(
     senderId: string,
     draft: MinimalCheckoutDraft,
   ): Promise<MinimalCheckoutRevalidation> {
-    return this.revalidate(senderId, draft);
+    const revalidation = await this.revalidate(senderId, draft);
+    // The confirmed draft was replaced by fresher data: callers must not use
+    // it; a fresh delivery confirmation is required.
+    return revalidation === 'refreshed' ? 'reselect' : revalidation;
   }
 
   /**
@@ -495,24 +504,33 @@ export class MinimalCheckoutService {
     senderId: string,
     inboundEvent: unknown,
   ): Promise<MinimalCheckoutReply> {
-    const current = await this.readDraft(senderId);
-    if (current === null) return { reply: MINIMAL_CHECKOUT_AMBIGUOUS_REPLY };
-    if (current.draft === undefined) {
-      return { reply: MINIMAL_CHECKOUT_ADDRESS_REQUIRED_REPLY };
+    let current = await this.readDraft(senderId);
+    // Audit T4: a re-selected saved address rewrote the draft once; the
+    // fresh draft is checked again (never a second re-selection).
+    for (let attempt = 0; ; attempt += 1) {
+      if (current === null) return { reply: MINIMAL_CHECKOUT_AMBIGUOUS_REPLY };
+      if (current.draft === undefined) {
+        return { reply: MINIMAL_CHECKOUT_ADDRESS_REQUIRED_REPLY };
+      }
+      const readiness = evaluateMinimalCheckoutReadiness(current.draft);
+      if (!readiness.ready) {
+        return { reply: minimalCheckoutIncompleteReply(readiness.missing) };
+      }
+      if (
+        current.draft.address.kind !== 'saved' &&
+        toMexicanState(current.draft.address.fields.state) === null
+      ) {
+        this.confirmation.revokeConfirmation(senderId);
+        return { reply: MINIMAL_CHECKOUT_INVALID_STATE_REPLY };
+      }
+      const revalidation = await this.revalidate(senderId, current.draft);
+      if (revalidation === 'ok') break;
+      if (revalidation !== 'refreshed' || attempt > 0)
+        return revalidationReply(
+          revalidation === 'refreshed' ? 'reselect' : revalidation,
+        );
+      current = await this.readDraft(senderId);
     }
-    const readiness = evaluateMinimalCheckoutReadiness(current.draft);
-    if (!readiness.ready) {
-      return { reply: minimalCheckoutIncompleteReply(readiness.missing) };
-    }
-    if (
-      current.draft.address.kind !== 'saved' &&
-      toMexicanState(current.draft.address.fields.state) === null
-    ) {
-      this.confirmation.revokeConfirmation(senderId);
-      return { reply: MINIMAL_CHECKOUT_INVALID_STATE_REPLY };
-    }
-    const revalidation = await this.revalidate(senderId, current.draft);
-    if (revalidation !== 'ok') return revalidationReply(revalidation);
     const prepared = this.confirmation.prepare({
       senderId,
       inboundEvent,
@@ -564,6 +582,14 @@ export class MinimalCheckoutService {
         candidate: result,
         committed: false,
       });
+      // Audit T4: the saved address was re-selected with fresh data; the
+      // customer confirms the updated summary, never the stale one.
+      if (revalidation === 'refreshed')
+        return this.reoffer(
+          input.senderId,
+          input.inboundEvent,
+          MINIMAL_CHECKOUT_CHANGED_REPLY,
+        );
       return revalidationReply(
         revalidation === 'ok' ? 'unavailable' : revalidation,
       );
@@ -691,7 +717,8 @@ export class MinimalCheckoutService {
   /**
    * A saved snapshot is trusted only while its durable reference is live and a
    * fresh bounded read of the same page still holds the exact id and version.
-   * An expired or retired reference requires a new lookup and selection.
+   * An expired or retired reference triggers one fresh lookup (audit T4):
+   * see `reselectSaved`.
    */
   private async revalidate(
     senderId: string,
@@ -699,10 +726,60 @@ export class MinimalCheckoutService {
   ): Promise<Revalidation> {
     if (draft.address.kind === 'new') return 'ok';
     try {
-      return await this.revalidateReference(senderId, draft);
+      const revalidation = await this.revalidateReference(senderId, draft);
+      return revalidation === 'reselect'
+        ? await this.reselectSaved(senderId, draft)
+        : revalidation;
     } finally {
       this.addresses.touch(senderId);
     }
+  }
+
+  /**
+   * Audit T4 (S7): the saved address is re-found with a fresh first-page
+   * lookup instead of asking the customer to start over. The same id and
+   * version (same customer) re-binds the fresh reference with the draft
+   * untouched (`ok`); a new version of that id, or — with the old id gone —
+   * the customer's only saved address, is selected through `selectAddress`,
+   * which rewrites the draft and revokes any prior confirmation
+   * (`refreshed`). Anything else keeps `reselect`; a failed or non-unique
+   * lookup is `unavailable`.
+   */
+  private async reselectSaved(
+    senderId: string,
+    draft: MinimalCheckoutDraft,
+  ): Promise<Revalidation> {
+    if (draft.address.kind === 'new') return 'ok';
+    const snapshot = draft.address.snapshot;
+    const lookup = await this.lookup(senderId, null);
+    if (!lookup.ok) {
+      return lookup.error === 'lookup_unavailable' ? 'unavailable' : 'reselect';
+    }
+    if (lookup.status !== 'unique') return 'unavailable';
+    const registry = this.addresses.registryFor(senderId);
+    const offers = lookup.addresses.flatMap((offer) => {
+      const resolved = registry.resolveAddress(offer.addressRef);
+      return resolved === null || resolved.customerId !== draft.sourceCustomerId
+        ? []
+        : [{ reference: offer.addressRef, address: resolved.address }];
+    });
+    if (offers.length !== lookup.addresses.length) return 'reselect';
+    const same = offers.find((offer) => offer.address.id === snapshot.id);
+    if (same?.address.version === snapshot.version) {
+      this.addresses.select(senderId, same.reference);
+      return 'ok';
+    }
+    const fresh =
+      same ??
+      (offers.length === 1 && lookup.nextPageRef === null
+        ? offers[0]
+        : undefined);
+    if (fresh === undefined) return 'reselect';
+    const selected = await this.selectAddress(senderId, fresh.reference);
+    if (!selected.ok) return 'unavailable';
+    // The draft changed: a prior confirmation never covers the fresh data.
+    this.confirmation.revokeConfirmation(senderId);
+    return 'refreshed';
   }
 
   private async revalidateReference(

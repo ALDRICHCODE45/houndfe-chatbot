@@ -516,7 +516,7 @@ describe('checkout next-step guidance through the SDK route', () => {
     expect(result).toEqual({
       kind: 'handled',
       reply:
-        'Para crear su pedido primero necesito su dirección de entrega. Dígame «quiero comprar» para ver sus direcciones guardadas o escríbame una dirección nueva.',
+        'Para crear su pedido primero necesito su dirección de entrega: ¿lo enviamos a una de sus direcciones guardadas o prefiere escribirme una dirección nueva?',
     });
     expect(result).not.toHaveProperty('onSent');
   });
