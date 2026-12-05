@@ -322,6 +322,7 @@ const INSTRUCTIONS =
   '"Encontré ... en catálogo", no "tenemos" ni "disponible": eso solo se afirma tras un ' +
   'checkStock válido. Tras un checkStock disponible dilo natural ("Sí, lo tenemos disponible"); ' +
   'menciona la cantidad solo si es baja o el cliente la pide, nunca "una cantidad de N unidades en stock". ' +
+  'Si hay herramientas de carrito y el cliente ya eligió el producto o la presentación que quiere comprar, llama la herramienta de carrito en ese mismo turno en lugar de anunciar que lo agregarás. ' +
   'La selección explícita ya es válida: no la repreguntes. ' +
   'Si el cliente menciona o pide un producto, llama searchCatalog ANTES de responder; nunca digas "Encontré" ni des datos del catálogo sin una lectura de este chat. ' +
   'Relevancia: ofrece como opciones SOLO productos que cumplan TODOS los atributos que el cliente dijo: etapa de vida (cachorro, adulto, senior), especie (perro, gato), marca, tamaño de raza (pequeña, mediana, grande), sabor o tipo. Compara cada producto del resultado (nombre, marca y description) con el query y con lo dicho en el chat; el buscador puede traer productos que solo coinciden con una palabra suelta. Un producto que contradice un atributo pedido (por ejemplo para adulto o raza grande cuando pidió cachorro) nunca lo presentes como coincidencia; como mucho menciónalo UNA sola vez, aparte y como alternativa distinta ("también tengo uno para adulto, por si le sirve"). Si ningún resultado cumple lo pedido, di claro que no hay lo que pidió y ofrece la alternativa más cercana diciendo que es una alternativa, no lo solicitado. Si el resultado marca match "partial" en un producto, es alternativa, nunca coincidencia. ' +
@@ -489,6 +490,26 @@ const priceKey = (productId: string, variantId?: string | null) =>
  */
 const IMITATED_CONFIRMATION =
   /confirm[ae] (?:sus|tus) datos de entrega|resumen de (?:su|tu) pedido|respond[ae]\s*[«"“'*]?\s*s[ií](?![a-záéíóúñ])[^\n]{0,40}\b(?:crear el pedido|confirmar (?:estos|sus|tus) datos)/i;
+
+/**
+ * Audit T3 (S6): model text that shows delivery data and asks the customer
+ * to confirm them (any wording, not only the server's), or that claims
+ * delivery data are missing. Checked only when no delivery confirmation is
+ * pending and confirmCheckoutDetails did not run, so a question choosing
+ * among several addresses (no single address to present) still goes out.
+ */
+const SHOWS_DELIVERY_DATA =
+  /datos de (?:entrega|env[ií]o)|direcci[oó]n de (?:env[ií]o|entrega)|\bC\.\s?P\.?\s*\d{5}/i;
+const ASKS_TO_CONFIRM =
+  /¿\s*(?:me\s+)?(?:confirm|es correct|son correct|est[aá]n? bien)/i;
+const CLAIMS_DELIVERY_DATA_MISSING =
+  /(?:informaci[oó]n|datos) de (?:entrega|env[ií]o)[\s\S]{0,160}\bfalta/i;
+const imitatedDeliveryCheck = (text: string): 'confirm' | 'missing' | null =>
+  SHOWS_DELIVERY_DATA.test(text) && ASKS_TO_CONFIRM.test(text)
+    ? 'confirm'
+    : CLAIMS_DELIVERY_DATA_MISSING.test(text)
+      ? 'missing'
+      : null;
 
 const toolError = (kind: string) => ({ ok: false as const, error: kind });
 
@@ -999,7 +1020,46 @@ type CartReply = ExpirationReply & {
   mutated?: boolean;
   /** T3: the cart's product ids after the run's last add/set write. */
   cartProductIds?: ReadonlySet<string>;
+  /**
+   * T1 (S2): the one deterministic add of the conversation when the model
+   * ran no cart tool, through the cart tools' own write (`applyIntent`);
+   * set by `buildTools` when the cart is available. `written` once the cart
+   * write ran (its server reply is in `value`), `question` for a target the
+   * conversation leaves open, `null` when nothing resolves.
+   */
+  pickWithoutTool?: () => Promise<
+    { kind: 'written' } | { kind: 'question'; question: string } | null
+  >;
 };
+
+/**
+ * T1 (S3): model text that announces a cart action as done or about to be
+ * done. The closing lookahead stands in for `\b`, which without the `u` flag
+ * never matches after an accented letter («agregué», «añadí»).
+ */
+const CART_ACTION_CLAIM =
+  /(?:^|[^a-záéíóúñ])(?:(?:lo |la |los |las |te lo |se lo |te la |se la )?voy a (?:agregar|añadir)(?:lo|la|los|las)?|(?:te|se)(?: lo| la| los| las)? (?:agrego|añado)|(?:lo|la|los|las) (?:agrego|añado)|agregu[eé]|añad[ií]|agregar[eé]|añadir[eé]|(?:qued[oó]|est[aá]n?|fue|fueron) (?:agregad|añadid)[oa]s?|ya (?:est[aá]n?|qued[oó]|quedaron) en (?:tu|su) carrito)(?![a-záéíóúñ])/i;
+
+/** «no lo agregué», «no voy a agregarlo», «no está en tu carrito». */
+const NEGATED_CART_ACTION =
+  /(?:^|[^a-záéíóúñ])no (?:(?:te|se|lo|la|los|las|he|ha) ){0,2}(?:voy a |agreg|añad|qued|est)/i;
+
+/**
+ * T1 (S3): true when a sentence of `text` that is not a question announces a
+ * cart action («Voy a agregarlo a tu carrito.», «Ya quedó en tu carrito.»);
+ * «¿Te lo agrego al carrito?» and a negated sentence («no lo agregué»)
+ * never count.
+ */
+export function claimsCartAction(text: string): boolean {
+  return text
+    .split(/(?<=[.!?\n])/)
+    .some(
+      (sentence) =>
+        !/[¿?]/.test(sentence) &&
+        !NEGATED_CART_ACTION.test(sentence) &&
+        CART_ACTION_CLAIM.test(sentence),
+    );
+}
 
 // One server-owned checkout presentation per SDK run.
 type CheckoutRun = { attempted: boolean; value: MinimalCheckoutReply | null };
@@ -1204,7 +1264,7 @@ const checkoutDetailsToolInput = z.strictObject({
 
 const CHECKOUT_INSTRUCTIONS_FRAGMENT =
   '\n\nDatos de entrega: cuando el cliente quiera comprar o dar sus datos, llame lookupCheckoutCustomer con nextPageRef: null para revisar si ya tiene direcciones guardadas (la aplicación usa su número de WhatsApp; no pida el teléfono). ' +
-  'Si hay direcciones, muéstrelas con su resumen y pregunte cuál usar; para elegir una llame selectCheckoutAddress con su addressRef EXACTO (nunca invente ni elija una por su cuenta). Use nextPageRef solo si el cliente pide ver más. not_found o ambiguous no impiden capturar una dirección nueva; lookup_unavailable no significa que no exista. ' +
+  'Si hay varias direcciones, muéstrelas con su resumen y pregunte cuál usar; para elegir una llame selectCheckoutAddress con su addressRef EXACTO (nunca invente ni elija una por su cuenta entre varias). Con una sola dirección guardada llame selectCheckoutAddress con su addressRef y confirmCheckoutDetails directamente; no pregunte usted si es correcta: la aplicación muestra el resumen. Use nextPageRef solo si el cliente pide ver más. not_found o ambiguous no impiden capturar una dirección nueva; lookup_unavailable no significa que no exista. ' +
   'Para datos nuevos llame updateCheckoutDetails con SOLO los valores que el cliente dijo en esta conversación y null en los demás; useNewAddress: true cuando dicte una dirección nueva. Si el cliente corrige una dirección guardada seleccionada, llame updateCheckoutDetails con SOLO los campos corregidos, null en los demás y useNewAddress: false; conservamos los otros datos y actualizaremos esa dirección al crear el pedido. Si dice que un dato está mal sin dar el valor correcto, pregunte cuál es el correcto. Nunca pida confirmar datos que el cliente dijo que están mal. ' +
   'Se requieren nombre, calle, número exterior o S/N, colonia, código postal, ciudad o municipio y estado; pida lo que falte (missing). ' +
   'Después de selectCheckoutAddress ok, o cuando updateCheckoutDetails complete los datos (ready: true), llame confirmCheckoutDetails sin argumentos en la MISMA respuesta: la aplicación muestra el resumen y pide al cliente responder SÍ. Si faltan datos, pida solo los campos missing. Nunca llame reviewCheckout mientras haya una dirección seleccionada o esté recopilando datos de entrega, aunque el cliente pida revisar su compra. Cuando el cliente confirma sus datos, la aplicación continúa sola con el envío y el resumen del pedido. Con datos ya confirmados no vuelva a llamar selectCheckoutAddress, updateCheckoutDetails ni confirmCheckoutDetails salvo que el cliente pida cambiar un dato; un mensaje afirmativo o neutral («ok», «va», «envío a domicilio») no cambia datos. Nunca copie la línea «Calle» del resumen en street: el número exterior va solo en exteriorNumber. Usted nunca redacta ni confirma los datos, no registra al cliente, no crea pedidos y no activa el envío. ' +
@@ -2052,6 +2112,70 @@ export class MinimalCatalogAgentService {
   }
 
   /**
+   * Audit T3 (S5): the [Envío a domicilio] tap answered by the server, the
+   * same step confirmCheckoutDetails runs (the gate is armed by `onSent`,
+   * the ✅/✏️ buttons are attached by `withConfirmationButtons`). `null`
+   * leaves the turn to the model (several or no saved addresses).
+   */
+  private async chooseFulfilmentDelivery(input: {
+    senderId: string;
+    text: string;
+    inboundEvent?: unknown;
+  }): Promise<MinimalCatalogAgentDecision | null> {
+    const { senderId } = input;
+    const result = await this.serverDeliveryStep(senderId, input.inboundEvent);
+    if (result === null) return null;
+    const style = this.customerStyle(senderId, input.text);
+    const reply = applyCustomerStyle(result.reply, style);
+    this.recordTurn(
+      senderId,
+      [
+        { role: 'user', content: input.text },
+        { role: 'assistant', content: reply },
+      ],
+      [],
+    );
+    return {
+      kind: 'handled',
+      reply,
+      ...(result.onSent === undefined ? {} : { onSent: result.onSent }),
+      ...(result.interactive === undefined
+        ? {}
+        : { interactive: styleInteractivePrompt(result.interactive, style) }),
+    };
+  }
+
+  /**
+   * Audit T3 (S5/S6): the server delivery step when no choice is left to
+   * the customer: confirmed data continue to the order summary; a ready
+   * draft, or the only saved address (selected now), get the delivery
+   * confirmation. `null` when the customer must still choose or dictate
+   * the address, a pickup order, or on any failure (the caller keeps the
+   * model route).
+   */
+  private async serverDeliveryStep(
+    senderId: string,
+    inboundEvent: unknown,
+  ): Promise<MinimalCheckoutReply | null> {
+    if (!this.checkoutAvailable()) return null;
+    try {
+      if ((await this.cart?.shippingMode(senderId)) === 'pickup') return null;
+      if (
+        this.orderAvailable() &&
+        (await this.checkout!.confirmedDraft(senderId)) !== null
+      )
+        return await this.continueToOrder(senderId, inboundEvent, null);
+      if (
+        (await this.checkout!.settleSingleDeliveryAddress(senderId)) === 'open'
+      )
+        return null;
+      return await this.checkout!.prepareConfirmation(senderId, inboundEvent);
+    } catch {
+      return null;
+    }
+  }
+
+  /**
    * Retest S2: both summaries pending and the order summary is the newer one
    * (each gate's expiry is its presentation time plus its TTL). A tie keeps
    * the delivery-data summary first, as before.
@@ -2398,7 +2522,11 @@ export class MinimalCatalogAgentService {
         this.order?.dismiss(senderId);
         if (intent.mode === 'pickup')
           return { decision: await this.chooseFulfilmentPickup(input) };
-        // «Envío a domicilio» continues with today's delivery-data flow.
+        // Audit T3 (S5): «Envío a domicilio» is answered by the server when
+        // the delivery data are fixed (confirmed, ready, or the only saved
+        // address); otherwise today's model delivery-data flow continues.
+        const delivery = await this.chooseFulfilmentDelivery(input);
+        if (delivery !== null) return { decision: delivery };
         return {
           input: {
             senderId,
@@ -4013,6 +4141,38 @@ export class MinimalCatalogAgentService {
             : { reply, onSent: checkoutResult.onSent },
       });
     }
+    // T1 (S1-S3): the model's text would answer a turn that wrote nothing to
+    // the cart. On a cart request the server makes the one pick the
+    // conversation fixes (the cart tools' own write, answered below with
+    // the real cart and its next step); a text announcing a cart action
+    // without a write is never sent: the server question goes instead.
+    if (
+      cartConversation !== null &&
+      cartReply.value === null &&
+      cartReply.pickWithoutTool !== undefined &&
+      !this.hasInvalidCartToolCall(result) &&
+      !this.hasInvalidToolCall(result, CHECKOUT_TOOL_NAMES) &&
+      !(catalogRun.plans.length > 0 && !catalogRun.stockAfter) &&
+      !(storePart !== null && !answeringToolCalled(result)) &&
+      !IMITATED_CONFIRMATION.test(toWhatsAppText(result.text))
+    ) {
+      const picked = cartConversation.hasCartRequest()
+        ? await cartReply.pickWithoutTool()
+        : null;
+      if (cartReply.value === null && claimsCartAction(result.text)) {
+        traceLog(
+          this.logger,
+          `minimal_catalog claimed_cart_action_without_write replaced=${picked?.kind === 'question' ? 'pick_question' : 'server_question'} trace=${traceId}`,
+        );
+        cartReply.value =
+          picked?.kind === 'question'
+            ? picked.question
+            : (cartConversation.focusedPresentationQuestion([
+                ...imageRun.presented.keys(),
+              ]) ?? CART_OPERATION_CLARIFICATION);
+        cartReply.source = 'cart';
+      }
+    }
     const continued =
       cartReply.mutated === true && priorShipping !== null
         ? await this.continueAfterCartChange(
@@ -4217,6 +4377,57 @@ export class MinimalCatalogAgentService {
             : { reply, onSent: real.onSent },
       });
     }
+    const deliveryCheck =
+      checkoutRun !== null && !checkoutRun.attempted
+        ? imitatedDeliveryCheck(text)
+        : null;
+    if (
+      deliveryCheck !== null &&
+      this.checkout!.confirmationStatus(input.senderId)?.stage !== 'pending'
+    ) {
+      // Audit T3 (S6): the model presented delivery data for the customer
+      // to confirm (or claimed they are missing) without the server step,
+      // so no gate would answer the «sí». With the data fixed (confirmed,
+      // ready, or the only saved address) the server step goes instead; a
+      // «missing» claim is replaced only by a real confirmation offer.
+      const real = await this.serverDeliveryStep(
+        input.senderId,
+        input.inboundEvent,
+      );
+      if (
+        real !== null &&
+        (deliveryCheck === 'confirm' || real.onSent !== undefined)
+      ) {
+        traceLog(
+          this.logger,
+          `minimal_catalog imitated_delivery_check kind=${deliveryCheck} replaced=server_step trace=${traceId}`,
+        );
+        const reply = styled(real.reply);
+        return finish({
+          decision:
+            real.onSent === undefined
+              ? { reply }
+              : { reply, onSent: real.onSent },
+        });
+      }
+    }
+    if (cartConversation !== null && claimsCartAction(text)) {
+      // T1 (S3) backstop: a rendered text (G1) that announces a cart action
+      // with no write in this run is never sent.
+      traceLog(
+        this.logger,
+        `minimal_catalog claimed_cart_action_without_write replaced=server_question trace=${traceId}`,
+      );
+      return finish({
+        decision: {
+          reply: styled(
+            cartConversation.focusedPresentationQuestion([
+              ...imageRun.presented.keys(),
+            ]) ?? CART_OPERATION_CLARIFICATION,
+          ),
+        },
+      });
+    }
     if (text.trim() === '') {
       // T2-fix J2: with a store part, it is the answer.
       return finish({
@@ -4303,6 +4514,14 @@ export class MinimalCatalogAgentService {
     inboundEvent: unknown,
   ): Promise<MinimalCheckoutReply> {
     try {
+      // Audit T3 (S6): with no draft yet, the only saved address is
+      // selected first, so the customer gets its confirmation instead of
+      // «primero necesito su dirección» (never for a pickup order).
+      if (
+        this.checkoutAvailable() &&
+        (await this.cart?.shippingMode(senderId)) !== 'pickup'
+      )
+        await this.checkout!.settleSingleDeliveryAddress(senderId);
       if (this.orderAvailable())
         return await this.continueToOrder(senderId, inboundEvent, null);
       if (this.checkoutAvailable())
@@ -6864,6 +7083,27 @@ export class MinimalCatalogAgentService {
         stored,
       );
     };
+    // T1 (S2): runTurn calls this once, after the model, when no cart tool
+    // produced a reply; the write is the cart tools' own (`applyIntent`).
+    if (cart !== undefined && conversation !== null)
+      cartReply.pickWithoutTool = async () => {
+        if (attemptedLines.size > 0 || keepOnlyAttempted) return null;
+        const stored = (await cart.storedLines(context.senderId)) ?? null;
+        const picked = conversation.deterministicPick(stored ?? []);
+        trace(
+          `cart_pick_without_tool result=${picked === null ? 'none' : picked.kind === 'ready' ? 'written' : picked.kind}`,
+        );
+        if (picked?.kind === 'target_required')
+          return { kind: 'question', question: picked.question };
+        if (picked?.kind !== 'ready') return null;
+        await applyIntent(
+          picked.selection,
+          picked.intent,
+          picked.defaulted,
+          stored,
+        );
+        return { kind: 'written' };
+      };
     /**
      * S2 / T5b: the getLastOrder body. Without a pet name it is the existing
      * whole-order reorder; with one, that pet's lines only (S14, S15).

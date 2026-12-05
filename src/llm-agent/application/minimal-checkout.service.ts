@@ -459,6 +459,37 @@ export class MinimalCheckoutService {
     return result;
   }
 
+  /**
+   * Audit T3 (S5/S6): whether the delivery data to confirm are fixed
+   * without asking the customer which address: a ready draft (`ready`), or,
+   * with no draft yet, the sender's only saved address, selected now
+   * (`selected`). `open` leaves the question to the model: several or no
+   * saved addresses, partly captured data, or an unreadable store/lookup.
+   */
+  async settleSingleDeliveryAddress(
+    senderId: string,
+  ): Promise<'ready' | 'selected' | 'open'> {
+    const current = await this.readDraft(senderId);
+    if (current === null) return 'open';
+    if (current.draft !== undefined)
+      return evaluateMinimalCheckoutReadiness(current.draft).ready
+        ? 'ready'
+        : 'open';
+    const lookup = await this.lookup(senderId, null);
+    if (
+      !lookup.ok ||
+      lookup.status !== 'unique' ||
+      lookup.addresses.length !== 1 ||
+      lookup.nextPageRef !== null
+    )
+      return 'open';
+    const selected = await this.selectAddress(
+      senderId,
+      lookup.addresses[0].addressRef,
+    );
+    return selected.ok ? 'selected' : 'open';
+  }
+
   /** Server-owned summary offer, or the reply explaining why it is blocked. */
   async prepareConfirmation(
     senderId: string,
