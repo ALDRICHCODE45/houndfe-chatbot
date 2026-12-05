@@ -1,18 +1,23 @@
-/** MVP-3 offline, no-secret launch preflight: reads env NAMES/presence, a
- * posture allow-list, and migration NAMES only; never reads or prints values. */
+/** MVP-3 offline, no-secret launch preflight: reads env NAMES/presence, the
+ * sandbox switch (reported as info, normalized to true/false), and migration
+ * NAMES only; never prints a raw env value. */
 export type EnvRecord = Readonly<Record<string, string | undefined>>;
 export type PresenceStatus = 'present' | 'missing';
-export type PostureStatus = 'safe' | 'unsafe' | 'missing';
+export type InfoStatus = 'info' | 'invalid';
 export type MigrationStatus = 'present_on_disk' | 'missing_on_disk';
 export type ManualStatus = 'manual_external';
-export type PostureValue = 'true' | 'false';
 
 export type CoreConfigCheck = { name: string; status: PresenceStatus };
-export type PostureCheck = {
-  name: string;
-  expected: PostureValue;
-  status: PostureStatus;
-};
+/** A setting with more than one valid value: reported, never a failure
+ * unless the bot itself would refuse it at boot (`invalid`). */
+export type InfoCheck =
+  | {
+      name: string;
+      value: 'true' | 'false';
+      mode: 'test_number' | 'real_number';
+      status: 'info';
+    }
+  | { name: string; value: null; mode: null; status: 'invalid' };
 export type MigrationCheck = { name: string; status: MigrationStatus };
 export type ClientRouteCheck = {
   method: string;
@@ -26,15 +31,15 @@ export type ManualCheck = {
   status: ManualStatus;
 };
 export type PreflightFailure = {
-  area: 'core_config' | 'posture' | 'migration';
+  area: 'core_config' | 'config_value' | 'migration';
   name: string;
-  status: PresenceStatus | PostureStatus | MigrationStatus;
+  status: PresenceStatus | InfoStatus | MigrationStatus;
 };
 export type LaunchPreflightReport = {
   schemaVersion: 1;
   ok: boolean;
   coreConfig: CoreConfigCheck[];
-  posture: PostureCheck[];
+  info: InfoCheck[];
   migrations: MigrationCheck[];
   clientRoutes: ClientRouteCheck[];
   manualChecks: ManualCheck[];
@@ -56,10 +61,10 @@ export const CORE_CONFIG_NAMES = [
   'OPS_CHANNEL_PHONE',
 ] as const;
 
-export const POSTURE_EXPECTATIONS: readonly {
-  name: string;
-  expected: PostureValue;
-}[] = [{ name: 'META_SANDBOX_RECIPIENT_NORMALIZATION', expected: 'false' }];
+/** `true` for the Meta test number, `false` or absent for the real number
+ * (odd/tasks/env-cleanup.md S3): both are valid, so it is only reported. */
+export const SANDBOX_RECIPIENT_NORMALIZATION =
+  'META_SANDBOX_RECIPIENT_NORMALIZATION';
 
 export const REQUIRED_MIGRATIONS = [
   '1700000000000_create-conversation-state.js',
@@ -176,20 +181,19 @@ const presenceOf = (env: EnvRecord, name: string): PresenceStatus =>
 const evaluateCoreConfig = (env: EnvRecord): CoreConfigCheck[] =>
   CORE_CONFIG_NAMES.map((name) => ({ name, status: presenceOf(env, name) }));
 
-const postureStatus = (
-  raw: string | undefined,
-  expected: PostureValue,
-): PostureStatus => {
-  if (raw === undefined || raw === '') return 'missing';
-  return raw === expected ? 'safe' : 'unsafe';
+// Same reading as the boot (Joi.boolean): case-insensitive, surrounding
+// spaces ignored; absent is the default `false`. A blank value is refused at
+// boot, so it is `invalid` here too.
+const evaluateSandbox = (env: EnvRecord): InfoCheck => {
+  const name = SANDBOX_RECIPIENT_NORMALIZATION;
+  const raw = env[name];
+  const normalized = raw?.trim().toLowerCase();
+  if (normalized === 'true')
+    return { name, value: 'true', mode: 'test_number', status: 'info' };
+  if (raw === undefined || normalized === 'false')
+    return { name, value: 'false', mode: 'real_number', status: 'info' };
+  return { name, value: null, mode: null, status: 'invalid' };
 };
-
-const evaluatePosture = (env: EnvRecord): PostureCheck[] =>
-  POSTURE_EXPECTATIONS.map(({ name, expected }) => ({
-    name,
-    expected,
-    status: postureStatus(env[name], expected),
-  }));
 
 const evaluateMigrations = (filenames: readonly string[]): MigrationCheck[] => {
   const present = new Set(filenames);
@@ -204,7 +208,7 @@ export function runLaunchPreflight(input: {
   migrationFilenames: readonly string[];
 }): LaunchPreflightReport {
   const coreConfig = evaluateCoreConfig(input.env);
-  const posture = evaluatePosture(input.env);
+  const info = [evaluateSandbox(input.env)];
   const migrations = evaluateMigrations(input.migrationFilenames);
   const failures: PreflightFailure[] = [
     ...coreConfig.flatMap((c) =>
@@ -212,9 +216,9 @@ export function runLaunchPreflight(input: {
         ? [{ area: 'core_config' as const, name: c.name, status: c.status }]
         : [],
     ),
-    ...posture.flatMap((c) =>
-      c.status !== 'safe'
-        ? [{ area: 'posture' as const, name: c.name, status: c.status }]
+    ...info.flatMap((c) =>
+      c.status === 'invalid'
+        ? [{ area: 'config_value' as const, name: c.name, status: c.status }]
         : [],
     ),
     ...migrations.flatMap((c) =>
@@ -227,7 +231,7 @@ export function runLaunchPreflight(input: {
     schemaVersion: 1,
     ok: failures.length === 0,
     coreConfig,
-    posture,
+    info,
     migrations,
     clientRoutes: CLIENT_ROUTES.map(([method, path, scope]) => ({
       method,

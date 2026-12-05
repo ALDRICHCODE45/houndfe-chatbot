@@ -31,9 +31,7 @@ import { BackorderHttpClient } from './infrastructure/backorder-http.client';
  *     application coordinator of `HumanDecisionsModule`.
  *   - `BACKORDER_FEED_HANDLER` → the `backorder.*` feed notices (T5a),
  *     resolved by the delivery service of `HumanRequestsServicesModule`.
- *     `BACKORDER_TEMPLATES_ENABLED` (config `backorder.templatesEnabled`,
- *     exactly `true`) lets them go out as Meta templates outside the 24 h
- *     window.
+ *     Outside the 24 h window they always go out as Meta templates.
  *   - `BackorderFeedRecovery` → the backorder position of the feed recovery
  *     after `410 CURSOR_EXPIRED`, used by `HumanRequestsModule`.
  */
@@ -69,8 +67,6 @@ import { BackorderHttpClient } from './infrastructure/backorder-http.client';
           ...(profiles === undefined
             ? {}
             : { customerStyle: (id: string) => profiles.styleFor(id) }),
-          templatesEnabled:
-            config.get<unknown>('backorder.templatesEnabled') === true,
           ...(names === undefined ? {} : { templateNames: names }),
         });
       },

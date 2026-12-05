@@ -544,100 +544,39 @@ describe('envValidationSchema', () => {
     });
   });
 
-  describe('RECEIPT_DESTINATION_FIELDS_ENABLED', () => {
+  // odd/tasks/env-cleanup.md S1/S2: the removed flags are no longer
+  // validated; any value (even an invalid one) is ignored at boot.
+  describe('removed always-on flags', () => {
     it.each([
-      [undefined, true, false],
-      ['true', true, false],
-      ['false', false, false],
-      ['yes', undefined, true],
-    ])('validates flag=%s', (flag, expected, invalid) => {
-      const { error, value } = envValidationSchema.validate(
-        flag === undefined
-          ? { ...validEnv }
-          : { ...validEnv, RECEIPT_DESTINATION_FIELDS_ENABLED: flag },
-        { abortEarly: false },
-      ) as { error?: Joi.ValidationError; value: Record<string, unknown> };
-      expect(Boolean(error)).toBe(invalid);
-      if (invalid) {
-        expect(error!.details[0].path).toContain(
-          'RECEIPT_DESTINATION_FIELDS_ENABLED',
-        );
-      } else {
-        expect(value.RECEIPT_DESTINATION_FIELDS_ENABLED).toBe(expected);
+      'CONVERSATION_MIRROR_DELIVERY_ENABLED',
+      'RECEIPT_DESTINATION_FIELDS_ENABLED',
+      'BACKORDER_TEMPLATES_ENABLED',
+      'PAY_IN_STORE_TEMPLATES_ENABLED',
+      'PAY_IN_STORE_ENABLED',
+    ])('%s is ignored whatever its value', (name) => {
+      for (const flag of ['false', 'true', 'yes']) {
+        const { error, value } = envValidationSchema.validate(
+          { ...validEnv, [name]: flag },
+          { abortEarly: false },
+        ) as { error?: Joi.ValidationError; value: Record<string, unknown> };
+        expect(error).toBeUndefined();
+        expect(value[name]).toBe(flag);
       }
-    });
-  });
-
-  // Pay in store S3: default off until the backend confirms its deploy.
-  describe('PAY_IN_STORE_ENABLED', () => {
-    it.each([
-      [undefined, false, false],
-      ['true', true, false],
-      ['false', false, false],
-      ['yes', undefined, true],
-    ])('validates flag=%s', (flag, expected, invalid) => {
-      const { error, value } = envValidationSchema.validate(
-        flag === undefined
-          ? { ...validEnv }
-          : { ...validEnv, PAY_IN_STORE_ENABLED: flag },
+      const { value } = envValidationSchema.validate(
+        { ...validEnv },
         { abortEarly: false },
-      ) as { error?: Joi.ValidationError; value: Record<string, unknown> };
-      expect(Boolean(error)).toBe(invalid);
-      if (invalid) {
-        expect(error!.details[0].path).toContain('PAY_IN_STORE_ENABLED');
-      } else {
-        expect(value.PAY_IN_STORE_ENABLED).toBe(expected);
-      }
-    });
-  });
-
-  // pay-in-store-templates S4: default off until Meta approves them.
-  describe('PAY_IN_STORE_TEMPLATES_ENABLED', () => {
-    it.each([
-      [undefined, false, false],
-      ['true', true, false],
-      ['false', false, false],
-      ['yes', undefined, true],
-    ])('validates flag=%s', (flag, expected, invalid) => {
-      const { error, value } = envValidationSchema.validate(
-        flag === undefined
-          ? { ...validEnv }
-          : { ...validEnv, PAY_IN_STORE_TEMPLATES_ENABLED: flag },
-        { abortEarly: false },
-      ) as { error?: Joi.ValidationError; value: Record<string, unknown> };
-      expect(Boolean(error)).toBe(invalid);
-      if (invalid) {
-        expect(error!.details[0].path).toContain(
-          'PAY_IN_STORE_TEMPLATES_ENABLED',
-        );
-      } else {
-        expect(value.PAY_IN_STORE_TEMPLATES_ENABLED).toBe(expected);
-      }
+      ) as { value: Record<string, unknown> };
+      expect(value).not.toHaveProperty(name);
     });
   });
 
   // restock backorder T5a (S9): Meta templates outside the 24 h window.
-  describe('BACKORDER_TEMPLATES_ENABLED and template names', () => {
+  describe('backorder template names', () => {
     const validate = (extra: Record<string, unknown>) =>
       envValidationSchema.validate(
         { ...validEnv, ...extra },
         { abortEarly: false },
       ) as { error?: Joi.ValidationError; value: Record<string, unknown> };
-
-    it.each([
-      [undefined, false, false],
-      ['true', true, false],
-      ['false', false, false],
-      ['yes', undefined, true],
-    ])('validates flag=%s', (flag, expected, invalid) => {
-      const { error, value } = validate(
-        flag === undefined ? {} : { BACKORDER_TEMPLATES_ENABLED: flag },
-      );
-      expect(Boolean(error)).toBe(invalid);
-      if (invalid)
-        expect(error!.details[0].path).toContain('BACKORDER_TEMPLATES_ENABLED');
-      else expect(value.BACKORDER_TEMPLATES_ENABLED).toBe(expected);
-    });
 
     it.each([
       'BACKORDER_TEMPLATE_RESERVED',
@@ -652,30 +591,6 @@ describe('envValidationSchema', () => {
       for (const bad of ['Mi-Plantilla', 'con espacio', '', 'x'.repeat(513)]) {
         const { error } = validate({ [name]: bad });
         expect(error?.details[0].path).toContain(name);
-      }
-    });
-  });
-
-  describe('CONVERSATION_MIRROR_DELIVERY_ENABLED', () => {
-    it.each([
-      [undefined, false, false],
-      ['true', true, false],
-      ['false', false, false],
-      ['yes', undefined, true],
-    ])('validates flag=%s', (flag, expected, invalid) => {
-      const { error, value } = envValidationSchema.validate(
-        flag === undefined
-          ? { ...validEnv }
-          : { ...validEnv, CONVERSATION_MIRROR_DELIVERY_ENABLED: flag },
-        { abortEarly: false },
-      ) as { error?: Joi.ValidationError; value: Record<string, unknown> };
-      expect(Boolean(error)).toBe(invalid);
-      if (invalid) {
-        expect(error!.details[0].path).toContain(
-          'CONVERSATION_MIRROR_DELIVERY_ENABLED',
-        );
-      } else {
-        expect(value.CONVERSATION_MIRROR_DELIVERY_ENABLED).toBe(expected);
       }
     });
   });

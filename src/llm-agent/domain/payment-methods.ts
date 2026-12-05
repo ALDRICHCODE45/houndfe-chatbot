@@ -18,7 +18,7 @@ const TRANSFER: PaymentMethod = Object.freeze({
   aliases: Object.freeze(['transferencia']),
 });
 
-/** Pay in store (S3): pickup orders only, behind PAY_IN_STORE_ENABLED. */
+/** Pay in store (S3): pickup orders only (always on, env-cleanup S2). */
 export const PAY_IN_STORE_METHOD: PaymentMethod = Object.freeze({
   id: 'in_store',
   title: 'Pagar en tienda',

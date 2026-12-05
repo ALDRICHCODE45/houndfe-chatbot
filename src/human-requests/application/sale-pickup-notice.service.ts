@@ -46,10 +46,6 @@ export interface SalePickupNoticePorts {
   isWindowOpen(senderId: string): Promise<boolean>;
   /** Stored customer style; null/failure keeps the usted copy. */
   customerStyle?(senderId: string): Promise<CustomerStyle | null>;
-  /** PAY_IN_STORE_TEMPLATES_ENABLED (exactly true): outside the 24 h window
-   *  the reminder / expiry / deadline change go out as Meta templates.
-   *  Absent or false → a closed window is STALE (WINDOW_CLOSED). */
-  templatesEnabled?: boolean;
   clock?: () => Date;
 }
 
@@ -69,19 +65,18 @@ type LiveHold = CheckoutSaleHold | null | undefined;
 
 /**
  * Pay in store S3: the sale.pickup_* feed items (backend contract
- * docs/chatbot-handoff/pay-in-store-hold-bot-contract.md). Wired only when
- * PAY_IN_STORE_ENABLED is on; without it the delivery service ACKs them
- * STALE as in T1. BOT messages, sent only while the 24 h window is open and
- * the chat is not HUMAN; never deferred (the backend answers 422 to a
- * DEFERRED_*), so the delivery service ACKs PROVIDER_ACCEPTED,
- * DELIVERY_UNKNOWN or STALE. STALE: no conversation, a sale the bot cannot
- * verify (not the chat's placed order, no checkout key, no hold), a paid
- * sale, a hold version below the live one, a reminder or extension of a
- * cancelled (expired) hold, or a closed window. With
- * PAY_IN_STORE_TEMPLATES_ENABLED a closed window sends the reminder, the
- * expiry and the deadline change as Meta templates
- * (odd/tasks/pay-in-store-templates.md S4); the expired-with-payment notice
- * has no template (staff contacts the customer) and stays STALE.
+ * docs/chatbot-handoff/pay-in-store-hold-bot-contract.md). Always wired
+ * (odd/tasks/env-cleanup.md S2). BOT messages, sent while the chat is not
+ * HUMAN; never deferred (the backend answers 422 to a DEFERRED_*), so the
+ * delivery service ACKs PROVIDER_ACCEPTED, DELIVERY_UNKNOWN or STALE.
+ * STALE: no conversation, a sale the bot cannot verify (not the chat's
+ * placed order, no checkout key, no hold), a paid sale, a hold version below
+ * the live one, a reminder or extension of a cancelled (expired) hold. A
+ * closed window always sends the reminder, the expiry and the deadline
+ * change as Meta templates (odd/tasks/pay-in-store-templates.md S4,
+ * env-cleanup S1); a template Meta refuses is STALE (WINDOW_CLOSED); the
+ * expired-with-payment notice has no template (staff contacts the
+ * customer) and stays STALE.
  *
  * Nothing here logs the conversation ref or the phone.
  */
@@ -126,11 +121,6 @@ export class SalePickupNoticeService implements SalePickupHandler {
         'the hold expired and the sale was cancelled',
       );
     if (!(await this.ports.isWindowOpen(senderId))) {
-      if (this.ports.templatesEnabled !== true)
-        return stale(
-          'WINDOW_CLOSED',
-          'the 24 h window is closed (templates off)',
-        );
       const template = this.template(item, record);
       if (template === null)
         return stale(

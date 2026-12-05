@@ -1,5 +1,6 @@
-/** MVP-3 offline launch-preflight CLI. Reads only env names/presence and
- * `migrations/` filenames; prints one JSON report. No network, no `.env`.
+/** MVP-3 offline launch-preflight CLI. Reads env names/presence, the value of
+ * META_SANDBOX_RECIPIENT_NORMALIZATION (never printed raw) and `migrations/`
+ * filenames; prints one JSON report. No network, no `.env`.
  * Exit codes: 0 pass, 1 check failures, 2 unexpected usage/runtime error. */
 import { readdirSync } from 'node:fs';
 import { resolve } from 'node:path';

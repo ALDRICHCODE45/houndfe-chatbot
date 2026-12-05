@@ -253,7 +253,10 @@ function setup(
       ...extra,
     });
   };
-  /** Real flow: cart → delivery confirmed → summary → SÍ → order created. */
+  /** Real flow: cart → delivery confirmed → summary → SÍ → order created.
+   *  A home delivery (free zone) order: it offers the transfer only, so a
+   *  bare yes picks it (a pickup order also offers «Pagar en tienda»,
+   *  always on since odd/tasks/env-cleanup.md S2). */
   const placeOrder = async () => {
     await store.create(SENDER, {
       lastMessageAt: '2026-10-10T00:00:00.000Z',
@@ -263,7 +266,20 @@ function setup(
           idempotencyKey: '',
           expectedTotalCents: 3000,
           shipping: {
-            mode: 'pickup',
+            quoteId: 'quote-free',
+            expiresAt: '2099-01-01T00:00:00.000Z',
+            zoneStatus: 'FREE',
+            option: null,
+            costCents: 0,
+            creditCents: 0,
+            customerChargeCents: 0,
+            currency: 'MXN',
+            eta: null,
+            destinationPin: {
+              kind: 'saved',
+              addressId: ADDRESS,
+              version: '2026-10-01T00:00:00.000Z',
+            },
             cartPin: [
               {
                 productId: PRODUCT,

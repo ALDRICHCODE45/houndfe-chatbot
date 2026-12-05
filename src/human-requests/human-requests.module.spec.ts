@@ -18,6 +18,7 @@ import {
   LIVE_RECONCILE_REF,
   type LiveReconcileRef,
 } from '../conversation/domain/live-reconcile-ref';
+import configuration from '../config/configuration';
 import { BackorderFeedNoticeService } from '../backorders/application/backorder-feed.handler';
 import { BackorderFeedRecovery } from '../backorders/application/backorder-feed-recovery';
 import { BACKORDER_FEED_HANDLER } from './domain/backorder-feed';
@@ -124,49 +125,21 @@ describe('HumanRequestsModule', () => {
     await moduleRef.close();
   });
 
-  describe('pay in store S3 wiring (PAY_IN_STORE_ENABLED)', () => {
+  // odd/tasks/env-cleanup.md S1/S2/S6: pay in store and its templates are
+  // always on; the removed flags (even "false") change nothing.
+  describe('pay in store S3 wiring (always on)', () => {
     const salePickupOf = (delivery: HumanRequestDeliveryService) =>
       (delivery as unknown as { ports: { salePickup?: unknown } }).ports
         .salePickup;
 
-    it('wires the sale notice handler only when the flag is exactly true', async () => {
-      const { pool } = fakePool();
-      const on = await compile(pool, HumanRequestsServicesModule, {
-        payInStore: { enabled: true },
-      });
-      expect(salePickupOf(on.get(HumanRequestDeliveryService))).toBeInstanceOf(
-        SalePickupNoticeService,
-      );
-      await on.close();
-    });
-
-    // pay-in-store-templates S4: templates only with
-    // PAY_IN_STORE_TEMPLATES_ENABLED exactly true.
     it.each([
-      ['on', { enabled: true, templatesEnabled: true }, true],
-      ['off', { enabled: true, templatesEnabled: false }, false],
-      ['unset', { enabled: true }, false],
-      ['a string', { enabled: true, templatesEnabled: 'true' }, false],
+      ['no config', {}],
+      [
+        'leftover flags false',
+        { payInStore: { enabled: false, templatesEnabled: false } },
+      ],
     ])(
-      'templates flag %s: the handler gets templatesEnabled only when exactly true',
-      async (_name, payInStore, expected) => {
-        const { pool } = fakePool();
-        const moduleRef = await compile(pool, HumanRequestsServicesModule, {
-          payInStore,
-        });
-        const handler = salePickupOf(
-          moduleRef.get(HumanRequestDeliveryService),
-        ) as { ports: { templatesEnabled?: boolean } };
-        expect(handler.ports.templatesEnabled === true).toBe(expected);
-        await moduleRef.close();
-      },
-    );
-
-    it.each([
-      ['off', { payInStore: { enabled: false } }],
-      ['unset', {}],
-    ])(
-      'flag %s: no handler (sale items stay STALE as in T1)',
+      '%s: the sale notice handler is wired, with no templates switch',
       async (_name, config) => {
         const { pool } = fakePool();
         const moduleRef = await compile(
@@ -174,12 +147,38 @@ describe('HumanRequestsModule', () => {
           HumanRequestsServicesModule,
           config,
         );
-        expect(
-          salePickupOf(moduleRef.get(HumanRequestDeliveryService)),
-        ).toBeUndefined();
+        const handler = salePickupOf(
+          moduleRef.get(HumanRequestDeliveryService),
+        );
+        expect(handler).toBeInstanceOf(SalePickupNoticeService);
+        expect((handler as { ports: object }).ports).not.toHaveProperty(
+          'templatesEnabled',
+        );
         await moduleRef.close();
       },
     );
+
+    it('the removed env flags set to false still wire the handler', async () => {
+      const FLAGS = ['PAY_IN_STORE_ENABLED', 'PAY_IN_STORE_TEMPLATES_ENABLED'];
+      const saved = FLAGS.map((f) => process.env[f]);
+      for (const f of FLAGS) process.env[f] = 'false';
+      try {
+        const { pool } = fakePool();
+        const moduleRef = await compile(pool, HumanRequestsServicesModule, {
+          ...configuration(),
+          meta: { phoneNumberId: 'phone-1' },
+        });
+        expect(
+          salePickupOf(moduleRef.get(HumanRequestDeliveryService)),
+        ).toBeInstanceOf(SalePickupNoticeService);
+        await moduleRef.close();
+      } finally {
+        FLAGS.forEach((f, i) => {
+          if (saved[i] === undefined) delete process.env[f];
+          else process.env[f] = saved[i];
+        });
+      }
+    });
   });
 
   describe('restock backorder T5a wiring', () => {
@@ -202,19 +201,17 @@ describe('HumanRequestsModule', () => {
     });
 
     it.each([
-      ['on', { templatesEnabled: true }, true],
-      ['off', { templatesEnabled: false }, false],
-      ['unset', {}, false],
-      ['a string', { templatesEnabled: 'true' }, false],
+      ['no config', {}],
+      ['a leftover templatesEnabled false', { templatesEnabled: false }],
     ])(
-      'templates flag %s: the handler gets templatesEnabled only when exactly true',
-      async (_name, backorder, expected) => {
+      '%s: the handler has no templates switch (always attempted)',
+      async (_name, backorder) => {
         const { pool } = fakePool();
         const moduleRef = await compile(pool, HumanRequestsServicesModule, {
           backorder,
         });
-        expect(backorderOf(moduleRef)?.ports.templatesEnabled === true).toBe(
-          expected,
+        expect(backorderOf(moduleRef)?.ports).not.toHaveProperty(
+          'templatesEnabled',
         );
         await moduleRef.close();
       },
@@ -223,10 +220,7 @@ describe('HumanRequestsModule', () => {
     it('the configured template names reach the handler', async () => {
       const { pool } = fakePool();
       const moduleRef = await compile(pool, HumanRequestsServicesModule, {
-        backorder: {
-          templatesEnabled: true,
-          templateNames: { reserved: 'mi_llego' },
-        },
+        backorder: { templateNames: { reserved: 'mi_llego' } },
       });
       expect(backorderOf(moduleRef)?.ports.templateNames).toEqual({
         reserved: 'mi_llego',
@@ -452,7 +446,7 @@ describe('HumanRequestsModule', () => {
       expect(holder.current).toBeUndefined();
     });
 
-    it('runs whatever CONVERSATION_MIRROR_DELIVERY_ENABLED says (unit 11, not unit 9)', async () => {
+    it('binds the reconcile worker on bootstrap (unit 11)', async () => {
       const { pool } = fakePool();
       const moduleRef = await compile(pool);
       await moduleRef.init();

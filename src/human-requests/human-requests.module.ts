@@ -136,8 +136,7 @@ export class HumanRequestFeedLifecycle
     this.maintenance.start();
 
     // Unit 11 T7: the reconcile (start-up + every ~5 min) and the safety
-    // notice run whatever CONVERSATION_MIRROR_DELIVERY_ENABLED says (they
-    // are unit 11, not unit 9). The worker is bound into the shared holder
+    // notice always run (they are unit 11, not unit 9). The worker is bound into the shared holder
     // so the refused-ack signal and the messages:batch hint can reach it.
     const ports = customerPorts(
       this.handoff,
@@ -306,12 +305,10 @@ const CUSTOMER_PORT_TOKENS = [
         backorder?: BackorderFeedHandler,
       ) => {
         const ports = customerPorts(handoff, config, pool, profiles);
-        // Pay in store S3: the sale.pickup_* notices only with
-        // PAY_IN_STORE_ENABLED (exactly true); off → STALE as in T1.
-        const payInStore =
-          config.get<unknown>('payInStore.enabled') === true &&
-          api !== undefined &&
-          conversations !== undefined;
+        // Pay in store S3: the sale.pickup_* notices are always handled
+        // (odd/tasks/env-cleanup.md S2); only a harness without the API or
+        // the conversation store leaves them STALE as in T1.
+        const payInStore = api !== undefined && conversations !== undefined;
         return new HumanRequestDeliveryService({
           store,
           client,
@@ -327,13 +324,11 @@ const CUSTOMER_PORT_TOKENS = [
                     readPayInStoreSale(conversations, senderId),
                   api,
                   isWindowOpen: ports.isWindowOpen,
+                  // Templates S4: outside the 24 h window the Meta templates
+                  // are always attempted.
                   ...(ports.customerStyle === undefined
                     ? {}
                     : { customerStyle: ports.customerStyle }),
-                  // Templates S4: Meta templates outside the 24 h window
-                  // only with PAY_IN_STORE_TEMPLATES_ENABLED exactly true.
-                  templatesEnabled:
-                    config.get<unknown>('payInStore.templatesEnabled') === true,
                 }),
               }
             : {}),

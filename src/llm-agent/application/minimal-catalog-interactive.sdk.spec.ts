@@ -306,10 +306,11 @@ describe('S4 order summary buttons', () => {
     const placed = await h.turn('SÍ', [say('no')], 'o2', confirm);
     expect(h.seen).toHaveLength(calls);
     expect(placed.reply).toContain('*Folio:* B-0042');
-    // Only the payment-method button; never a confirm button.
+    // Only the payment-method buttons (a pickup order: transfer and pay in
+    // store, always on since env-cleanup S2); never a confirm button.
     expect(placed.interactive).toMatchObject({
       type: 'buttons',
-      buttons: [{ title: 'Transferencia' }],
+      buttons: [{ title: 'Transferencia' }, { title: 'Pagar en tienda' }],
     });
     // A double tap never creates a second order.
     await h.turn('SÍ', [say('¿Algo más?')], 'o3', confirm);

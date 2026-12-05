@@ -93,9 +93,9 @@ export interface HumanRequestDeliveryPorts {
    *  and `conversation.rescheduled`. Without it those items stay the safe
    *  STALE / UNKNOWN_TYPE (nothing is sent). */
   scheduled?: ScheduledConversationHandler;
-  /** Pay in store S3: the sale.pickup_* notices. Wired only when
-   *  PAY_IN_STORE_ENABLED is on; without it those items stay the STALE of
-   *  T1 (UNKNOWN_TYPE, nothing sent). */
+  /** Pay in store S3: the sale.pickup_* notices (always wired by the
+   *  module); without it (hand-built harnesses) those items stay the STALE
+   *  of T1 (UNKNOWN_TYPE, nothing sent). */
   salePickup?: SalePickupHandler;
   /** Restock backorder S15/T5: the `backorder.*` notices (domain port
    *  `BackorderFeedHandler`). Without it every backorder item is ACKed STALE

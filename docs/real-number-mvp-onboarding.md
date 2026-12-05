@@ -64,8 +64,10 @@ phone number"). Do it from the browser with Meta's **Graph API Explorer**
    `https://bot.houndfe.com/webhook`, and `messages` must be **Subscribed**.
 10. Dokploy (owner types the values): `META_PHONE_NUMBER_ID` (new),
     `META_ACCESS_TOKEN` (system-user token),
-    `META_SANDBOX_RECIPIENT_NORMALIZATION=false`. Keep `META_APP_SECRET` and
-    `META_VERIFY_TOKEN` unchanged. Redeploy and check the boot logs.
+    `META_SANDBOX_RECIPIENT_NORMALIZATION=false` (or delete it). Keep
+    `META_APP_SECRET` and `META_VERIFY_TOKEN` unchanged. Redeploy and check the
+    boot logs (no «Estas variables de entorno ya no se usan…» warning; see
+    `docs/environment.md`).
 11. Smoke test from the owner's phone to the **new number**, following
     the manual test script: greeting → search → cart → delivery data →
     shipping → order → bank details → receipt. A valid inbound logs
@@ -210,8 +212,8 @@ this number before cutover; do not assume inherited access or scope.
 
   - `META_PHONE_NUMBER_ID` — the real number's phone-number ID.
   - `META_ACCESS_TOKEN` — the permanent System User token.
-  - `META_SANDBOX_RECIPIENT_NORMALIZATION=false` — production keeps the
-    exact inbound `wa_id`.
+  - `META_SANDBOX_RECIPIENT_NORMALIZATION=false` (or absent) — the real number
+    keeps the exact inbound `wa_id` (`true` is only for the Meta test number).
   - `OPS_CHANNEL_PHONE` — exact **digit-only** `wa_id` of the human agent
     (copy the value Meta delivers in an inbound `wa_id`; never the E.164 form
     with a leading `+`). Boot fails fast on a `+`/separator/whitespace form, so
@@ -221,7 +223,8 @@ this number before cutover; do not assume inherited access or scope.
     `RECEIPT_MEDIA_INGESTION_ENABLED`, `RECEIPT_STORAGE_*`,
     `RECEIPT_CAPABILITY_*`, `RECEIPT_MEDIA_PUBLIC_BASE_URL` and
     `CHATBOT_API_ATTACH_TIMEOUT_MS` are not used (delete them from Dokploy if
-    present; a leftover value has no effect). `META_MEDIA_*` and
+    present; a leftover value has no effect and is named in the boot warning;
+    full list and checklist in `docs/environment.md`). `META_MEDIA_*` and
     `RECEIPT_MEDIA_WORKER_*` have working defaults (see
     `docs/receipt-media-operations.md`). Leave `RECEIPT_MEDIA_METRICS_TOKEN`
     unset unless metrics are scraped; the metrics endpoint answers 404 without
@@ -297,16 +300,19 @@ tokens por chat: los ingresas tú directo en Meta y en el panel.
 Run `pnpm preflight:launch` before cutover and after every config change. It
 prints one deterministic JSON report and exits `0` (pass), `1` (check
 failures), or `2` (usage/runtime error). It reads only environment variable
-names/presence, the posture flags, and `migrations/` filenames: no network,
-no `.env`, no Nest boot, and never a value, token, length, or hash.
+names/presence, the sandbox switch, and `migrations/` filenames: no network,
+no `.env`, no Nest boot, and never a raw value, token, length, or hash.
 
-Report: `coreConfig` (`present|missing`); `posture` (`safe|unsafe|missing`
-against exact `META_SANDBOX_RECIPIENT_NORMALIZATION=false`; missing or
-non-exact fails closed; there is no shipping or receipt posture: both are
-always on); `migrations` (`present_on_disk|missing_on_disk`);
+Report: `coreConfig` (`present|missing`); `info` (odd/tasks/env-cleanup.md
+S3): `META_SANDBOX_RECIPIENT_NORMALIZATION` normalized to `value: "true"`
+(`mode: "test_number"`) or `value: "false"` / absent (`mode: "real_number"`),
+`status: "info"`. Both are valid and never a failure; only a value the bot
+would refuse at boot (blank, or not true/false) is `status: "invalid"`, reported
+without echoing it. There is no shipping, receipt or other feature posture:
+they are all always on. `migrations` (`present_on_disk|missing_on_disk`);
 `clientRoutes`/`manualChecks` (always `manual_external`, never flipping `ok`).
-`ok` is false only for missing core names, unsafe/missing posture, or a missing
-migration file.
+`ok` is false only for missing core names, an invalid sandbox value, or a
+missing migration file.
 
 Limitations: presence is not validity; a migration file on disk is not an
 applied migration; all reachability and data checks (backend, the 18 client routes

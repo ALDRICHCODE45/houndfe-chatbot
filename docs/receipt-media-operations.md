@@ -131,8 +131,10 @@ Receipt ingestion has no feature flag: the backend stores receipt files in
 DigitalOcean (receipt-payment-flow S2), so the chatbot owns no bucket, public
 base URL or capability-signed URL. The removed variables `RECEIPT_MEDIA_ENABLED`,
 `RECEIPT_MEDIA_INGESTION_ENABLED`, `RECEIPT_STORAGE_*`, `RECEIPT_CAPABILITY_*`,
-`RECEIPT_MEDIA_PUBLIC_BASE_URL` and `CHATBOT_API_ATTACH_TIMEOUT_MS` have no
-effect. The remaining knobs all have defaults:
+`RECEIPT_MEDIA_PUBLIC_BASE_URL`, `CHATBOT_API_ATTACH_TIMEOUT_MS` and
+`RECEIPT_DESTINATION_FIELDS_ENABLED` have no effect. The boot log names any of
+them that are still set, so you can delete them (see
+[environment](environment.md)). The remaining settings all have defaults:
 
 | Variable                             | Default                     |
 | ------------------------------------ | --------------------------- |
@@ -143,13 +145,10 @@ effect. The remaining knobs all have defaults:
 | `RECEIPT_MEDIA_WORKER_LEASE_MS`      | 60000 (fixed)               |
 | `RECEIPT_MEDIA_WORKER_POLL_MS`       | 5000 (< 60000)              |
 | `RECEIPT_MEDIA_MAX_BYTES`            | 10485760 (fixed)            |
-| `RECEIPT_DESTINATION_FIELDS_ENABLED` | `true` (boolean)            |
 
-`RECEIPT_DESTINATION_FIELDS_ENABLED` is the kill switch of the N18 destination
-fields (see "Destination fields" below): `false` sends none of
-`destinationBank`, `destinationName`, `destinationAccountLast4`, `originName`,
-on first attempts and same-key retries alike. Anything other than
-`true`/`false` (case-insensitive) is rejected at boot.
+The N18 destination fields (see "Destination fields" below) are always sent.
+There is no kill switch: the per-receipt `INVALID_RECEIPT_EXTRACTED` fallback
+is the only way they are dropped.
 
 The service credential needs `sales:write` (upload) and `sales:read`
 (outcome); `sales:write` alone answers 403 on the outcome read.
@@ -266,8 +265,8 @@ receipt <uuid>: backend refused the destination fields (INVALID_RECEIPT_EXTRACTE
 The outcome of that second call is handled like any other (201, definite
 refusal, unknown). If it is unknown, the stripped fields replace the stored
 `upload_fields`, so later same-key retries send them without the four keys. A
-recurring warn means the backend does not accept the fields: set
-`RECEIPT_DESTINATION_FIELDS_ENABLED=false` and tell the backend.
+recurring warn means the backend does not accept the fields. Tell the backend;
+every receipt still uploads through the fallback (one extra call each).
 
 A file that must not be uploaded ends `FAILED` without any backend call:
 `NOT_A_RECEIPT` (the vision says it is not a payment receipt) or

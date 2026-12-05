@@ -46,9 +46,7 @@ const uploaded: ReceiptUploadResponse = {
 
 const committed = { kind: 'committed' } as unknown as UploadCommitOutcome;
 
-const fixture = (
-  options?: ConstructorParameters<typeof ReceiptAttachmentService>[2],
-) => {
+const fixture = () => {
   type Store = Pick<
     ReceiptMediaStorePort,
     | 'commitUploadSuccess'
@@ -83,7 +81,7 @@ const fixture = (
       >()
       .mockResolvedValue(uploaded),
   };
-  const service = new ReceiptAttachmentService(store, client, options);
+  const service = new ReceiptAttachmentService(store, client);
   return { store, client, service };
 };
 
@@ -502,28 +500,11 @@ describe('ReceiptAttachmentService.upload (R2)', () => {
       expect(raw).toContain('"destinationAccountLast4":"9616"');
     });
 
-    it('sends the destination fields by default', async () => {
+    it('always sends the destination fields', async () => {
       const { service, client } = fixture();
       await service.upload(withDestination());
       expect(client.uploadReceipt.mock.calls[0][2]).toEqual({
         extracted: { ...baseExtracted, ...DESTINATION },
-      });
-    });
-
-    it('sends none of them when RECEIPT_DESTINATION_FIELDS_ENABLED is false, retries included', async () => {
-      const { service, client } = fixture({ destinationFieldsEnabled: false });
-      await service.upload(withDestination());
-      // A retry re-sends stored fields that still carry them.
-      await service.upload(
-        invocation({
-          fields: { extracted: { ...DESTINATION, confidence: 0.6 } },
-        }),
-      );
-      expect(client.uploadReceipt.mock.calls[0][2]).toEqual({
-        extracted: baseExtracted,
-      });
-      expect(client.uploadReceipt.mock.calls[1][2]).toEqual({
-        extracted: { confidence: 0.6 },
       });
     });
 

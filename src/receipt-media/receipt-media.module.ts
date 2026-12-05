@@ -329,14 +329,9 @@ const optionalMaxOutputTokens = (value: number | undefined) =>
       useFactory: (
         store: PostgresReceiptMediaStore,
         client: ChatbotApiClient,
-        config: ConfigService,
       ): ReceiptAttachmentService =>
-        new ReceiptAttachmentService(store, client, {
-          destinationFieldsEnabled:
-            config.get<boolean>('receiptMedia.destinationFieldsEnabled') ??
-            true,
-        }),
-      inject: [PostgresReceiptMediaStore, CHATBOT_API_CLIENT, ConfigService],
+        new ReceiptAttachmentService(store, client),
+      inject: [PostgresReceiptMediaStore, CHATBOT_API_CLIENT],
     },
     {
       provide: ReceiptIngestionProcessor,

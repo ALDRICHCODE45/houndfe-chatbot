@@ -81,36 +81,25 @@ type UploadStore = Pick<
   'commitUploadSuccess' | 'commitUploadDefiniteFailure' | 'commitUploadUnknown'
 >;
 
-export interface ReceiptAttachmentOptions {
-  /** `RECEIPT_DESTINATION_FIELDS_ENABLED` (N18 kill switch), default true:
-   * false strips the destination/origin keys from every upload, retries
-   * included. */
-  destinationFieldsEnabled?: boolean;
-}
-
 type SendResult =
   | { ok: true; receiptId: string }
   | { ok: false; error: unknown };
 
 export class ReceiptAttachmentService {
   private readonly logger = new Logger(ReceiptAttachmentService.name);
-  private readonly destinationFieldsEnabled: boolean;
 
   constructor(
     private readonly store: UploadStore,
     private readonly client: Pick<ChatbotApiClient, 'uploadReceipt'>,
-    options: ReceiptAttachmentOptions = {},
-  ) {
-    this.destinationFieldsEnabled = options.destinationFieldsEnabled ?? true;
-  }
+  ) {}
 
   async upload(invocation: UploadInvocation): Promise<UploadReport> {
     const { receipt, fence, order } = invocation;
     const folioArgs: UploadTemplateArgs =
       order?.folio == null ? {} : { folio: order.folio };
-    let fields = this.destinationFieldsEnabled
-      ? invocation.fields
-      : withoutDestinationFields(invocation.fields);
+    // N18 destination fields are always sent (odd/tasks/env-cleanup.md S1);
+    // the INVALID_RECEIPT_EXTRACTED fallback below strips them once.
+    let fields = invocation.fields;
     /** Set only by the N18 fallback: the fields later retries must send. */
     let replacedFields: ReceiptUploadFields | undefined;
     let result = await this.send(invocation, fields);

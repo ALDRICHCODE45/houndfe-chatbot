@@ -59,7 +59,7 @@ export interface ReceiptUploadExtracted {
   confidence?: number;
 }
 
-/** The N18 keys behind `RECEIPT_DESTINATION_FIELDS_ENABLED` and the
+/** The N18 destination keys (always sent) stripped by the
  * INVALID_RECEIPT_EXTRACTED fallback. */
 export const RECEIPT_DESTINATION_KEYS = [
   'destinationBank',

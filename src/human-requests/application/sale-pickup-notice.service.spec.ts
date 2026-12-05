@@ -16,10 +16,10 @@ import {
 
 /**
  * Pay in store S3 (odd/tasks/pay-in-store.md): the sale.pickup_* feed items
- * reach the customer once, with the exact copy, behind PAY_IN_STORE_ENABLED
- * (the handler is wired only when the flag is on). STALE for an overtaken
- * hold version, a paid or cancelled sale, no conversation, or a closed 24 h
- * window (this bot has no template for these notices).
+ * reach the customer once, with the exact copy (always on since
+ * odd/tasks/env-cleanup.md). STALE for an overtaken hold version, a paid or
+ * cancelled sale, no conversation; outside the 24 h window the approved
+ * template is always attempted (a Meta refusal is STALE WINDOW_CLOSED).
  */
 
 const SENDER = '5215550001111';
@@ -124,9 +124,7 @@ interface SentTemplate {
   origin?: string;
 }
 
-const harness = (
-  options: { withHandler?: boolean; templates?: boolean } = {},
-) => {
+const harness = (options: { withHandler?: boolean } = {}) => {
   const store = new InMemoryHumanRequestFeedStore();
   const acks: Array<{ deliveryId: string; body: DeliveryOutcomeInput }> = [];
   const sent: Array<{ to: string; text: string }> = [];
@@ -199,9 +197,6 @@ const harness = (
     isWindowOpen: () => Promise.resolve(state.window),
     customerStyle: () => Promise.resolve(state.style),
     clock: () => NOW,
-    ...(options.templates === undefined
-      ? {}
-      : { templatesEnabled: options.templates }),
   });
   const service = new HumanRequestDeliveryService(
     {
@@ -436,20 +431,6 @@ describe('pay in store sale notices (S3)', () => {
     },
   );
 
-  it.each<SaleType>([
-    'sale.pickup_reminder',
-    'sale.pickup_expired',
-    'sale.pickup_extended',
-  ])(
-    '%s with the 24 h window closed is STALE (WINDOW_CLOSED): no template exists',
-    async (type) => {
-      const h = harness();
-      h.state.window = false;
-      await h.service.accept(saleItem('1', type));
-      await expectStale(h, 'WINDOW_CLOSED');
-    },
-  );
-
   it('a 131047 on the send (window closed after planning) is STALE, never a deferral', async () => {
     const h = harness();
     h.state.sendScript = [new WhatsappSendError(400, 131047, 'Re-engagement')];
@@ -545,7 +526,7 @@ describe('pay in store sale notices (S3)', () => {
   );
 
   it('sale.pickup_expired_review sends the exact text and ACKs PROVIDER_ACCEPTED (PICKUP_EXPIRED_REVIEW_NOTICE)', async () => {
-    const h = harness({ templates: true });
+    const h = harness();
     // The hold is past its deadline (stage 2) but the sale is not cancelled.
     h.state.hold = { ...h.state.hold!, stage: 2 };
     await h.service.accept(
@@ -582,16 +563,13 @@ describe('pay in store sale notices (S3)', () => {
     expect(h.sent).toEqual([{ to: SENDER, text }]);
   });
 
-  it.each([true, false])(
-    'sale.pickup_expired_review with the window closed is STALE (WINDOW_CLOSED), no template (templates %s)',
-    async (templates) => {
-      const h = harness({ templates });
-      h.state.window = false;
-      await h.service.accept(saleItem('1', 'sale.pickup_expired_review'));
-      await expectStale(h, 'WINDOW_CLOSED');
-      expect(h.templates).toEqual([]);
-    },
-  );
+  it('sale.pickup_expired_review with the window closed is STALE (WINDOW_CLOSED), no template', async () => {
+    const h = harness();
+    h.state.window = false;
+    await h.service.accept(saleItem('1', 'sale.pickup_expired_review'));
+    await expectStale(h, 'WINDOW_CLOSED');
+    expect(h.templates).toEqual([]);
+  });
 
   it.each<SaleType>(['sale.pickup_expired_review'])(
     '%s of a superseded hold or a paid sale is STALE',
@@ -653,9 +631,9 @@ describe('pay in store sale notices (S3)', () => {
       'PICKUP_EXTENDED_NOTICE',
     ],
   ])(
-    '%s (%j) outside the window (templates on) sends its template once, ACK PROVIDER_ACCEPTED',
+    '%s (%j) outside the window always sends its template once, ACK PROVIDER_ACCEPTED (env-cleanup S1)',
     async (type, payload, templateName, bodyParameters, decision) => {
-      const h = harness({ templates: true });
+      const h = harness();
       h.state.window = false;
       await h.service.accept(saleItem('1', type, { payload }));
       expect(h.sent).toEqual([]);
@@ -684,7 +662,7 @@ describe('pay in store sale notices (S3)', () => {
   );
 
   it('the template store text falls back to the item branchName', async () => {
-    const h = harness({ templates: true });
+    const h = harness();
     h.state.window = false;
     h.state.record = { ...h.state.record!, pickupLocation: null };
     await h.service.accept(
@@ -699,27 +677,12 @@ describe('pay in store sale notices (S3)', () => {
     ]);
   });
 
-  it('the window open with templates on still sends the free text', async () => {
-    const h = harness({ templates: true });
+  it('the window open still sends the free text', async () => {
+    const h = harness();
     await h.service.accept(saleItem('1', 'sale.pickup_reminder'));
     expect(h.sent).toEqual([{ to: SENDER, text: REMINDER }]);
     expect(h.templates).toEqual([]);
   });
-
-  it.each<SaleType>([
-    'sale.pickup_reminder',
-    'sale.pickup_expired',
-    'sale.pickup_extended',
-  ])(
-    '%s outside the window with templates off is STALE (WINDOW_CLOSED), no template',
-    async (type) => {
-      const h = harness({ templates: false });
-      h.state.window = false;
-      await h.service.accept(saleItem('1', type));
-      await expectStale(h, 'WINDOW_CLOSED');
-      expect(h.templates).toEqual([]);
-    },
-  );
 
   it.each<[string, Error]>([
     [
@@ -737,7 +700,7 @@ describe('pay in store sale notices (S3)', () => {
   ])(
     'a Meta template refusal (%s) is STALE (WINDOW_CLOSED) with a warn carrying the code; no retry',
     async (_name, error) => {
-      const h = harness({ templates: true });
+      const h = harness();
       h.state.window = false;
       h.state.templateScript = [error];
       await h.service.accept(saleItem('1', 'sale.pickup_reminder'));
@@ -762,7 +725,7 @@ describe('pay in store sale notices (S3)', () => {
   );
 
   it('an uncertain template send ACKs DELIVERY_UNKNOWN and is never resent', async () => {
-    const h = harness({ templates: true });
+    const h = harness();
     h.state.window = false;
     h.state.templateScript = [new Error('socket hang up')];
     await h.service.accept(saleItem('1', 'sale.pickup_expired'));
@@ -772,7 +735,7 @@ describe('pay in store sale notices (S3)', () => {
   });
 
   it('a HUMAN session outside the window is STALE (HUMAN_SESSION), no template', async () => {
-    const h = harness({ templates: true });
+    const h = harness();
     h.state.window = false;
     h.state.human = true;
     await h.service.accept(saleItem('1', 'sale.pickup_reminder'));
@@ -781,7 +744,7 @@ describe('pay in store sale notices (S3)', () => {
   });
 
   it('a template needs the folio: none → STALE (WINDOW_CLOSED), nothing sent', async () => {
-    const h = harness({ templates: true });
+    const h = harness();
     h.state.window = false;
     await h.service.accept(
       saleItem('1', 'sale.pickup_expired', { folio: null }),
@@ -790,7 +753,7 @@ describe('pay in store sale notices (S3)', () => {
     expect(h.templates).toEqual([]);
   });
 
-  it('flag off (no handler wired): typed sale items are STALE as in T1, no message', async () => {
+  it('no handler wired (hand-built harness): typed sale items are STALE as in T1, no message', async () => {
     const h = harness({ withHandler: false });
     for (const [id, type] of [
       ['1', 'sale.pickup_reminder'],

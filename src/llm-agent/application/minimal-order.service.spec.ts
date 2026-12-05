@@ -1579,10 +1579,22 @@ describe('MinimalOrderService', () => {
     expect(placed?.reply).toContain('¿Cómo desea pagar?');
     expect(placed?.reply).not.toContain('CLABE');
     expect(placed?.onSent).toBeUndefined();
+    // A pickup order: pay in store is always on (odd/tasks/env-cleanup.md
+    // S2), so both methods are offered and the checkout key is kept.
+    expect(
+      (
+        placed as { interactive?: { buttons?: Array<{ id: string }> } }
+      ).interactive?.buttons?.map((b) => b.id),
+    ).toEqual([`pay:transfer:${SALE}`, `pay:in_store:${SALE}`]);
     expect(await h.minimalCart()).toEqual({
       items: [],
       idempotencyKey: '',
-      placedSale: { saleId: SALE, folio: 'B-0042', totalCents: 3000 },
+      placedSale: {
+        saleId: SALE,
+        folio: 'B-0042',
+        totalCents: 3000,
+        pickup: { checkoutKey: key, location: null },
+      },
     });
     expect((await h.store.get(SENDER))?.data.cart).toEqual({
       legacy: 'preserved',
@@ -2913,7 +2925,9 @@ describe('checkout quote errors (C1)', () => {
 });
 
 describe('payment step offer after the folio (S2)', () => {
-  it('replies the created block + the payment question with one Transferencia button and no bank data', async () => {
+  // A pickup order: «Pagar en tienda» is always offered next to the transfer
+  // (odd/tasks/env-cleanup.md S2).
+  it('replies the created block + the payment question with the Transferencia and Pagar en tienda buttons and no bank data', async () => {
     const h = setup();
     await h.seedCart();
     await confirmSavedDelivery(h);
@@ -2924,7 +2938,10 @@ describe('payment step offer after the folio (S2)', () => {
         '*¡Pedido registrado!* ✅\n*Folio:* B-0042\n*Total a pagar:* $30.00 (recoge en tienda, sin costo de envío)\n\nPara terminar solo falta el pago. ¿Cómo desea pagar?',
       interactive: {
         type: 'buttons',
-        buttons: [{ id: `pay:transfer:${SALE}`, title: 'Transferencia' }],
+        buttons: [
+          { id: `pay:transfer:${SALE}`, title: 'Transferencia' },
+          { id: `pay:in_store:${SALE}`, title: 'Pagar en tienda' },
+        ],
         prompt: '¿Cómo desea pagar?',
       },
       paymentOffer: { saleId: SALE },
@@ -2938,6 +2955,26 @@ describe('payment step offer after the folio (S2)', () => {
     expect(
       (await h.minimalCart()) as { placedSale: object },
     ).not.toHaveProperty('placedSale.paymentPending');
+  });
+
+  it('a home delivery order offers only the Transferencia button and keeps no pickup data', async () => {
+    const h = setup({ shipping: true });
+    await h.seedCart();
+    await confirmSavedDelivery(h);
+    await shippingRecord(h);
+    await offerOrder(h);
+    const placed = await yes(h);
+    expect(placed).toMatchObject({
+      interactive: {
+        type: 'buttons',
+        buttons: [{ id: `pay:transfer:${SALE}`, title: 'Transferencia' }],
+      },
+      paymentOffer: { saleId: SALE },
+    });
+    expect(h.api.getPaymentDetails).not.toHaveBeenCalled();
+    expect(
+      (await h.minimalCart()) as { placedSale: object },
+    ).not.toHaveProperty('placedSale.pickup');
   });
 });
 
