@@ -18,7 +18,7 @@ Owner runs the manual audit on the Meta test number in production (chatbot eece7
 - T1 [S1-S3] Deterministic pick when the model does not call a cart tool + guard against action promises without a write. Route: gentle-ai-worker. Commit: 534caeb
 - T2 [S4] Presentations one per line. Route: —. Commit: —
 - T4 [S1,S7] Auto re-select the saved address on 'reselect' and drop the «Dime «quiero comprar»…» instruction. Route: gentle-ai-worker. Commit: 5dd6183
-- T6 [S8] Live notices without the staff name. Route: parent inline. Commit: COMMIT_T6
+- T6 [S8] Live notices without the staff name. Route: parent inline. Commit: a94b2e3
 - T3 [S5,S6] Server handles the [Envío a domicilio] tap (continueToOrder / prepareConfirmation / single saved address) + broadened imitation guard. Route: gentle-ai-worker. Commit: 1329071
 
 ## Log
