@@ -10,9 +10,10 @@ Owner wants production env free of unknown variables before the manual audit. In
 - S6. Tests: each removed flag no longer changes behavior (setting it to false keeps the feature on); the dead-var warning lists present dead vars and nothing else; existing behavior otherwise unchanged.
 
 ## Tasks
-- T1 [S1,S2,S3,S4,S5,S6] Remove flags, dead-var warning, env doc + checklist. Route: gentle-ai-worker. Commit: —
+- T1 [S1,S2,S3,S4,S5,S6] Remove flags, dead-var warning, env doc + checklist. Route: gentle-ai-worker. Commit: 67ba0f8
 
 ## Log
 - L1 (2026-12-05, user): «Platicar sobre las cosas que "Vienen apagadas" por defecto y se prenden usando una variable de entorno, eso no me gusta, el environment de produccion lo tengo lleno de variables de entorno que no se para que son, asi que idealmente eso se tiene que ir, pero primero hay que platicarlo.»
 - L2 (2026-12-05, user answers): flags «Sí, quitarlos todos (recomendado)»; pay in store: ask backend first; dead-var warning + doc + checklist «Sí, las dos cosas (recomendado)»; order «Limpieza primero, después pruebas (recomendado)».
 - L3 (2026-12-05, backend): pay in store fully in backend main 0301103a (prod per owner); no backend flag; hold = now + 24 h fixed (not business hours), reminder 3 h before, events sale.pickup_reminder / _expired (auto-cancel, stock released) / _expired_review (partial payment or pending receipt → staff review) / _extended; no paid event. Owner decision: «Prenderlo siempre ya» (option "Quito el interruptor. Acepto la limitación de las 24 h fijas por ahora.").
+- L4 (2026-12-05): T1 done in 67ba0f8: full suite 13174 passed, e2e 125/125; independent verify PASS S1-S6. Notes: pickup «sí» now asks [Transferencia]/[Pagar en tienda]; pay-in-store/backorder templates attempted even if not approved (Meta refusal fallback); preflight no longer blocks a leftover sandbox=true on the real number (info only); AI_GATEWAY_API_KEY and MINIMAL_CATALOG_ATOMIC_CHECKOUT_ENABLED added to the dead list (verified unused).
