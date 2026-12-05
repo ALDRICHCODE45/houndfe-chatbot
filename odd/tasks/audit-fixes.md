@@ -13,10 +13,11 @@ Owner runs the manual audit on the Meta test number in production (chatbot eece7
 ## Tasks
 - T1 [S1-S3] Deterministic pick when the model does not call a cart tool + guard against action promises without a write. Route: gentle-ai-worker. Commit: 534caeb
 - T2 [S4] Presentations one per line. Route: —. Commit: —
-- T3 [S5,S6] Server handles the [Envío a domicilio] tap (continueToOrder / prepareConfirmation / single saved address) + broadened imitation guard. Route: gentle-ai-worker. Commit: —
+- T3 [S5,S6] Server handles the [Envío a domicilio] tap (continueToOrder / prepareConfirmation / single saved address) + broadened imitation guard. Route: gentle-ai-worker. Commit: 1329071
 
 ## Log
 - L1 (2026-12-05, user): «Mira, regularmente no me gusta hacer eso, no me gusta leer y seguir las instrucciones de un papel, me gusta platicarlo contigo, tu me vas diciendo que hacer en la prueba, que esperar, etc.. la hago, te digo "siguiente" o te digo el problema que surgio y como lo arreglamos»
 - L2 (2026-12-05): explorer root cause for S2 — the «4 tubos» matcher works (presentationMentions/presentationPickForm/rescue), but every deterministic pick runs only inside a cart tool; the model called checkStock (prompt :316-323) and wrote text, no cart tool ran, and no server guard catches an announced action without a write (final send minimal-catalog-agent.service.ts:4252-4301). No test covers a model that skips the cart tool.
 - L3 (2026-12-05): T1 in 534caeb: SDK RED 13/19 → GREEN 39/39; full suite 13229 passed. Tú next-step copy stays «¿Quieres agregar algo más o seguimos con tu compra?» (S2 quoted «¿Deseas…» by mistake). Independent verify pending at batch end.
 - L4 (2026-12-05): explorer root cause for S5 — the fulfil_delivery tap returns plain text «Envío a domicilio» to the model (minimal-catalog-agent.service.ts:2441-2453; pickup is server-handled at :2440); the model called lookupCheckoutCustomer and paraphrased; prepareConfirmation (the only gate armer, via confirmCheckoutDetails :7388-7417) never ran; IMITATED_CONFIRMATION (:491-492) only matches the server's exact wording. No test covers a model that skips confirmCheckoutDetails.
+- L5 (2026-12-05): T3 in 1329071: SDK RED 9/13 → GREEN 13/13; related 2307 passed; full suite green.
