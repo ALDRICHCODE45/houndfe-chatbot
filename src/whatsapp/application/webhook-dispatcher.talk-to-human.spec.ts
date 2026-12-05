@@ -6,8 +6,9 @@ import type { HumanHandoffService } from '../../human-handoff/application/human-
 import type { ReceiptIngressService } from '../../receipt-media/application/receipt-ingress.service';
 import type { HumanRequestCreateService } from '../../human-requests/application/human-request-create.service';
 import {
+  BusinessHoursOutOfHoursPolicy,
   TALK_TO_HUMAN_IN_HOURS_REPLY,
-  TALK_TO_HUMAN_OUT_OF_HOURS_REPLY,
+  TALK_TO_HUMAN_OUT_OF_HOURS_FALLBACK_REPLY,
   type OutOfHoursPolicy,
 } from '../domain/out-of-hours-policy';
 import type { WebhookEventDto } from '../presentation/dto/webhook-event.dto';
@@ -168,7 +169,7 @@ describe('WebhookDispatcherService talk to a person (T8 / S6)', () => {
     expect(h.dedup.markSeen).toHaveBeenCalledWith('wamid.t1');
   });
 
-  it('out of hours: the out-of-hours text', async () => {
+  it('out of hours without nextOpenAt: the fallback text (no weekly schedule)', async () => {
     const h = setup({
       outcome: {
         kind: 'registered',
@@ -180,9 +181,51 @@ describe('WebhookDispatcherService talk to a person (T8 / S6)', () => {
     await h.service.dispatch(event([text('wamid.t2', 'pásame con alguien')]));
     expect(h.sender.sendText).toHaveBeenCalledWith({
       to: SENDER,
-      text: TALK_TO_HUMAN_OUT_OF_HOURS_REPLY,
+      text: TALK_TO_HUMAN_OUT_OF_HOURS_FALLBACK_REPLY,
     });
+    expect(TALK_TO_HUMAN_OUT_OF_HOURS_FALLBACK_REPLY).toBe(
+      'En este momento estamos fuera de horario. Ya dejé su solicitud y le escriben en cuanto abramos.',
+    );
     expect(h.agent.tryHandle).not.toHaveBeenCalled();
+  });
+
+  describe('out of hours with the configured reopening (nextOpenAt + timeZone)', () => {
+    // Saturday 2026-12-05 20:00 in Mexico City; reopens Monday 9:00.
+    const closedUntilMonday = {
+      kind: 'registered' as const,
+      requestId: 'r-1',
+      merged: false,
+      businessHours: {
+        openNow: false,
+        nextOpenAt: '2026-12-07T15:00:00.000Z',
+        timeZone: 'America/Mexico_City',
+      },
+    };
+    const policy = new BusinessHoursOutOfHoursPolicy({
+      clock: () => new Date('2026-12-06T02:00:00.000Z'),
+    });
+
+    it('usted', async () => {
+      const h = setup({ outcome: closedUntilMonday, policy });
+      await h.service.dispatch(event([text('wamid.t5', 'un asesor')]));
+      expect(h.sender.sendText).toHaveBeenCalledWith({
+        to: SENDER,
+        text: 'En este momento estamos fuera de horario. Volvemos a atender el lunes a las 9:00 a. m.; ya dejé su solicitud y le escriben en cuanto abramos.',
+      });
+    });
+
+    it('tú', async () => {
+      const h = setup({
+        outcome: closedUntilMonday,
+        policy,
+        style: { register: 'tu', emojis: false, tone: 'casual' },
+      });
+      await h.service.dispatch(event([text('wamid.t6', 'un asesor')]));
+      expect(h.sender.sendText).toHaveBeenCalledWith({
+        to: SENDER,
+        text: 'En este momento estamos fuera de horario. Volvemos a atender el lunes a las 9:00 a. m.; ya dejé tu solicitud y te escriben en cuanto abramos.',
+      });
+    });
   });
 
   it('out of hours goes through an injected OutOfHoursPolicy', async () => {

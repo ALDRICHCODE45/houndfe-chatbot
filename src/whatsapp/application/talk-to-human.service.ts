@@ -13,17 +13,17 @@ import { maskConversationRef } from '../../human-requests/domain/human-request-f
 import { conversationRefFor } from '../../backend-outbox/domain/backend-outbox';
 import { describeError } from '../../common/log-safe';
 import {
-  FixedHoursOutOfHoursPolicy,
+  BusinessHoursOutOfHoursPolicy,
   TALK_TO_HUMAN_IN_HOURS_REPLY,
-  TALK_TO_HUMAN_OUT_OF_HOURS_REPLY,
+  TALK_TO_HUMAN_OUT_OF_HOURS_FALLBACK_REPLY,
   type AskPlan,
   type OutOfHoursPolicy,
 } from '../domain/out-of-hours-policy';
 
 export interface TalkToHumanPorts {
   team: Pick<HumanRequestCreateService, 'requestTalkToHuman'>;
-  /** The unit 14 branch point; defaults to the fixed hours text (and never
-   *  plans an ask). */
+  /** The unit 14 branch point; defaults to the reopening time from the
+   *  create answer's `businessHours` (and never plans an ask). */
   policy?: OutOfHoursPolicy;
 }
 
@@ -40,7 +40,7 @@ export class TalkToHumanService {
   private readonly policy: OutOfHoursPolicy;
 
   constructor(private readonly ports: TalkToHumanPorts) {
-    this.policy = ports.policy ?? new FixedHoursOutOfHoursPolicy();
+    this.policy = ports.policy ?? new BusinessHoursOutOfHoursPolicy();
   }
 
   /** Never throws. */
@@ -73,9 +73,9 @@ export class TalkToHumanService {
           });
         } catch (error) {
           this.logger.warn(
-            `out-of-hours policy failed for ${maskConversationRef(conversationRefFor(input.senderId))}, using the fixed text: ${describeError(error)}`,
+            `out-of-hours policy failed for ${maskConversationRef(conversationRefFor(input.senderId))}, using the fallback text: ${describeError(error)}`,
           );
-          return TALK_TO_HUMAN_OUT_OF_HOURS_REPLY;
+          return TALK_TO_HUMAN_OUT_OF_HOURS_FALLBACK_REPLY;
         }
       }
       case 'queued':

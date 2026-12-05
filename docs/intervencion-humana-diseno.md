@@ -98,8 +98,8 @@ Es **un módulo común del backend** que usan todas las solicitudes y que sirve 
 
 ### Horario de atención
 
-- **Un horario genérico para todas las sucursales,** configurable. Valor inicial propuesto: lunes a sábado de 9 a 19 h.
-- Fuera de horario el bot igual crea la solicitud y avisa: "Nuestro equipo atiende de lunes a sábado de 9 a 19 h. Le respondemos en cuanto abramos".
+- **El horario y los días cerrados los configura el dueño por sucursal** en el backoffice («Atención del chatbot»). El backend responde en cada solicitud si la sucursal está abierta (`businessHours.openNow`), cuándo vuelve a abrir (`nextOpenAt`) y su zona horaria (`timeZone`).
+- Fuera de horario el bot igual crea la solicitud y avisa cuándo se vuelve a atender, en la zona horaria de la sucursal: "En este momento estamos fuera de horario. Volvemos a atender el lunes a las 9:00 a. m.; ya dejé su solicitud y le escriben en cuanto abramos." (así un día festivo o un cambio de horario sale correcto). Si no se conoce la reapertura (sin `nextOpenAt` o sin `timeZone`): "En este momento estamos fuera de horario. Ya dejé su solicitud y le escriben en cuanto abramos." Nunca se cita un horario semanal fijo.
 - **El reloj de los tiempos límite se pausa fuera de horario.**
 
 ### Vencimiento
