@@ -15,7 +15,7 @@ Owner runs the manual audit on the Meta test number in production (chatbot eece7
 ## Tasks
 - T1 [S1-S3] Deterministic pick when the model does not call a cart tool + guard against action promises without a write. Route: gentle-ai-worker. Commit: 534caeb
 - T2 [S4] Presentations one per line. Route: —. Commit: —
-- T4 [S1,S7] Auto re-select the saved address on 'reselect' and drop the «Dime «quiero comprar»…» instruction. Route: gentle-ai-worker. Commit: —
+- T4 [S1,S7] Auto re-select the saved address on 'reselect' and drop the «Dime «quiero comprar»…» instruction. Route: gentle-ai-worker. Commit: 5dd6183
 - T3 [S5,S6] Server handles the [Envío a domicilio] tap (continueToOrder / prepareConfirmation / single saved address) + broadened imitation guard. Route: gentle-ai-worker. Commit: 1329071
 
 ## Log
@@ -25,3 +25,4 @@ Owner runs the manual audit on the Meta test number in production (chatbot eece7
 - L4 (2026-12-05): explorer root cause for S5 — the fulfil_delivery tap returns plain text «Envío a domicilio» to the model (minimal-catalog-agent.service.ts:2441-2453; pickup is server-handled at :2440); the model called lookupCheckoutCustomer and paraphrased; prepareConfirmation (the only gate armer, via confirmCheckoutDetails :7388-7417) never ran; IMITATED_CONFIRMATION (:491-492) only matches the server's exact wording. No test covers a model that skips confirmCheckoutDetails.
 - L5 (2026-12-05): T3 in 1329071: SDK RED 9/13 → GREEN 13/13; related 2307 passed; full suite green.
 - L6 (2026-12-05): independent verify PASS S1-S3, S5-S6 (68 targeted tests). Accepted risks: claim check blocks «Nunca lo agregué» and offers «Si quieres, te lo agrego»; a true «ya está en tu carrito» without getCart becomes a question; with one saved address and a new-address request, the guard may show the old address confirmation (customer taps ✏️ Corregir datos; consent intact). Doc fix in docs/minimal-shipping.md (non-offer server reply is sent). Merging T1+T3 now so the owner can deploy and keep testing checkout.
+- L7 (2026-12-05): T4 in 5dd6183: SDK RED 8/8 → GREEN; related 4884 passed; full suite green. Remaining «quiero comprar» commands in customer copy: MINIMAL_ORDER_CUSTOMER_RECHECK_REPLY (minimal-order.service.ts:131), MINIMAL_CHECKOUT_AMBIGUOUS_REPLY (domain/minimal-checkout-confirmation.ts:48), preflight copy (minimal-checkout-preflight.ts:68) → T5.
