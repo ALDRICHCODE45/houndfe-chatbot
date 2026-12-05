@@ -491,6 +491,26 @@ const priceKey = (productId: string, variantId?: string | null) =>
 const IMITATED_CONFIRMATION =
   /confirm[ae] (?:sus|tus) datos de entrega|resumen de (?:su|tu) pedido|respond[ae]\s*[«"“'*]?\s*s[ií](?![a-záéíóúñ])[^\n]{0,40}\b(?:crear el pedido|confirmar (?:estos|sus|tus) datos)/i;
 
+/**
+ * Audit T3 (S6): model text that shows delivery data and asks the customer
+ * to confirm them (any wording, not only the server's), or that claims
+ * delivery data are missing. Checked only when no delivery confirmation is
+ * pending and confirmCheckoutDetails did not run, so a question choosing
+ * among several addresses (no single address to present) still goes out.
+ */
+const SHOWS_DELIVERY_DATA =
+  /datos de (?:entrega|env[ií]o)|direcci[oó]n de (?:env[ií]o|entrega)|\bC\.\s?P\.?\s*\d{5}/i;
+const ASKS_TO_CONFIRM =
+  /¿\s*(?:me\s+)?(?:confirm|es correct|son correct|est[aá]n? bien)/i;
+const CLAIMS_DELIVERY_DATA_MISSING =
+  /(?:informaci[oó]n|datos) de (?:entrega|env[ií]o)[\s\S]{0,160}\bfalta/i;
+const imitatedDeliveryCheck = (text: string): 'confirm' | 'missing' | null =>
+  SHOWS_DELIVERY_DATA.test(text) && ASKS_TO_CONFIRM.test(text)
+    ? 'confirm'
+    : CLAIMS_DELIVERY_DATA_MISSING.test(text)
+      ? 'missing'
+      : null;
+
 const toolError = (kind: string) => ({ ok: false as const, error: kind });
 
 /** T4c-1 G2: the forgetPet tool result for each store outcome. */
@@ -1244,7 +1264,7 @@ const checkoutDetailsToolInput = z.strictObject({
 
 const CHECKOUT_INSTRUCTIONS_FRAGMENT =
   '\n\nDatos de entrega: cuando el cliente quiera comprar o dar sus datos, llame lookupCheckoutCustomer con nextPageRef: null para revisar si ya tiene direcciones guardadas (la aplicación usa su número de WhatsApp; no pida el teléfono). ' +
-  'Si hay direcciones, muéstrelas con su resumen y pregunte cuál usar; para elegir una llame selectCheckoutAddress con su addressRef EXACTO (nunca invente ni elija una por su cuenta). Use nextPageRef solo si el cliente pide ver más. not_found o ambiguous no impiden capturar una dirección nueva; lookup_unavailable no significa que no exista. ' +
+  'Si hay varias direcciones, muéstrelas con su resumen y pregunte cuál usar; para elegir una llame selectCheckoutAddress con su addressRef EXACTO (nunca invente ni elija una por su cuenta entre varias). Con una sola dirección guardada llame selectCheckoutAddress con su addressRef y confirmCheckoutDetails directamente; no pregunte usted si es correcta: la aplicación muestra el resumen. Use nextPageRef solo si el cliente pide ver más. not_found o ambiguous no impiden capturar una dirección nueva; lookup_unavailable no significa que no exista. ' +
   'Para datos nuevos llame updateCheckoutDetails con SOLO los valores que el cliente dijo en esta conversación y null en los demás; useNewAddress: true cuando dicte una dirección nueva. Si el cliente corrige una dirección guardada seleccionada, llame updateCheckoutDetails con SOLO los campos corregidos, null en los demás y useNewAddress: false; conservamos los otros datos y actualizaremos esa dirección al crear el pedido. Si dice que un dato está mal sin dar el valor correcto, pregunte cuál es el correcto. Nunca pida confirmar datos que el cliente dijo que están mal. ' +
   'Se requieren nombre, calle, número exterior o S/N, colonia, código postal, ciudad o municipio y estado; pida lo que falte (missing). ' +
   'Después de selectCheckoutAddress ok, o cuando updateCheckoutDetails complete los datos (ready: true), llame confirmCheckoutDetails sin argumentos en la MISMA respuesta: la aplicación muestra el resumen y pide al cliente responder SÍ. Si faltan datos, pida solo los campos missing. Nunca llame reviewCheckout mientras haya una dirección seleccionada o esté recopilando datos de entrega, aunque el cliente pida revisar su compra. Cuando el cliente confirma sus datos, la aplicación continúa sola con el envío y el resumen del pedido. Con datos ya confirmados no vuelva a llamar selectCheckoutAddress, updateCheckoutDetails ni confirmCheckoutDetails salvo que el cliente pida cambiar un dato; un mensaje afirmativo o neutral («ok», «va», «envío a domicilio») no cambia datos. Nunca copie la línea «Calle» del resumen en street: el número exterior va solo en exteriorNumber. Usted nunca redacta ni confirma los datos, no registra al cliente, no crea pedidos y no activa el envío. ' +
@@ -2092,6 +2112,70 @@ export class MinimalCatalogAgentService {
   }
 
   /**
+   * Audit T3 (S5): the [Envío a domicilio] tap answered by the server, the
+   * same step confirmCheckoutDetails runs (the gate is armed by `onSent`,
+   * the ✅/✏️ buttons are attached by `withConfirmationButtons`). `null`
+   * leaves the turn to the model (several or no saved addresses).
+   */
+  private async chooseFulfilmentDelivery(input: {
+    senderId: string;
+    text: string;
+    inboundEvent?: unknown;
+  }): Promise<MinimalCatalogAgentDecision | null> {
+    const { senderId } = input;
+    const result = await this.serverDeliveryStep(senderId, input.inboundEvent);
+    if (result === null) return null;
+    const style = this.customerStyle(senderId, input.text);
+    const reply = applyCustomerStyle(result.reply, style);
+    this.recordTurn(
+      senderId,
+      [
+        { role: 'user', content: input.text },
+        { role: 'assistant', content: reply },
+      ],
+      [],
+    );
+    return {
+      kind: 'handled',
+      reply,
+      ...(result.onSent === undefined ? {} : { onSent: result.onSent }),
+      ...(result.interactive === undefined
+        ? {}
+        : { interactive: styleInteractivePrompt(result.interactive, style) }),
+    };
+  }
+
+  /**
+   * Audit T3 (S5/S6): the server delivery step when no choice is left to
+   * the customer: confirmed data continue to the order summary; a ready
+   * draft, or the only saved address (selected now), get the delivery
+   * confirmation. `null` when the customer must still choose or dictate
+   * the address, a pickup order, or on any failure (the caller keeps the
+   * model route).
+   */
+  private async serverDeliveryStep(
+    senderId: string,
+    inboundEvent: unknown,
+  ): Promise<MinimalCheckoutReply | null> {
+    if (!this.checkoutAvailable()) return null;
+    try {
+      if ((await this.cart?.shippingMode(senderId)) === 'pickup') return null;
+      if (
+        this.orderAvailable() &&
+        (await this.checkout!.confirmedDraft(senderId)) !== null
+      )
+        return await this.continueToOrder(senderId, inboundEvent, null);
+      if (
+        (await this.checkout!.settleSingleDeliveryAddress(senderId)) === 'open'
+      )
+        return null;
+      return await this.checkout!.prepareConfirmation(senderId, inboundEvent);
+    } catch {
+      return null;
+    }
+  }
+
+  /**
    * Retest S2: both summaries pending and the order summary is the newer one
    * (each gate's expiry is its presentation time plus its TTL). A tie keeps
    * the delivery-data summary first, as before.
@@ -2438,7 +2522,11 @@ export class MinimalCatalogAgentService {
         this.order?.dismiss(senderId);
         if (intent.mode === 'pickup')
           return { decision: await this.chooseFulfilmentPickup(input) };
-        // «Envío a domicilio» continues with today's delivery-data flow.
+        // Audit T3 (S5): «Envío a domicilio» is answered by the server when
+        // the delivery data are fixed (confirmed, ready, or the only saved
+        // address); otherwise today's model delivery-data flow continues.
+        const delivery = await this.chooseFulfilmentDelivery(input);
+        if (delivery !== null) return { decision: delivery };
         return {
           input: {
             senderId,
@@ -4289,6 +4377,40 @@ export class MinimalCatalogAgentService {
             : { reply, onSent: real.onSent },
       });
     }
+    const deliveryCheck =
+      checkoutRun !== null && !checkoutRun.attempted
+        ? imitatedDeliveryCheck(text)
+        : null;
+    if (
+      deliveryCheck !== null &&
+      this.checkout!.confirmationStatus(input.senderId)?.stage !== 'pending'
+    ) {
+      // Audit T3 (S6): the model presented delivery data for the customer
+      // to confirm (or claimed they are missing) without the server step,
+      // so no gate would answer the «sí». With the data fixed (confirmed,
+      // ready, or the only saved address) the server step goes instead; a
+      // «missing» claim is replaced only by a real confirmation offer.
+      const real = await this.serverDeliveryStep(
+        input.senderId,
+        input.inboundEvent,
+      );
+      if (
+        real !== null &&
+        (deliveryCheck === 'confirm' || real.onSent !== undefined)
+      ) {
+        traceLog(
+          this.logger,
+          `minimal_catalog imitated_delivery_check kind=${deliveryCheck} replaced=server_step trace=${traceId}`,
+        );
+        const reply = styled(real.reply);
+        return finish({
+          decision:
+            real.onSent === undefined
+              ? { reply }
+              : { reply, onSent: real.onSent },
+        });
+      }
+    }
     if (cartConversation !== null && claimsCartAction(text)) {
       // T1 (S3) backstop: a rendered text (G1) that announces a cart action
       // with no write in this run is never sent.
@@ -4392,6 +4514,14 @@ export class MinimalCatalogAgentService {
     inboundEvent: unknown,
   ): Promise<MinimalCheckoutReply> {
     try {
+      // Audit T3 (S6): with no draft yet, the only saved address is
+      // selected first, so the customer gets its confirmation instead of
+      // «primero necesito su dirección» (never for a pickup order).
+      if (
+        this.checkoutAvailable() &&
+        (await this.cart?.shippingMode(senderId)) !== 'pickup'
+      )
+        await this.checkout!.settleSingleDeliveryAddress(senderId);
       if (this.orderAvailable())
         return await this.continueToOrder(senderId, inboundEvent, null);
       if (this.checkoutAvailable())
