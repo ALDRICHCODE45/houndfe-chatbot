@@ -322,6 +322,7 @@ const INSTRUCTIONS =
   '"Encontré ... en catálogo", no "tenemos" ni "disponible": eso solo se afirma tras un ' +
   'checkStock válido. Tras un checkStock disponible dilo natural ("Sí, lo tenemos disponible"); ' +
   'menciona la cantidad solo si es baja o el cliente la pide, nunca "una cantidad de N unidades en stock". ' +
+  'Si hay herramientas de carrito y el cliente ya eligió el producto o la presentación que quiere comprar, llama la herramienta de carrito en ese mismo turno en lugar de anunciar que lo agregarás. ' +
   'La selección explícita ya es válida: no la repreguntes. ' +
   'Si el cliente menciona o pide un producto, llama searchCatalog ANTES de responder; nunca digas "Encontré" ni des datos del catálogo sin una lectura de este chat. ' +
   'Relevancia: ofrece como opciones SOLO productos que cumplan TODOS los atributos que el cliente dijo: etapa de vida (cachorro, adulto, senior), especie (perro, gato), marca, tamaño de raza (pequeña, mediana, grande), sabor o tipo. Compara cada producto del resultado (nombre, marca y description) con el query y con lo dicho en el chat; el buscador puede traer productos que solo coinciden con una palabra suelta. Un producto que contradice un atributo pedido (por ejemplo para adulto o raza grande cuando pidió cachorro) nunca lo presentes como coincidencia; como mucho menciónalo UNA sola vez, aparte y como alternativa distinta ("también tengo uno para adulto, por si le sirve"). Si ningún resultado cumple lo pedido, di claro que no hay lo que pidió y ofrece la alternativa más cercana diciendo que es una alternativa, no lo solicitado. Si el resultado marca match "partial" en un producto, es alternativa, nunca coincidencia. ' +
@@ -999,7 +1000,46 @@ type CartReply = ExpirationReply & {
   mutated?: boolean;
   /** T3: the cart's product ids after the run's last add/set write. */
   cartProductIds?: ReadonlySet<string>;
+  /**
+   * T1 (S2): the one deterministic add of the conversation when the model
+   * ran no cart tool, through the cart tools' own write (`applyIntent`);
+   * set by `buildTools` when the cart is available. `written` once the cart
+   * write ran (its server reply is in `value`), `question` for a target the
+   * conversation leaves open, `null` when nothing resolves.
+   */
+  pickWithoutTool?: () => Promise<
+    { kind: 'written' } | { kind: 'question'; question: string } | null
+  >;
 };
+
+/**
+ * T1 (S3): model text that announces a cart action as done or about to be
+ * done. The closing lookahead stands in for `\b`, which without the `u` flag
+ * never matches after an accented letter («agregué», «añadí»).
+ */
+const CART_ACTION_CLAIM =
+  /(?:^|[^a-záéíóúñ])(?:(?:lo |la |los |las |te lo |se lo |te la |se la )?voy a (?:agregar|añadir)(?:lo|la|los|las)?|(?:te|se)(?: lo| la| los| las)? (?:agrego|añado)|(?:lo|la|los|las) (?:agrego|añado)|agregu[eé]|añad[ií]|agregar[eé]|añadir[eé]|(?:qued[oó]|est[aá]n?|fue|fueron) (?:agregad|añadid)[oa]s?|ya (?:est[aá]n?|qued[oó]|quedaron) en (?:tu|su) carrito)(?![a-záéíóúñ])/i;
+
+/** «no lo agregué», «no voy a agregarlo», «no está en tu carrito». */
+const NEGATED_CART_ACTION =
+  /(?:^|[^a-záéíóúñ])no (?:(?:te|se|lo|la|los|las|he|ha) ){0,2}(?:voy a |agreg|añad|qued|est)/i;
+
+/**
+ * T1 (S3): true when a sentence of `text` that is not a question announces a
+ * cart action («Voy a agregarlo a tu carrito.», «Ya quedó en tu carrito.»);
+ * «¿Te lo agrego al carrito?» and a negated sentence («no lo agregué»)
+ * never count.
+ */
+export function claimsCartAction(text: string): boolean {
+  return text
+    .split(/(?<=[.!?\n])/)
+    .some(
+      (sentence) =>
+        !/[¿?]/.test(sentence) &&
+        !NEGATED_CART_ACTION.test(sentence) &&
+        CART_ACTION_CLAIM.test(sentence),
+    );
+}
 
 // One server-owned checkout presentation per SDK run.
 type CheckoutRun = { attempted: boolean; value: MinimalCheckoutReply | null };
@@ -4013,6 +4053,38 @@ export class MinimalCatalogAgentService {
             : { reply, onSent: checkoutResult.onSent },
       });
     }
+    // T1 (S1-S3): the model's text would answer a turn that wrote nothing to
+    // the cart. On a cart request the server makes the one pick the
+    // conversation fixes (the cart tools' own write, answered below with
+    // the real cart and its next step); a text announcing a cart action
+    // without a write is never sent: the server question goes instead.
+    if (
+      cartConversation !== null &&
+      cartReply.value === null &&
+      cartReply.pickWithoutTool !== undefined &&
+      !this.hasInvalidCartToolCall(result) &&
+      !this.hasInvalidToolCall(result, CHECKOUT_TOOL_NAMES) &&
+      !(catalogRun.plans.length > 0 && !catalogRun.stockAfter) &&
+      !(storePart !== null && !answeringToolCalled(result)) &&
+      !IMITATED_CONFIRMATION.test(toWhatsAppText(result.text))
+    ) {
+      const picked = cartConversation.hasCartRequest()
+        ? await cartReply.pickWithoutTool()
+        : null;
+      if (cartReply.value === null && claimsCartAction(result.text)) {
+        traceLog(
+          this.logger,
+          `minimal_catalog claimed_cart_action_without_write replaced=${picked?.kind === 'question' ? 'pick_question' : 'server_question'} trace=${traceId}`,
+        );
+        cartReply.value =
+          picked?.kind === 'question'
+            ? picked.question
+            : (cartConversation.focusedPresentationQuestion([
+                ...imageRun.presented.keys(),
+              ]) ?? CART_OPERATION_CLARIFICATION);
+        cartReply.source = 'cart';
+      }
+    }
     const continued =
       cartReply.mutated === true && priorShipping !== null
         ? await this.continueAfterCartChange(
@@ -4215,6 +4287,23 @@ export class MinimalCatalogAgentService {
           real.onSent === undefined
             ? { reply }
             : { reply, onSent: real.onSent },
+      });
+    }
+    if (cartConversation !== null && claimsCartAction(text)) {
+      // T1 (S3) backstop: a rendered text (G1) that announces a cart action
+      // with no write in this run is never sent.
+      traceLog(
+        this.logger,
+        `minimal_catalog claimed_cart_action_without_write replaced=server_question trace=${traceId}`,
+      );
+      return finish({
+        decision: {
+          reply: styled(
+            cartConversation.focusedPresentationQuestion([
+              ...imageRun.presented.keys(),
+            ]) ?? CART_OPERATION_CLARIFICATION,
+          ),
+        },
       });
     }
     if (text.trim() === '') {
@@ -6864,6 +6953,27 @@ export class MinimalCatalogAgentService {
         stored,
       );
     };
+    // T1 (S2): runTurn calls this once, after the model, when no cart tool
+    // produced a reply; the write is the cart tools' own (`applyIntent`).
+    if (cart !== undefined && conversation !== null)
+      cartReply.pickWithoutTool = async () => {
+        if (attemptedLines.size > 0 || keepOnlyAttempted) return null;
+        const stored = (await cart.storedLines(context.senderId)) ?? null;
+        const picked = conversation.deterministicPick(stored ?? []);
+        trace(
+          `cart_pick_without_tool result=${picked === null ? 'none' : picked.kind === 'ready' ? 'written' : picked.kind}`,
+        );
+        if (picked?.kind === 'target_required')
+          return { kind: 'question', question: picked.question };
+        if (picked?.kind !== 'ready') return null;
+        await applyIntent(
+          picked.selection,
+          picked.intent,
+          picked.defaulted,
+          stored,
+        );
+        return { kind: 'written' };
+      };
     /**
      * S2 / T5b: the getLastOrder body. Without a pet name it is the existing
      * whole-order reorder; with one, that pet's lines only (S14, S15).

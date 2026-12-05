@@ -42,6 +42,7 @@ import {
 } from '../domain/minimal-cart-request';
 import { extractPetFacts } from '../../customer-profile/domain/pet-facts';
 import {
+  NEGATION_TOKENS,
   groundCartQuantity,
   type MinimalCartQuantityIntent,
   type CartOperation,
@@ -57,6 +58,8 @@ const BUY_REQUEST =
 /** A number that is a price, an age or a time span, never a unit count. */
 const NON_COUNT_NUMBER =
   /\$\s*\d|\d+\s*(?:pesos?|mxn|varos|años?|anos?|meses?|semanas?|d[ií]as?)\b/i;
+/** Removal, change or total words: never a plain add (T1 deterministic pick). */
+const NOT_AN_ADD = /^(?:quit|elimin|sac[ao]|borr|cambi|dej|ajust|rest|total)/;
 
 /**
  * True when a message that states a count also asks to buy and the number is
@@ -356,6 +359,97 @@ export class MinimalCartConversation {
       selection.variantId !== undefined ||
       this.variantsOf(selection.productId).length === 0
     );
+  }
+
+  /**
+   * T1 (S2): the one cart add the conversation fixes when the model ran no
+   * cart tool. Only a plain add request («quiero el de 4 tubos», «quiero 2
+   * de 4 tubos», a yes to the add offer) about the one product the bot's
+   * previous message showed (or the one the customer's words single out
+   * among several shown) is read; a question, a negation, a removal or a
+   * change, a price/age number, or anything not shown before is `null`.
+   * The reading is the same conversational one the cart tools use
+   * (`rescue`: count, presentation pick, pending count, target), never a
+   * write; the caller writes only a `ready` final selection.
+   */
+  deterministicPick(
+    cartLines: readonly CartLineIdentity[] = [],
+  ): CartGrounding | null {
+    if (!this.hasCartRequest() || /[?¿]/.test(this.text)) return null;
+    if (NON_COUNT_NUMBER.test(this.text)) return null;
+    const words = cartWords(this.text);
+    if (
+      words.some((word) => NEGATION_TOKENS.has(word) || NOT_AN_ADD.test(word))
+    )
+      return null;
+    const shown = this.shownProducts();
+    const productId =
+      shown.length === 1
+        ? shown[0][0]
+        : shown.length >= 2
+          ? this.customerPick(shown)
+          : null;
+    if (productId === null) return null;
+    const wantsIt =
+      BUY_REQUEST.test(this.text) ||
+      conversationalAddForm(this.text, this.dialogue.previousAssistantText) !==
+        null ||
+      this.presentationPick(productId) !== null;
+    if (!wantsIt) return null;
+    const parent = this.selections
+      .snapshot()
+      .selections.find(
+        (entry) =>
+          entry.productId === productId && entry.variantId === undefined,
+      );
+    if (parent === undefined) return null;
+    const result = this.rescue(
+      parent,
+      {
+        operation: 'add',
+        quantity: null,
+        quantityText: null,
+        continuation: false,
+      },
+      cartLines,
+    );
+    if (result?.kind !== 'ready') return result;
+    // Without a model call the presentation must come from the customer:
+    // named in this message or kept by the pending request (never a cart
+    // line or the bot's listing: «agrega de otra presentación»).
+    const variantId = result.selection.variantId;
+    const named = this.namedLabels(productId, this.text);
+    const fixed =
+      variantId === undefined ||
+      (this.pending?.productId === productId &&
+        this.pending.variantId === variantId) ||
+      (named.length === 1 && presentationLabel(result.selection) === named[0]);
+    return result.intent.operation === 'add' &&
+      fixed &&
+      this.isFinalSelection(result.selection)
+      ? result
+      : null;
+  }
+
+  /**
+   * T1 (S3): the presentation question of the one product in focus — the
+   * only one `presentedIds` (this run's catalog reads) holds, else the only
+   * one the bot's previous message showed — when it has presentations;
+   * `null` otherwise.
+   */
+  focusedPresentationQuestion(
+    presentedIds: readonly string[] = [],
+  ): string | null {
+    const shown = this.shownProducts();
+    const productId =
+      presentedIds.length === 1
+        ? presentedIds[0]
+        : shown.length === 1
+          ? shown[0][0]
+          : null;
+    if (productId === null || this.variantsOf(productId).length === 0)
+      return null;
+    return this.presentationQuestion(productId);
   }
 
   /** Presentation question for a product, listing its verified options. */
