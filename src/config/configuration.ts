@@ -32,28 +32,11 @@ const configuration = () => ({
       process.env.META_SANDBOX_RECIPIENT_NORMALIZATION,
     ),
   },
-  conversationMirror: {
-    // Default off: any value Joi.boolean() accepts as true sends mirror
-    // rows to the backend (unit 9). Capture and enqueue are unaffected.
-    deliveryEnabled: envBoolean(
-      process.env.CONVERSATION_MIRROR_DELIVERY_ENABLED,
-    ),
-  },
-  payInStore: {
-    // Default off: only a value Joi.boolean() accepts as true enables the
-    // «Pagar en tienda» button and the sale.pickup_* notices (S3).
-    enabled: envBoolean(process.env.PAY_IN_STORE_ENABLED),
-    // Default off (pay-in-store-templates S4): the owner turns it on once
-    // Meta approved apartado_recordatorio / apartado_vencido /
-    // apartado_plazo_actualizado. Off → a closed window stays STALE.
-    templatesEnabled: envBoolean(process.env.PAY_IN_STORE_TEMPLATES_ENABLED),
-  },
+  // Conversation mirror delivery, pay in store (offer, sale.pickup_* notices
+  // and their templates) and the backorder templates are always on
+  // (odd/tasks/env-cleanup.md S1/S2); their former flags are dead vars
+  // (dead-env-vars.ts).
   backorder: {
-    // Default off (restock backorder T5a, S9): the owner turns it on once
-    // Meta approved the six pedido_reposicion_* templates. Off → reserved /
-    // reminder outside the 24 h window are PROVIDER_REJECTED
-    // TEMPLATE_NOT_APPROVED (staff calls), the other notices (eta included) STALE.
-    templatesEnabled: envBoolean(process.env.BACKORDER_TEMPLATES_ENABLED),
     // Approved template names (`es_MX`); defaults are the proposed ones.
     templateNames: {
       reserved:
@@ -136,12 +119,6 @@ const configuration = () => ({
       pollIntervalMs: int(process.env.RECEIPT_MEDIA_WORKER_POLL_MS, 5_000),
     },
     metricsToken: process.env.RECEIPT_MEDIA_METRICS_TOKEN,
-    // N18 kill switch, default on (backend aebb60ef is deployed): false
-    // sends none of the destination/origin keys inside `extracted`.
-    destinationFieldsEnabled: envBoolean(
-      process.env.RECEIPT_DESTINATION_FIELDS_ENABLED,
-      true,
-    ),
   },
 });
 

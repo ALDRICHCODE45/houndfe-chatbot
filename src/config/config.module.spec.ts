@@ -1,6 +1,8 @@
+import { Logger } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { ConfigService } from '@nestjs/config';
 import { AppConfigModule } from './config.module';
+import { DEAD_ENV_VARS } from './dead-env-vars';
 
 /**
  * Integration tests for AppConfigModule.
@@ -49,6 +51,8 @@ describe('AppConfigModule integration', () => {
   const MANAGED_KEYS = [
     ...Object.keys(VALID_ENV),
     ...Object.keys(REMOVED_SHIPPING_ENV),
+    ...DEAD_ENV_VARS.names,
+    'RECEIPT_STORAGE_BUCKET',
     'LLM_MAX_STEPS',
   ];
   let savedEnv: Record<string, string | undefined> = {};
@@ -217,7 +221,6 @@ describe('AppConfigModule integration', () => {
             pollIntervalMs: 5_000,
           },
           metricsToken: undefined,
-          destinationFieldsEnabled: true,
         });
 
         await moduleRef.close();
@@ -235,5 +238,51 @@ describe('AppConfigModule integration', () => {
     expect(config.get('shippingQuotes')).toBeUndefined();
     expect(config.get('minimalCatalogAgent')).toBeUndefined();
     await moduleRef.close();
+  });
+
+  // odd/tasks/env-cleanup.md S4: one boot warning listing the dead env vars
+  // present (names only); none when the environment is clean.
+  describe('dead env var boot warning', () => {
+    const boot = async () => {
+      const warn = jest
+        .spyOn(Logger.prototype, 'warn')
+        .mockImplementation(() => undefined);
+      const moduleRef = await Test.createTestingModule({
+        imports: [AppConfigModule.forRoot({ ignoreEnvFile: true })],
+      }).compile();
+      await moduleRef.init();
+      const deadWarnings = warn.mock.calls
+        .map(([m]) => String(m))
+        .filter((m) => m.startsWith('Estas variables de entorno'));
+      await moduleRef.close();
+      warn.mockRestore();
+      return deadWarnings;
+    };
+
+    it('boots and warns once with exactly the dead names present', async () => {
+      Object.assign(process.env, VALID_ENV, {
+        CONVERSATION_MIRROR_DELIVERY_ENABLED: 'false',
+        PAY_IN_STORE_ENABLED: 'false',
+        RECEIPT_STORAGE_BUCKET: 'secret-bucket-name',
+      });
+      for (const name of DEAD_ENV_VARS.names)
+        if (
+          name !== 'CONVERSATION_MIRROR_DELIVERY_ENABLED' &&
+          name !== 'PAY_IN_STORE_ENABLED'
+        )
+          delete process.env[name];
+      const warnings = await boot();
+      expect(warnings).toEqual([
+        'Estas variables de entorno ya no se usan y se pueden borrar: CONVERSATION_MIRROR_DELIVERY_ENABLED, PAY_IN_STORE_ENABLED, RECEIPT_STORAGE_BUCKET',
+      ]);
+      expect(warnings.join()).not.toContain('secret-bucket-name');
+    });
+
+    it('does not warn when no dead var is present', async () => {
+      Object.assign(process.env, VALID_ENV);
+      for (const name of DEAD_ENV_VARS.names) delete process.env[name];
+      delete process.env.RECEIPT_STORAGE_BUCKET;
+      expect(await boot()).toEqual([]);
+    });
   });
 });

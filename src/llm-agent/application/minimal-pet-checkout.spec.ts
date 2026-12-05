@@ -341,11 +341,17 @@ describe('T5a R4/R5: petId per line and «(para Max)» (S16)', () => {
     expect(JSON.stringify(calls(h)[0][0].sale.items)).toBe(
       `[{"productId":"${BO_PRODUCT}","variantId":null,"productName":"Ibuprofeno","variantName":null,"quantity":2,"unitPriceCents":1500,"petId":"${MAX.id}"},{"productId":"${BO_CROQUETAS}","variantId":null,"productName":"Croquetas Adulto 18 kg","variantName":null,"quantity":1,"unitPriceCents":120000}]`,
     );
-    // The placed order clears the cart and its current pet.
+    // The placed order clears the cart and its current pet; a pickup order
+    // keeps its checkout key for pay in store (always on, env-cleanup S2).
     expect(await h.slot()).toEqual({
       items: [],
       idempotencyKey: '',
-      placedSale: { saleId: SALE, folio: 'B-0042', totalCents: 3000 },
+      placedSale: {
+        saleId: SALE,
+        folio: 'B-0042',
+        totalCents: 3000,
+        pickup: { checkoutKey: calls(h)[0][1], location: null },
+      },
     });
   });
 

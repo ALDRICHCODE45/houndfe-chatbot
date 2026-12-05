@@ -26,6 +26,8 @@ Writes are merge-only, so a known value is never erased by a later turn. The bot
 
 ## 3. Environment variables on the chatbot VPS
 
+The complete list (required, optional overrides with defaults, the sandbox switch, the dead variables) and the Dokploy cleanup checklist are in [environment](environment.md). There are no feature flags: conversation mirror delivery, receipt destination fields, pay in store and the Meta templates outside the 24 h window are always on.
+
 | Variable                               | Value                                                                                                                 |
 | -------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
 | `META_PHONE_NUMBER_ID`                 | Phone Number ID of the Meta test number                                                                               |
@@ -40,7 +42,6 @@ Writes are merge-only, so a known value is never erased by a later turn. The bot
 | `CHATBOT_API_CASHIER_USER_ID`          | Production cashier user id (member of that branch)                                                                    |
 | `OPENAI_API_KEY`, `LLM_MODEL`          | OpenAI key and model                                                                                                  |
 | `DATABASE_URL`                         | The chatbot's own Postgres                                                                                            |
-| `CONVERSATION_MIRROR_DELIVERY_ENABLED` | Default `false` (off unless exactly `true`). See "Conversation mirror delivery flag" below                            |
 | `LLM_PRICE_INPUT_USD_PER_MTOK`         | Default `0.15` (gpt-4o-mini list price, USD per million input tokens). **Update if `LLM_MODEL` changes**              |
 | `LLM_PRICE_OUTPUT_USD_PER_MTOK`        | Default `0.60` (gpt-4o-mini list price, USD per million output tokens). **Update if `LLM_MODEL` changes**             |
 | `LLM_DAILY_BUDGET_USD`                 | Default `10`. LLM spend cap per calendar day (America/Mexico_City). See "LLM cost protection" below                   |
@@ -49,17 +50,17 @@ Writes are merge-only, so a known value is never erased by a later turn. The bot
 | `INBOUND_TEXT_MAX_CHARS`               | Default `1000`. Customer text is cut to this length before any LLM use (the transcript keeps the original)            |
 | `SENDER_LLM_LIMIT_PER_HOUR`            | Default `40`. LLM-using turns per WhatsApp number in a rolling hour                                                   |
 | `SENDER_LLM_LIMIT_PER_DAY`             | Default `120`. LLM-using turns per WhatsApp number in a rolling 24 h                                                  |
-| `PAY_IN_STORE_ENABLED`                 | Default `false` (on for `true`, `TRUE` or `True`). «Pagar en tienda» for pickup orders and the `sale.pickup_*` notices; turn on only after the backend's pay-in-store deploy and chatbot migration 5200 (docs/minimal-order-placement.md, "Pay in store") |
-| `PAY_IN_STORE_TEMPLATES_ENABLED`       | Default `false` (on for `true`, `TRUE` or `True`; needs `PAY_IN_STORE_ENABLED`). Outside the 24 h window the `sale.pickup_*` reminder / expiry / deadline change go out as the Meta utility templates `apartado_recordatorio`, `apartado_vencido`, `apartado_plazo_actualizado` (`es_MX`); turn on only once Meta approved all three and migration 5300 ran. Off, or a template Meta refuses → `STALE` / `WINDOW_CLOSED` as before (docs/minimal-order-placement.md, "Pay in store") |
 
-### Conversation mirror delivery flag
+### Conversation mirror delivery
 
-`CONVERSATION_MIRROR_DELIVERY_ENABLED` (default `false`) controls whether the chatbot sends the conversation mirror (messages, media and delivery statuses) to the backend. Capture always runs: the transcript is written and the mirror rows are enqueued in the outbox. While the flag is off, no call is made to the backend; the rows wait in the outbox and retry with the usual backoff, so nothing is lost. The boot log shows "conversation mirror delivery disabled (CONVERSATION_MIRROR_DELIVERY_ENABLED=false): mirror rows are kept until enabled", and the not-wired fallback warns at most once per kind per minute.
-
-Enable it (`true`, then restart) only after the backend has unit 9 (`messages:batch`, `statuses:batch`, `POST /media`) in production. Before that:
+The chatbot always sends the conversation mirror (messages, media and delivery statuses) to the backend. The transcript is written and the mirror rows are enqueued in the outbox, which delivers them. Prerequisites:
 
 - The service credential needs the `conversation:write` and `media:write` scopes.
 - Migrations 4600, 4700 and 4800 must have run on the chatbot database.
+
+### Pay in store
+
+«Pagar en tienda» is always offered on pickup orders, and the `sale.pickup_*` feed notices are always handled. Outside the 24 h window, the reminder, expiry and deadline-change notices are sent as the Meta templates `apartado_recordatorio`, `apartado_vencido` and `apartado_plazo_actualizado` (`es_MX`). A template Meta refuses ends `STALE` / `WINDOW_CLOSED`. This needs the backend's pay-in-store deploy and chatbot migrations 5200 and 5300 ([minimal order placement](minimal-order-placement.md), "Pay in store").
 
 ### LLM cost protection (migration 5100)
 
@@ -71,9 +72,7 @@ Enable it (`true`, then restart) only after the backend has unit 9 (`messages:ba
 - **Closings without the LLM.** Pure closings («gracias», «ok», «va», «listo», «perfecto», «👍», «🙏», «gracias, buen día», «nos vemos» and combinations of these) get «¡Con gusto! Aquí estoy si necesita algo más.», or nothing if the bot's previous message already closed the conversation. While a question, confirmation or offer from the bot is pending, or a purchase is in progress (items in the cart, or delivery data being collected), these messages go to the model as before.
 - **Cost per turn.** One indexed query per LLM-using turn for both the budget and the limits (primary-key read of the two period rows plus the sender's rows of the last 24 h, which it also prunes). Usage is booked off the reply path.
 
-`LLM_MONTHLY_TOKEN_CEILING` is retired (ignored if left).
-
-Obsolete variables that can be deleted (ignored if left): `SKYDROPX_*`, `RECEIPT_STORAGE_*`, every former feature flag, `META_WABA_ID`, `META_API_VERSION`, `LLM_MONTHLY_TOKEN_CEILING`.
+Obsolete variables (`LLM_MONTHLY_TOKEN_CEILING`, the Skydropx and receipt-storage variables, every former feature flag, `META_WABA_ID`, `META_API_VERSION`, …) are ignored. The boot log names any that are still set: «Estas variables de entorno ya no se usan y se pueden borrar: …». Delete them following the checklist in [environment](environment.md#dokploy-cleanup-checklist).
 
 ## 4. Smoke test over WhatsApp
 

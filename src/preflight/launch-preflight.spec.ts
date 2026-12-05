@@ -3,7 +3,6 @@ import { join } from 'node:path';
 import {
   CLIENT_ROUTES,
   CORE_CONFIG_NAMES,
-  POSTURE_EXPECTATIONS,
   REQUIRED_MIGRATIONS,
   runLaunchPreflight,
 } from './launch-preflight';
@@ -15,7 +14,6 @@ const CANARY = 'CANARY_9f3c_do_not_emit_7bf1';
 const safeEnv = (): Env => {
   const env: Env = {};
   for (const name of CORE_CONFIG_NAMES) env[name] = `${CANARY}_value`;
-  for (const { name, expected } of POSTURE_EXPECTATIONS) env[name] = expected;
   return env;
 };
 
@@ -34,7 +32,7 @@ describe('runLaunchPreflight', () => {
       const report = run(env);
       expect(report.ok).toBe(true);
       expect(
-        report.posture.filter((c: { name: string }) => /SHIPPING/.test(c.name)),
+        report.info.filter((c: { name: string }) => /SHIPPING/.test(c.name)),
       ).toEqual([]);
     },
   );
@@ -44,7 +42,7 @@ describe('runLaunchPreflight', () => {
     const report = run(env);
     expect(report.ok).toBe(true);
     expect(
-      report.posture.some(
+      report.info.some(
         (c: { name: string }) =>
           c.name === 'MINIMAL_CATALOG_ATOMIC_CHECKOUT_ENABLED',
       ),
@@ -79,9 +77,14 @@ describe('runLaunchPreflight', () => {
         (c: { status: string }) => c.status === 'present',
       ),
     ).toBe(true);
-    expect(
-      report.posture.every((c: { status: string }) => c.status === 'safe'),
-    ).toBe(true);
+    expect(report.info).toEqual([
+      {
+        name: 'META_SANDBOX_RECIPIENT_NORMALIZATION',
+        value: 'false',
+        mode: 'real_number',
+        status: 'info',
+      },
+    ]);
     expect(
       report.migrations.every(
         (c: { status: string }) => c.status === 'present_on_disk',
@@ -114,33 +117,47 @@ describe('runLaunchPreflight', () => {
     });
   });
 
-  it('fails closed on missing posture and rejects non-exact values', () => {
-    const missing = safeEnv();
-    delete missing.META_SANDBOX_RECIPIENT_NORMALIZATION;
-    const nonExact = safeEnv();
-    nonExact.META_SANDBOX_RECIPIENT_NORMALIZATION = 'FALSE';
-    const wrong = safeEnv();
-    wrong.META_SANDBOX_RECIPIENT_NORMALIZATION = 'true';
+  // odd/tasks/env-cleanup.md S3: the sandbox switch is reported, never a
+  // failure: true for the Meta test number, false/absent for the real one.
+  const SANDBOX = 'META_SANDBOX_RECIPIENT_NORMALIZATION';
+  it.each<[string | undefined, 'true' | 'false', string]>([
+    ['true', 'true', 'test_number'],
+    ['TRUE', 'true', 'test_number'],
+    ['True', 'true', 'test_number'],
+    ['false', 'false', 'real_number'],
+    ['FALSE', 'false', 'real_number'],
+    [undefined, 'false', 'real_number'],
+  ])(
+    'accepts %p for the sandbox switch and reports it as info',
+    (raw, value, mode) => {
+      const env = safeEnv();
+      if (raw === undefined) delete env[SANDBOX];
+      else env[SANDBOX] = raw;
+      const report = run(env);
+      expect(report.ok).toBe(true);
+      expect(report.failures).toEqual([]);
+      expect(report.info).toEqual([
+        { name: SANDBOX, value, mode, status: 'info' },
+      ]);
+    },
+  );
 
-    expect(run(missing).ok).toBe(false);
-    expect(run(nonExact).ok).toBe(false);
-    expect(run(wrong).ok).toBe(false);
-    expect(
-      run(missing).posture.find(
-        (c: { name: string }) =>
-          c.name === 'META_SANDBOX_RECIPIENT_NORMALIZATION',
-      )?.status,
-    ).toBe('missing');
-    expect(
-      run(nonExact).posture.find(
-        (c: { name: string }) =>
-          c.name === 'META_SANDBOX_RECIPIENT_NORMALIZATION',
-      )?.status,
-    ).toBe('unsafe');
-    expect(
-      run(missing).failures.some((f: { area: string }) => f.area === 'posture'),
-    ).toBe(true);
-  });
+  it.each([`yes_${CANARY}`, ''])(
+    'fails on a sandbox value the bot would refuse at boot (%p), without echoing it',
+    (raw) => {
+      const env = safeEnv();
+      env[SANDBOX] = raw;
+      const report = run(env);
+      expect(report.ok).toBe(false);
+      expect(report.info).toEqual([
+        { name: SANDBOX, value: null, mode: null, status: 'invalid' },
+      ]);
+      expect(report.failures).toEqual([
+        { area: 'config_value', name: SANDBOX, status: 'invalid' },
+      ]);
+      expect(JSON.stringify(report)).not.toContain(CANARY);
+    },
+  );
 
   // R3/S7: receipt media is always on; its removed flags are not checked.
   it.each(['RECEIPT_MEDIA_ENABLED', 'RECEIPT_MEDIA_INGESTION_ENABLED'])(
@@ -150,9 +167,9 @@ describe('runLaunchPreflight', () => {
       env[name] = 'true';
       const report = run(env);
       expect(report.ok).toBe(true);
-      expect(
-        report.posture.some((c: { name: string }) => c.name === name),
-      ).toBe(false);
+      expect(report.info.some((c: { name: string }) => c.name === name)).toBe(
+        false,
+      );
     },
   );
 
@@ -267,7 +284,7 @@ describe('runLaunchPreflight', () => {
     const report = run(env);
     expect(report.ok).toBe(true);
     expect(
-      report.posture.some(
+      report.info.some(
         (c: { name: string }) => c.name === 'HUMAN_HANDOFF_ENABLED',
       ),
     ).toBe(false);
@@ -359,15 +376,15 @@ describe('runLaunchPreflight', () => {
     const allowed = new Set([
       'present',
       'missing',
-      'safe',
-      'unsafe',
+      'info',
+      'invalid',
       'present_on_disk',
       'missing_on_disk',
       'manual_external',
     ]);
     const statuses = [
       ...report.coreConfig,
-      ...report.posture,
+      ...report.info,
       ...report.migrations,
       ...report.clientRoutes,
       ...report.manualChecks,

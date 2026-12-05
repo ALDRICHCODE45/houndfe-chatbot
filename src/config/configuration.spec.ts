@@ -222,27 +222,31 @@ describe('configuration()', () => {
     expect(cfg.meta.sandboxRecipientNormalizationEnabled).toBe(expected);
   });
 
-  it.each([
-    [undefined, false],
-    ['true', true],
-    ['false', false],
-    ['TRUE', true],
-    ['True', true],
-    [' true ', true],
-    ['FALSE', false],
-    ['False', false],
-    ['1', false],
-    ['', false],
-  ])('maps CONVERSATION_MIRROR_DELIVERY_ENABLED=%s', (env, expected) => {
-    if (env === undefined) {
-      delete process.env.CONVERSATION_MIRROR_DELIVERY_ENABLED;
-    } else {
-      process.env.CONVERSATION_MIRROR_DELIVERY_ENABLED = env;
-    }
-    const cfg = configuration() as unknown as {
-      conversationMirror: { deliveryEnabled: boolean };
-    };
-    expect(cfg.conversationMirror.deliveryEnabled).toBe(expected);
+  // odd/tasks/env-cleanup.md S1/S2/S6: the removed flags configure nothing;
+  // set to "false" they no longer switch their feature off.
+  describe('removed always-on flags', () => {
+    const FLAGS = [
+      'CONVERSATION_MIRROR_DELIVERY_ENABLED',
+      'RECEIPT_DESTINATION_FIELDS_ENABLED',
+      'BACKORDER_TEMPLATES_ENABLED',
+      'PAY_IN_STORE_TEMPLATES_ENABLED',
+      'PAY_IN_STORE_ENABLED',
+    ];
+
+    it.each(['false', 'true', undefined])(
+      'with every removed flag %s the config carries no switch for them',
+      (value) => {
+        for (const flag of FLAGS) {
+          if (value === undefined) delete process.env[flag];
+          else process.env[flag] = value;
+        }
+        const cfg = configuration() as unknown as Record<string, unknown>;
+        expect(cfg).not.toHaveProperty('conversationMirror');
+        expect(cfg).not.toHaveProperty('payInStore');
+        expect(cfg.receiptMedia).not.toHaveProperty('destinationFieldsEnabled');
+        expect(cfg.backorder).not.toHaveProperty('templatesEnabled');
+      },
+    );
   });
 
   // MVP-1: the ops wa_id is retained verbatim; no boot-time rewrite.
@@ -333,63 +337,8 @@ describe('configuration()', () => {
       expect(JSON.stringify(receiptMedia)).not.toMatch(/s3\.example|bucket/);
     });
 
-    // N18: kill switch for the receipt destination fields, default on.
-    it.each([
-      [undefined, true],
-      ['true', true],
-      ['false', false],
-      ['FALSE', false],
-      [' false ', false],
-      ['', true],
-    ])('maps RECEIPT_DESTINATION_FIELDS_ENABLED=%s', (env, expected) => {
-      if (env === undefined)
-        delete process.env.RECEIPT_DESTINATION_FIELDS_ENABLED;
-      else process.env.RECEIPT_DESTINATION_FIELDS_ENABLED = env;
-      expect(configuration().receiptMedia.destinationFieldsEnabled).toBe(
-        expected,
-      );
-    });
-
-    // Pay in store S3: default off; only an explicit true enables it.
-    it.each([
-      [undefined, false],
-      ['true', true],
-      ['TRUE', true],
-      ['false', false],
-      ['', false],
-    ])('maps PAY_IN_STORE_ENABLED=%s', (env, expected) => {
-      if (env === undefined) delete process.env.PAY_IN_STORE_ENABLED;
-      else process.env.PAY_IN_STORE_ENABLED = env;
-      expect(configuration().payInStore.enabled).toBe(expected);
-    });
-
-    // pay-in-store-templates S4: default off until Meta approves them.
-    it.each([
-      [undefined, false],
-      ['true', true],
-      ['True', true],
-      ['false', false],
-      ['', false],
-    ])('maps PAY_IN_STORE_TEMPLATES_ENABLED=%s', (env, expected) => {
-      if (env === undefined) delete process.env.PAY_IN_STORE_TEMPLATES_ENABLED;
-      else process.env.PAY_IN_STORE_TEMPLATES_ENABLED = env;
-      expect(configuration().payInStore.templatesEnabled).toBe(expected);
-    });
-
-    // restock backorder T5a (S9): default off; names default to the proposed
-    // Meta templates and are configurable.
-    it.each([
-      [undefined, false],
-      ['true', true],
-      ['True', true],
-      ['false', false],
-      ['', false],
-    ])('maps BACKORDER_TEMPLATES_ENABLED=%s', (env, expected) => {
-      if (env === undefined) delete process.env.BACKORDER_TEMPLATES_ENABLED;
-      else process.env.BACKORDER_TEMPLATES_ENABLED = env;
-      expect(configuration().backorder.templatesEnabled).toBe(expected);
-    });
-
+    // restock backorder T5a (S9): names default to the proposed Meta
+    // templates and are configurable.
     it('maps the backorder template names with their defaults', () => {
       // One source of truth: the handler's defaults are the configured ones.
       expect(configuration().backorder.templateNames).toEqual(

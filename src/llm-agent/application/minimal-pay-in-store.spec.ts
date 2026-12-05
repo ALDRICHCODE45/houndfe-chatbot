@@ -20,10 +20,11 @@ import { MinimalPaymentService } from './minimal-payment.service';
 import { MinimalShippingService } from './minimal-shipping.service';
 
 /**
- * Pay in store S3 (odd/tasks/pay-in-store.md): for a PICKUP order and with
- * PAY_IN_STORE_ENABLED the payment question offers [Transferencia] and
- * [Pagar en tienda]; the tap marks the sale (PATCH payment-intent) and tells
- * the customer the deadline and the store. Flag off: exactly today's offer.
+ * Pay in store S3 (odd/tasks/pay-in-store.md): for a PICKUP order the
+ * payment question offers [Transferencia] and [Pagar en tienda] (always on
+ * since odd/tasks/env-cleanup.md S2); the tap marks the sale (PATCH
+ * payment-intent) and tells the customer the deadline and the store. A
+ * delivery order offers the transfer only.
  */
 
 const SENDER = '5215550001111';
@@ -97,8 +98,8 @@ const call = (name: string, input: unknown = {}) =>
   ]);
 const say = (text = 'Listo.') => step([{ type: 'text', text }], 'stop');
 
-function setup(options: { enabled?: unknown } = {}) {
-  const enabled = 'enabled' in options ? options.enabled : true;
+/** `legacy`: config keys a stale deployment may still carry (env-cleanup S6). */
+function setup(legacy: Record<string, unknown> = {}) {
   const store = new InMemoryConversationStore();
   const sale = {
     saleId: SALE,
@@ -210,8 +211,8 @@ function setup(options: { enabled?: unknown } = {}) {
     get: (key: string) =>
       key === 'chatbotApi.cashierUserId'
         ? CASHIER
-        : key === 'payInStore.enabled'
-          ? enabled
+        : key in legacy
+          ? legacy[key]
           : { model: 'm', maxSteps: 5, historyTurns: 12 },
   } as unknown as ConfigService;
   let steps: unknown[] = [];
@@ -256,13 +257,7 @@ function setup(options: { enabled?: unknown } = {}) {
     config,
     shipping,
   );
-  const payment = new MinimalPaymentService(
-    client,
-    store,
-    team,
-    receipts,
-    config,
-  );
+  const payment = new MinimalPaymentService(client, store, team, receipts);
   const agent = new MinimalCatalogAgentService(
     client,
     generate,
@@ -382,7 +377,7 @@ const buttons = (decision: unknown) =>
   ).interactive?.buttons;
 
 describe('pay in store: the offer (S3)', () => {
-  it('a pickup order with the flag on offers [Transferencia] [Pagar en tienda] and remembers the checkout key and store', async () => {
+  it('a pickup order offers [Transferencia] [Pagar en tienda] and remembers the checkout key and store', async () => {
     const h = setup();
     const placed = await h.placeOrder();
     expect(reply(placed)).toContain(QUESTION);
@@ -401,31 +396,19 @@ describe('pay in store: the offer (S3)', () => {
     });
   });
 
-  it.each([
-    ['off', false],
-    ['unset', undefined],
-    ['a non-boolean value', 'true'],
-  ])(
-    'flag %s: a pickup order offers only [Transferencia] and stores today’s placedSale',
-    async (_name, enabled) => {
-      const h = setup({ enabled });
-      const placed = await h.placeOrder();
-      expect(buttons(placed)).toEqual([
-        { id: `pay:transfer:${SALE}`, title: 'Transferencia' },
-      ]);
-      expect(await h.placedSale()).toEqual({
-        saleId: SALE,
-        folio: 'B-0042',
-        totalCents: 3000,
-      });
-      // A yes still means transfer (the single-method shortcut stays).
-      const answered = await h.turn('sí');
-      expect(reply(answered)).toContain('*CLABE:* 012180001234567891');
-      expect(h.api.setPayInStoreIntent).not.toHaveBeenCalled();
-    },
-  );
+  // odd/tasks/env-cleanup.md S2/S6: a leftover PAY_IN_STORE_ENABLED=false
+  // (read as the old `payInStore.enabled`) no longer hides the offer.
+  it('a leftover payInStore.enabled false still offers both buttons on a pickup order', async () => {
+    const h = setup({ 'payInStore.enabled': false });
+    const placed = await h.placeOrder();
+    expect(buttons(placed)?.map((b) => b.id)).toEqual([
+      `pay:transfer:${SALE}`,
+      `pay:in_store:${SALE}`,
+    ]);
+    expect(await h.placedSale()).toHaveProperty('pickup');
+  });
 
-  it('a delivery order with the flag on offers only [Transferencia]', async () => {
+  it('a delivery order offers only [Transferencia]', async () => {
     const h = setup();
     await h.seedPlacedSale();
     const decision = await h.turn('mi resumen');
@@ -679,15 +662,8 @@ describe('pay in store: the tap (S3)', () => {
     ],
     ['a delivery order', (h) => h.seedPlacedSale().then(() => tapInStore(h))],
     ['no placed order', (h) => tapInStore(h)],
-    [
-      'the flag turned off',
-      async (h) => {
-        await h.seedPlacedSale(PICKUP);
-        return tapInStore(h);
-      },
-    ],
-  ])('a tap for %s never calls PATCH', async (name, act) => {
-    const h = setup({ enabled: name === 'the flag turned off' ? false : true });
+  ])('a tap for %s never calls PATCH', async (_name, act) => {
+    const h = setup();
     const decision = await act(h);
     expect(h.api.setPayInStoreIntent).not.toHaveBeenCalled();
     expect(reply(decision)).not.toContain('le apartamos');

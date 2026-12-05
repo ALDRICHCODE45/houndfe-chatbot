@@ -67,7 +67,7 @@ const placedSaleSchema = z.strictObject({
   // The receipt outcome poller saw a CONFIRMED receipt with no debt left.
   // Absent in orders stored before this field: absent means unpaid.
   paid: z.literal(true).optional(),
-  // Pay in store S3: a store-pickup order placed with PAY_IN_STORE_ENABLED.
+  // Pay in store S3: a store-pickup order (always on, env-cleanup S2).
   // Its checkout key reads the live hold (GET /checkouts/status) and the
   // branch is named in the replies. Absent: no «Pagar en tienda» offer.
   pickup: z

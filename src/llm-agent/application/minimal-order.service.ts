@@ -323,7 +323,7 @@ export function minimalOrderCreatedReply(
 interface OrderPlaced {
   reply: string;
   saleId: string;
-  /** Pay in store S3: a pickup order with PAY_IN_STORE_ENABLED. */
+  /** Pay in store S3: a pickup order (always on, env-cleanup S2). */
   payInStore: boolean;
   /** T2 H4: the store pin of a pickup order whose branch has coordinates. */
   location?: CustomerReplyLocation;
@@ -395,8 +395,6 @@ export class MinimalOrderService {
   private readonly logger = new Logger(MinimalOrderService.name);
   private readonly cashierUserId: string;
   private readonly now: () => number;
-  /** Pay in store S3 (PAY_IN_STORE_ENABLED, exactly `true`). */
-  private readonly payInStoreEnabled: boolean;
 
   constructor(
     @Inject(CHATBOT_API_CLIENT) private readonly api: ChatbotApiClient,
@@ -425,7 +423,6 @@ export class MinimalOrderService {
     );
     const cashier = config.get<string>('chatbotApi.cashierUserId');
     this.cashierUserId = typeof cashier === 'string' ? cashier.trim() : '';
-    this.payInStoreEnabled = config.get<unknown>('payInStore.enabled') === true;
   }
 
   /** Server-owned cashier and the owned CAS capabilities. */
@@ -1344,11 +1341,11 @@ export class MinimalOrderService {
     pickupLocation?: CheckoutPickupLocation | null,
     firstName?: string | null,
   ): Promise<OrderPlaced> {
-    // Pay in store S3: a pickup order keeps its checkout key (the feed
-    // notices read the live hold with it) and its branch.
+    // Pay in store S3 (always on, odd/tasks/env-cleanup.md S2): a pickup
+    // order keeps its checkout key (the feed notices read the live hold with
+    // it) and its branch.
     const checkoutKey = checkoutKeyOf(stored);
     const payInStore =
-      this.payInStoreEnabled &&
       shipping !== undefined &&
       !('customerChargeCents' in shipping) &&
       checkoutKey !== null;

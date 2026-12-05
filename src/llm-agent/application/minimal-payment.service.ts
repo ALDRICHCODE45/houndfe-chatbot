@@ -1,5 +1,4 @@
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
 import {
   CHATBOT_API_CLIENT,
   type ChatbotApiClient,
@@ -131,28 +130,18 @@ export class MinimalPaymentService {
     @Optional()
     @Inject(ReceiptReviewStatusRegistry)
     private readonly receipts?: ReceiptReviewStatusPort,
-    // Pay in store S3: PAY_IN_STORE_ENABLED (exactly `true`); absent → off.
-    @Optional()
-    @Inject(ConfigService)
-    config?: Pick<ConfigService, 'get'>,
-  ) {
-    this.payInStoreEnabled =
-      config?.get<unknown>('payInStore.enabled') === true;
-  }
+  ) {}
 
-  private readonly payInStoreEnabled: boolean;
-
-  /** Pay in store S3: an unpaid pickup order placed with the flag on. */
+  /** Pay in store S3 (always on, odd/tasks/env-cleanup.md S2): an unpaid
+   *  pickup order (placed with its checkout key and branch). */
   private canPayInStore(sale: PlacedSale): boolean {
-    return (
-      this.payInStoreEnabled && sale.paid !== true && sale.pickup !== undefined
-    );
+    return sale.paid !== true && sale.pickup !== undefined;
   }
 
   /**
    * The methods the sender's placed order is offered (the buttons and the
-   * typed answer to them): «Pagar en tienda» joins only for a pickup order
-   * with pay in store on; otherwise today's list.
+   * typed answer to them): «Pagar en tienda» joins for an unpaid pickup
+   * order; otherwise the transfer only.
    */
   async offeredMethods(senderId: string): Promise<readonly PaymentMethod[]> {
     const sale = (await this.read(senderId))?.cart.placedSale;

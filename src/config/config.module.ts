@@ -1,6 +1,7 @@
 import { DynamicModule, Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import configuration from './configuration';
+import { DeadEnvVarsWarning } from './dead-env-vars';
 import { envValidationSchema } from './env.validation';
 
 /**
@@ -46,6 +47,15 @@ export class AppConfigModule {
             abortEarly: false,
           },
         }),
+      ],
+      providers: [
+        {
+          // S4 (odd/tasks/env-cleanup.md): one warning naming the dead env
+          // vars present. Built after ConfigModule.forRoot() loaded `.env`
+          // into process.env, so both sources are covered.
+          provide: DeadEnvVarsWarning,
+          useFactory: () => new DeadEnvVarsWarning(process.env),
+        },
       ],
       exports: [ConfigModule],
     };

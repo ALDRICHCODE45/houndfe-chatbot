@@ -72,6 +72,32 @@ const pickupCart = () => ({
   },
 });
 
+/** A free home delivery to the saved address: its payment offer shows the
+ *  transfer only (a pickup order also offers «Pagar en tienda», always on
+ *  since odd/tasks/env-cleanup.md S2), so a bare yes picks it. */
+const deliveryCart = () => ({
+  items: [{ productId: PRODUCT, quantity: 2, unitPriceCents: 1500 }],
+  idempotencyKey: '',
+  expectedTotalCents: 3000,
+  shipping: {
+    quoteId: 'quote-free',
+    expiresAt: '2099-01-01T00:00:00.000Z',
+    zoneStatus: 'FREE',
+    option: null,
+    costCents: 0,
+    creditCents: 0,
+    customerChargeCents: 0,
+    currency: 'MXN',
+    eta: null,
+    destinationPin: {
+      kind: 'saved',
+      addressId: ADDRESS,
+      version: '2026-10-01T00:00:00.000Z',
+    },
+    cartPin: pickupCart().shipping.cartPin,
+  },
+});
+
 function setup() {
   const store = new InMemoryConversationStore();
   const api = {
@@ -246,10 +272,10 @@ function setup() {
     });
   };
   /** Cart + selected address + the delivery-data summary shown (pending). */
-  const pendingDeliveryConfirmation = async () => {
+  const pendingDeliveryConfirmation = async (cart: object = pickupCart()) => {
     await store.create(SENDER, {
       lastMessageAt: '2026-10-10T00:00:00.000Z',
-      data: { minimalCart: pickupCart() },
+      data: { minimalCart: cart },
     });
     const lookup = await checkout.lookup(SENDER, null);
     if (!lookup.ok || lookup.status !== 'unique') throw new Error('lookup');
@@ -261,8 +287,8 @@ function setup() {
     delivery.onSent?.();
   };
   /** ... then SÍ and the order summary shown (pending). */
-  const pendingOrderSummary = async () => {
-    await pendingDeliveryConfirmation();
+  const pendingOrderSummary = async (cart: object = pickupCart()) => {
+    await pendingDeliveryConfirmation(cart);
     await checkout.consume({
       senderId: SENDER,
       text: 'SÍ',
@@ -279,7 +305,7 @@ function setup() {
   };
   /** ... then SÍ: the order is placed and the payment offer is pending. */
   const pendingPaymentOffer = async () => {
-    await pendingOrderSummary();
+    await pendingOrderSummary(deliveryCart());
     return turn('SÍ', [say('Inventado')], { inboundEvent: EVENT('wamid.o2') });
   };
   return {

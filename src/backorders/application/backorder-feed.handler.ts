@@ -44,10 +44,6 @@ export interface BackorderFeedNoticePorts {
   isWindowOpen(senderId: string): Promise<boolean>;
   /** Stored customer style; null/failure keeps the usted copy. */
   customerStyle?(senderId: string): Promise<CustomerStyle | null>;
-  /** `BACKORDER_TEMPLATES_ENABLED` (exactly `true`): outside the 24 h window
-   *  the reserved / reminder / expired / lost notices go out as approved
-   *  Meta templates. Absent or not `true` → no template is ever sent. */
-  templatesEnabled?: boolean;
   /** Approved template names; defaults in `BACKORDER_TEMPLATE_DEFAULTS`. */
   templateNames?: Partial<BackorderTemplateNames>;
   /** The conversation of a customer whose feed item carries no
@@ -134,10 +130,12 @@ const cents = (value: unknown): number | null =>
  *   - eta_updated / eta_unavailable (S7): the new estimate (or the honest «no
  *     date yet») with [Seguir esperando] [Ya no lo quiero]; not staff-alert
  *     types (outside the window without templates, or HUMAN: STALE).
- *   - Outside the 24 h window: approved templates when
- *     `BACKORDER_TEMPLATES_ENABLED`; otherwise reserved / reminder are
- *     `PROVIDER_REJECTED TEMPLATE_NOT_APPROVED` (staff calls the customer)
- *     and the rest `STALE`.
+ *   - Outside the 24 h window: the approved template is always attempted
+ *     (odd/tasks/env-cleanup.md S1); a notice without one
+ *     (cancelled_by_staff) is `STALE`. A template Meta refuses keeps the
+ *     fallback of its `refusedDecision`: reserved / reminder
+ *     `PROVIDER_REJECTED TEMPLATE_NOT_APPROVED` (staff calls the customer),
+ *     the rest `STALE`.
  *   - Recipient: the item's `conversationRef`; when it is null, the payload's
  *     own `phoneCountryCode` + `phone` (backend T4b) through the bot's
  *     Mexican number normalisation; only when that is missing or not a
@@ -209,13 +207,10 @@ export class BackorderFeedNoticeService implements BackorderFeedHandler {
     const staffAlert = alerts(kind) ? ({ staffAlert: true } as const) : {};
 
     if (!(await this.ports.isWindowOpen(senderId))) {
-      const template =
-        this.ports.templatesEnabled === true
-          ? this.template(kind, content)
-          : null;
+      const template = this.template(kind, content);
       if (template === null) {
         this.logger.log(
-          `feed item ${row.deliveryId} ${item.type}: the 24 h window is closed and no template is enabled`,
+          `feed item ${row.deliveryId} ${item.type}: the 24 h window is closed and this notice has no template`,
         );
         return alerts(kind)
           ? {

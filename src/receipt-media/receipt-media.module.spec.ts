@@ -679,11 +679,12 @@ describe('ReceiptMediaModule composition (WU14C)', () => {
       }
     });
 
+    // odd/tasks/env-cleanup.md S1/S6: the removed flag no longer strips them.
     it.each([
       [undefined, true],
-      ['false', false],
+      ['false', true],
     ])(
-      'honors RECEIPT_DESTINATION_FIELDS_ENABLED=%s in the composed upload (N18)',
+      'sends the destination fields with the removed RECEIPT_DESTINATION_FIELDS_ENABLED=%s (N18)',
       async (flag, sent) => {
         const uploadReceipt = jest.fn().mockResolvedValue({
           receiptId: '33333333-3333-4333-8333-333333333333',

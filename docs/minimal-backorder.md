@@ -364,8 +364,7 @@ when it was planned (a backlog drained late) is `STALE` /
 | Situation | `reserved` / `reminder` | `expired` / `lost` / `cancelled` / `eta_*` |
 | --- | --- | --- |
 | inside the 24 h window, chat in BOT mode | text + buttons, ACK `PROVIDER_ACCEPTED` | text (+ buttons for a reschedulable `expired` and for `eta_*`), `PROVIDER_ACCEPTED` |
-| window closed, `BACKORDER_TEMPLATES_ENABLED` exactly `true` | the Meta template (below), no buttons | the Meta template (`eta_updated` → `pedido_reposicion_fecha`, `eta_unavailable` → `pedido_reposicion_sin_fecha`); `cancelled_by_staff` has none → `STALE` / `WINDOW_CLOSED` |
-| window closed, templates off | ACK **`PROVIDER_REJECTED` `TEMPLATE_NOT_APPROVED`**: the backend alerts staff to call | `STALE` / `WINDOW_CLOSED` |
+| window closed (templates always attempted, env-cleanup S1) | the Meta template (below), no buttons | the Meta template (`eta_updated` → `pedido_reposicion_fecha`, `eta_unavailable` → `pedido_reposicion_sin_fecha`); `cancelled_by_staff` has none → `STALE` / `WINDOW_CLOSED` |
 | chat in HUMAN mode | **`PROVIDER_REJECTED` `HUMAN_SESSION`** (staff are with the customer; the backend alerts them) | `STALE` / `HUMAN_SESSION` |
 | Meta refuses the message or template | **`PROVIDER_REJECTED`** `UNREACHABLE` / `TEMPLATE_NOT_APPROVED` | `STALE` |
 | uncertain send (timeout, 5xx) | `DELIVERY_UNKNOWN`, never retried | same |
@@ -402,8 +401,8 @@ items are **never sent to anyone**: `reserved` / `reminder` are
 
 Category **UTILITY**, language **Spanish (Mexico) `es_MX`**, body only (no
 header, footer or buttons). Create them in Meta WhatsApp Manager with these
-names (or set `BACKORDER_TEMPLATE_*`) and these example values, then set
-`BACKORDER_TEMPLATES_ENABLED=true`:
+names (or set `BACKORDER_TEMPLATE_*`) and these example values. The bot always
+attempts them outside the 24 h window; there is no flag to set:
 
 1. **`pedido_reposicion_llego`**: product arrived and reserved.
    ```
@@ -445,8 +444,9 @@ names (or set `BACKORDER_TEMPLATE_*`) and these example values, then set
 
 Every parameter is one line (newlines and repeated spaces collapsed), trimmed and
 at most 1024 characters. Templates are in usted (Meta approves one text per
-language). Until approved, leave the flag off: a refused template is
-`PROVIDER_REJECTED` for reserved / reminder, so staff still calls the customer.
+language). Until Meta approves them, a refused template is
+`PROVIDER_REJECTED` `TEMPLATE_NOT_APPROVED` for reserved / reminder, so staff
+still calls the customer; the other notices are `STALE`.
 Note for T5b: a customer who answers «SÍ» to a template has no button id, so a
 bare yes must confirm the customer's `RESERVED` backorder.
 
@@ -464,10 +464,10 @@ bare yes must confirm the customer's `RESERVED` backorder.
 - **Recovery after `410 CURSOR_EXPIRED`** folds
   `backorderUndeliveredResumeAfter` (`GET /chatbot-api/backorders?updatedSince=`)
   into the resume minimum; a 403 / 404 degrades to "no position" with one warning.
-- **Config**: `BACKORDER_TEMPLATES_ENABLED` (default `false`, exactly `true`
-  enables), `BACKORDER_TEMPLATE_RESERVED` / `_REMINDER` / `_EXPIRED` / `_LOST` /
-  `_ETA_UPDATED` / `_ETA_UNAVAILABLE` (default the six names above; lowercase
-  `[a-z0-9_]`).
+- **Config**: `BACKORDER_TEMPLATE_RESERVED` / `_REMINDER` / `_EXPIRED` /
+  `_LOST` / `_ETA_UPDATED` / `_ETA_UNAVAILABLE` (default the six names above;
+  lowercase `[a-z0-9_]`). The former `BACKORDER_TEMPLATES_ENABLED` flag is gone
+  (templates are always attempted); see [environment](environment.md).
 
 ## Deploy notes
 
@@ -481,9 +481,9 @@ bare yes must confirm the customer's `RESERVED` backorder.
 - Deploy the bot (parsing `eta_*` and the phone members, the notices and the
   `backorder_wait` tap) before backend T4 goes live: an older bot ACKs the ETA
   notices `STALE`, so the customer never hears the new date.
-- Meta templates and `BACKORDER_TEMPLATES_ENABLED` are optional; with the flag
-  off, a customer outside the 24 h window gets no message and staff is alerted
-  to call (`PROVIDER_REJECTED`).
+- The Meta templates are always attempted outside the 24 h window. Until Meta
+  approves them, a customer outside the window gets no message and, for
+  reserved / reminder, staff is alerted to call (`PROVIDER_REJECTED`).
 - Apply `5500000000000_conversation_gate_backorder_offer.js` before the new
   chatbot version starts: it widens the `gate_kind` CHECK; without it the arm
   fails (logged) and the offer is unanswerable. Its `down` refuses while an

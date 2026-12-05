@@ -22,6 +22,7 @@ import { MirrorDeliveryGate } from './application/mirror-delivery-gate';
 import { MirrorMediaService } from './application/mirror-media.service';
 import { MirrorMessagesDelivery } from './application/mirror-messages.delivery';
 import { MirrorStatusesDelivery } from './application/mirror-statuses.delivery';
+import configuration from '../config/configuration';
 import { ConversationMirrorModule } from './conversation-mirror.module';
 import {
   MIRROR_LINK_FETCHER,
@@ -101,14 +102,10 @@ describe('ConversationMirrorModule wiring (T3)', () => {
     await moduleRef.close();
   });
 
-  it('registers the MESSAGE_MIRROR and MESSAGE_STATUS batch adapters on the outbox router at init when delivery is enabled (T4/T5)', async () => {
+  it('registers the MESSAGE_MIRROR and MESSAGE_STATUS batch adapters on the outbox router at init (T4/T5, always on)', async () => {
     const moduleRef = await Test.createTestingModule({
       imports: [
-        ConfigModule.forRoot({
-          ignoreEnvFile: true,
-          isGlobal: true,
-          load: [() => ({ conversationMirror: { deliveryEnabled: true } })],
-        }),
+        ConfigModule.forRoot({ ignoreEnvFile: true, isGlobal: true }),
         ConversationMirrorModule,
       ],
     })
@@ -178,16 +175,10 @@ describe('ConversationMirrorModule wiring (T3)', () => {
   }
 
   describe('messages:batch handoff hint wiring (live conversation T7)', () => {
-    const boot = async (enabled: boolean) => {
+    const boot = async (load: Array<() => Record<string, unknown>> = []) => {
       const moduleRef = await Test.createTestingModule({
         imports: [
-          ConfigModule.forRoot({
-            ignoreEnvFile: true,
-            isGlobal: true,
-            load: [
-              () => ({ conversationMirror: { deliveryEnabled: enabled } }),
-            ],
-          }),
+          ConfigModule.forRoot({ ignoreEnvFile: true, isGlobal: true, load }),
           ConversationMirrorModule,
         ],
       })
@@ -205,8 +196,8 @@ describe('ConversationMirrorModule wiring (T3)', () => {
       };
     };
 
-    it('delivery on: the hint reaches the worker bound later in the shared holder', async () => {
-      const { moduleRef, hook, holder } = await boot(true);
+    it('the hint reaches the worker bound later in the shared holder', async () => {
+      const { moduleRef, hook, holder } = await boot();
       expect(hook).toBeDefined();
       const worker = { hint: jest.fn(), reconcileOne: jest.fn() };
       // Before the worker exists (and after it stops) a hint is a no-op.
@@ -225,9 +216,11 @@ describe('ConversationMirrorModule wiring (T3)', () => {
       await moduleRef.close();
     });
 
-    it('delivery off: the hint hook does not exist (rows are not mirrored, so nothing to hint)', async () => {
-      const { moduleRef, hook } = await boot(false);
-      expect(hook).toBeUndefined();
+    it('a leftover deliveryEnabled false no longer drops the hint hook (env-cleanup S1)', async () => {
+      const { moduleRef, hook } = await boot([
+        () => ({ conversationMirror: { deliveryEnabled: false } }),
+      ]);
+      expect(hook).toBeDefined();
       await moduleRef.close();
     });
 
@@ -260,7 +253,6 @@ describe('ConversationMirrorModule wiring (T3)', () => {
             isGlobal: true,
             load: [
               () => ({
-                conversationMirror: { deliveryEnabled: true },
                 meta: { phoneNumberId: 'phone-1' },
               }),
             ],
@@ -316,98 +308,64 @@ describe('ConversationMirrorModule wiring (T3)', () => {
     });
 
     it('the holder is the single instance of ConversationModule (no cycle with human-requests)', async () => {
-      const { moduleRef, holder } = await boot(true);
+      const { moduleRef, holder } = await boot();
       expect(holder).toEqual({});
       await moduleRef.close();
     });
   });
 
-  describe('CONVERSATION_MIRROR_DELIVERY_ENABLED flag', () => {
-    const row = (kind: string) => ({
-      id: '1',
-      conversationRef: 'wa:5215550001111',
-      seq: 1,
-      kind: kind as never,
-      idempotencyKey: 'k',
-      payload: {},
-      status: 'IN_FLIGHT' as const,
-      attempts: 0,
-      nextAttemptAt: new Date(),
-      leaseOwner: 'o',
-      leaseExpiresAt: new Date(),
-      lastError: null,
-      createdAt: new Date(),
-      doneAt: null,
+  // odd/tasks/env-cleanup.md S1/S6: mirror delivery is always on; the
+  // removed CONVERSATION_MIRROR_DELIVERY_ENABLED=false no longer disables it.
+  describe('removed CONVERSATION_MIRROR_DELIVERY_ENABLED flag', () => {
+    const FLAG = 'CONVERSATION_MIRROR_DELIVERY_ENABLED';
+    let saved: string | undefined;
+    beforeEach(() => {
+      saved = process.env[FLAG];
     });
-    const boot = async (load: Array<() => Record<string, unknown>>) => {
-      const moduleRef = await Test.createTestingModule({
-        imports: [
-          ConfigModule.forRoot({ ignoreEnvFile: true, isGlobal: true, load }),
-          ConversationMirrorModule,
-        ],
-      })
-        .overrideProvider(PG_POOL)
-        .useValue(pool())
-        .compile();
-      await moduleRef.init();
-      return moduleRef;
-    };
+    afterEach(() => {
+      if (saved === undefined) delete process.env[FLAG];
+      else process.env[FLAG] = saved;
+    });
 
-    it.each([
-      ['false', [() => ({ conversationMirror: { deliveryEnabled: false } })]],
-      ['unset (default off)', []],
-    ])(
-      'flag %s: adapters are not registered; mirror/status rows fall back to not-wired and logs once at info',
-      async (_label, load) => {
+    it.each<[string, string | undefined, Array<() => Record<string, unknown>>]>(
+      [
+        ['env false', 'false', [configuration]],
+        ['env unset', undefined, [configuration]],
+        [
+          'a leftover config false',
+          undefined,
+          [() => ({ conversationMirror: { deliveryEnabled: false } })],
+        ],
+      ],
+    )(
+      '%s: the adapters are registered and no disabled notice is logged',
+      async (_label, value, load) => {
+        if (value === undefined) delete process.env[FLAG];
+        else process.env[FLAG] = value;
         const info = jest
           .spyOn(Logger.prototype, 'log')
           .mockImplementation(() => undefined);
-        const moduleRef = await boot(load);
-        const router = moduleRef.get(RoutingBackendOutboxDelivery);
-        expect(router.batchLimit('MESSAGE_MIRROR')).toBe(1);
-        expect(router.batchLimit('MESSAGE_STATUS')).toBe(1);
-        await expect(
-          router.deliver(row('MESSAGE_MIRROR')),
-        ).resolves.toMatchObject({
-          outcome: 'RETRY',
-          error: 'backend outbox delivery not wired for kind MESSAGE_MIRROR',
-        });
-        await expect(
-          router.deliver(row('MESSAGE_STATUS')),
-        ).resolves.toMatchObject({
-          outcome: 'RETRY',
-          error: 'backend outbox delivery not wired for kind MESSAGE_STATUS',
-        });
-        const disabledLogs = info.mock.calls.filter(([m]) =>
-          String(m).includes('conversation mirror delivery disabled'),
-        );
-        expect(disabledLogs).toEqual([
-          [
-            'conversation mirror delivery disabled (CONVERSATION_MIRROR_DELIVERY_ENABLED=false): mirror rows are kept until enabled',
+        const moduleRef = await Test.createTestingModule({
+          imports: [
+            ConfigModule.forRoot({ ignoreEnvFile: true, isGlobal: true, load }),
+            ConversationMirrorModule,
           ],
-        ]);
+        })
+          .overrideProvider(PG_POOL)
+          .useValue(pool())
+          .compile();
+        await moduleRef.init();
+        const router = moduleRef.get(RoutingBackendOutboxDelivery);
+        expect(router.batchLimit('MESSAGE_MIRROR')).toBe(50);
+        expect(router.batchLimit('MESSAGE_STATUS')).toBe(100);
+        expect(
+          info.mock.calls.some(([m]) =>
+            String(m).includes('conversation mirror delivery disabled'),
+          ),
+        ).toBe(false);
         await moduleRef.close();
         info.mockRestore();
       },
     );
-
-    it('flag true: registers the adapters and does not log the disabled notice', async () => {
-      const info = jest
-        .spyOn(Logger.prototype, 'log')
-        .mockImplementation(() => undefined);
-      const moduleRef = await boot([
-        () => ({ conversationMirror: { deliveryEnabled: true } }),
-      ]);
-      const router = moduleRef.get(RoutingBackendOutboxDelivery);
-      expect(router.batchLimit('MESSAGE_MIRROR')).toBe(50);
-      expect(router.batchLimit('MESSAGE_STATUS')).toBe(100);
-      expect(
-        info.mock.calls.some(([m]) =>
-          String(m).includes('conversation mirror delivery disabled'),
-        ),
-      ).toBe(false);
-      await moduleRef.close();
-      info.mockRestore();
-    });
   });
 });

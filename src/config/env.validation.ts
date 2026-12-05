@@ -183,18 +183,13 @@ const innerEnvValidationSchema = Joi.object({
    * When true, Mexico `521` + 10-digit recipients are rewritten to `52` + 10
    * digits and the ops sender/ops-phone comparison applies the same
    * conversion on both sides. The default keeps the exact inbound `wa_id`.
+   * `true` for the Meta test number; `false` or absent for the real number.
    */
   META_SANDBOX_RECIPIENT_NORMALIZATION: Joi.boolean().default(false),
 
-  /**
-   * Conversation mirror delivery (backend unit 9: messages:batch,
-   * statuses:batch, POST /media). Default: false. Capture (transcript +
-   * outbox enqueue) always runs; when false the MESSAGE_MIRROR /
-   * MESSAGE_STATUS rows stay in the outbox (no HTTP call) until enabled.
-   * Enable only once the backend has unit 9 in production and the
-   * credential has `conversation:write` and `media:write`.
-   */
-  CONVERSATION_MIRROR_DELIVERY_ENABLED: Joi.boolean().default(false),
+  // Conversation mirror delivery, pay in store and the backorder / pay in
+  // store templates are always on (odd/tasks/env-cleanup.md S1/S2): their
+  // former flags are dead vars (dead-env-vars.ts), ignored like any unknown.
 
   // ─── Durable conversation store (Postgres) ──────────────────────────────
   DATABASE_URL: Joi.string().uri().required(),
@@ -246,29 +241,16 @@ const innerEnvValidationSchema = Joi.object({
     .valid(RECEIPT_LEASE_MS_VALUE)
     .default(RECEIPT_LEASE_MS_VALUE),
   RECEIPT_MEDIA_WORKER_POLL_MS: receiptLessThanLease(5_000),
-  // Pay in store (odd/tasks/pay-in-store.md S3): «Pagar en tienda» for
-  // pickup orders and the sale.pickup_* feed notices. Default off until the
-  // backend (feat/pay-in-store-hold) is deployed.
-  PAY_IN_STORE_ENABLED: Joi.boolean().default(false),
-  // odd/tasks/pay-in-store-templates.md S4: the sale.pickup_* notices go
-  // out as Meta utility templates when the 24 h window is closed. Default
-  // off until Meta approves the three templates.
-  PAY_IN_STORE_TEMPLATES_ENABLED: Joi.boolean().default(false),
-  // odd/tasks/restock-backorder.md T5a S9: the backorder.* notices go out as
-  // Meta utility templates when the 24 h window is closed. Default off until
-  // Meta approves them (docs/minimal-backorder.md has the texts). The names
-  // are optional overrides of the proposed ones.
-  BACKORDER_TEMPLATES_ENABLED: Joi.boolean().default(false),
+  // odd/tasks/restock-backorder.md T5a S9: outside the 24 h window the
+  // backorder.* notices go out as Meta utility templates (always attempted;
+  // docs/minimal-backorder.md has the texts). The names are optional
+  // overrides of the proposed ones.
   BACKORDER_TEMPLATE_RESERVED: metaTemplateName,
   BACKORDER_TEMPLATE_REMINDER: metaTemplateName,
   BACKORDER_TEMPLATE_EXPIRED: metaTemplateName,
   BACKORDER_TEMPLATE_LOST: metaTemplateName,
   BACKORDER_TEMPLATE_ETA_UPDATED: metaTemplateName,
   BACKORDER_TEMPLATE_ETA_UNAVAILABLE: metaTemplateName,
-
-  // N18: destination/origin receipt fields inside `extracted` (backend
-  // aebb60ef). Kill switch only; default on.
-  RECEIPT_DESTINATION_FIELDS_ENABLED: Joi.boolean().default(true),
 })
   .custom((value: Record<string, unknown>, helpers) => {
     // WU1C2A cross-field rule: download timeout must be at least as large as metadata timeout.

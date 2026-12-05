@@ -547,32 +547,9 @@ describe('BackorderFeedNoticeService (restock backorder T5a)', () => {
       });
     });
 
-    it('outside the window without templates: STALE WINDOW_CLOSED (never a staff alert)', async () => {
-      const { plan } = setup({ isWindowOpen: () => Promise.resolve(false) });
-      for (const feedItem of [etaUpdated(), etaUnavailable()])
-        await expect(plan(feedItem)).resolves.toEqual({
-          action: 'stale',
-          decision: 'WINDOW_CLOSED',
-        });
-    });
-
-    it('outside the window with the flag not exactly true: STALE', async () => {
-      for (const templatesEnabled of [undefined, false, 'true' as never]) {
-        const { plan } = setup({
-          isWindowOpen: () => Promise.resolve(false),
-          templatesEnabled,
-        });
-        await expect(plan(etaUpdated())).resolves.toMatchObject({
-          action: 'stale',
-        });
-      }
-    });
-
-    describe('templates on, window closed', () => {
-      const on = {
-        isWindowOpen: () => Promise.resolve(false),
-        templatesEnabled: true,
-      };
+    // odd/tasks/env-cleanup.md S1: templates are always attempted.
+    describe('window closed', () => {
+      const on = { isWindowOpen: () => Promise.resolve(false) };
 
       it('eta_updated → pedido_reposicion_fecha with the date', async () => {
         const { plan } = setup(on);
@@ -787,11 +764,8 @@ describe('BackorderFeedNoticeService (restock backorder T5a)', () => {
       ).resolves.toMatchObject({ senderId: '525512349901' });
     });
 
-    it('both forms closed: the notice goes to the modern id as a template (flag on)', async () => {
-      const { plan } = setup({
-        isWindowOpen: () => Promise.resolve(false),
-        templatesEnabled: true,
-      });
+    it('both forms closed: the notice goes to the modern id as a template', async () => {
+      const { plan } = setup({ isWindowOpen: () => Promise.resolve(false) });
       await expect(
         plan(reservedTo({ phoneCountryCode: '52', phone: '5512349901' })),
       ).resolves.toMatchObject({
@@ -930,36 +904,10 @@ describe('BackorderFeedNoticeService (restock backorder T5a)', () => {
   describe('outside the 24 h window (S9)', () => {
     const closed = { isWindowOpen: () => Promise.resolve(false) };
 
-    it('templates off: reserved / reminder are rejected TEMPLATE_NOT_APPROVED (staff calls)', async () => {
-      const { plan } = setup(closed);
-      for (const feedItem of [reserved(), reminder()])
-        await expect(plan(feedItem)).resolves.toEqual({
-          action: 'rejected',
-          decision: 'TEMPLATE_NOT_APPROVED',
-          reason: 'TEMPLATE_NOT_APPROVED',
-        });
-    });
-
-    it('templates off: expired, lost and cancelled are STALE WINDOW_CLOSED', async () => {
-      const { plan } = setup(closed);
-      for (const feedItem of [expired(), lost(), cancelled()])
-        await expect(plan(feedItem)).resolves.toEqual({
-          action: 'stale',
-          decision: 'WINDOW_CLOSED',
-        });
-    });
-
-    it('the flag must be exactly true', async () => {
-      for (const templatesEnabled of [undefined, false, 'true' as never]) {
-        const { plan } = setup({ ...closed, templatesEnabled });
-        await expect(plan(reserved())).resolves.toMatchObject({
-          action: 'rejected',
-        });
-      }
-    });
-
-    describe('templates on', () => {
-      const on = { ...closed, templatesEnabled: true };
+    // odd/tasks/env-cleanup.md S1: templates are always attempted; a Meta
+    // refusal keeps today's fallback (refusedDecision).
+    describe('templates (always attempted)', () => {
+      const on = closed;
 
       it('reserved goes out as pedido_reposicion_llego', async () => {
         const { plan } = setup(on);
