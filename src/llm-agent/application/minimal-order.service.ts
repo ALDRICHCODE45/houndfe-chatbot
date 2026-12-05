@@ -128,7 +128,7 @@ export const MINIMAL_ORDER_PICKUP_NAME_REQUIRED_REPLY =
 export const MINIMAL_ORDER_PICKUP_CUSTOMER_UNAVAILABLE_REPLY =
   'Por ahora no puedo verificar sus datos de cliente. Intente de nuevo en un momento; no se creó ningún pedido.';
 export const MINIMAL_ORDER_CUSTOMER_RECHECK_REPLY =
-  'Sus datos de cliente ya no coinciden con la cotización de envío; no se creó ningún pedido. Dígame «quiero comprar» para revisar sus datos y después le cotizo el envío de nuevo.';
+  'Sus datos de cliente ya no coinciden con la cotización de envío; no se creó ningún pedido. ¿Revisamos sus datos de entrega para cotizar el envío de nuevo?';
 /** Backend code: `expectedTotalCents` no longer matches merchandise plus
  * shipping (a promotion started or ended); nothing was written. */
 const PROMO_RE_QUOTE = 'PROMO_RE_QUOTE';

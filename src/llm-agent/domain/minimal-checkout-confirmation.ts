@@ -45,7 +45,7 @@ import { bold, plain, sectionTitle } from './whatsapp-format';
 export const MINIMAL_CHECKOUT_CONFIRMATION_TTL_MS = 5 * 60 * 1000;
 
 export const MINIMAL_CHECKOUT_AMBIGUOUS_REPLY =
-  'Por ahora no puedo confirmar sus datos de entrega. Dígame «quiero comprar» para revisar su dirección y mostrarle los datos de nuevo.';
+  'Por ahora no puedo confirmar sus datos de entrega. ¿Revisamos su dirección para mostrarle los datos de nuevo?';
 export const MINIMAL_CHECKOUT_CHANGED_REPLY =
   'Sus datos de entrega cambiaron. Le mostraré el resumen actualizado para que lo confirme de nuevo.';
 export const MINIMAL_CHECKOUT_CONFIRMED_REPLY =
