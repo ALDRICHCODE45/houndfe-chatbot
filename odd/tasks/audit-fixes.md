@@ -10,9 +10,12 @@ Owner runs the manual audit on the Meta test number in production (chatbot eece7
 - S5. Bug A6 (verbatim transcript): after the server question «¿Te lo enviamos a tu dirección o prefieres recogerlo en tienda?» the customer tapped [Envío a domicilio]; the bot replied without buttons «Ya encontré tus datos de entrega:\n\nDirección de envío:\nCondominio Senecio Mz. 26 Lote 11\nArbolada los sauces 2\nC.P. 55635, Zumpango, Estado de México\n\n¿Confirmas que esta es la dirección a la que deseas que enviemos tu pedido?»; the customer answered «sí» and got «Parece que hay un problema con la información de entrega. Necesito que confirmes o añadas los siguientes datos que faltan: …» listing all fields. Expected: the server delivery confirmation «*Confirma tus datos de entrega*» … with [✅ Sí, son correctos] [✏️ Corregir datos] (gate armed), and «sí» continues to the order summary.
 - S6. Model text that presents delivery data for the customer to confirm is never sent unless the server confirmation was prepared in that turn; it is replaced by the server confirmation (selecting the single looked-up address first when needed).
 
+- S7. Bug A6b (after deploying 6d3169b): «Seguir con la compra» → fulfilment question → tap [Envío a domicilio] → «Dime «quiero comprar» para ver tus direcciones guardadas y elige cuál usar para la entrega.» (MINIMAL_CHECKOUT_RESELECT_REPLY). Cause: a saved-address draft persisted from the earlier broken turn, but the in-memory selected address reference is gone (deploy restart / registry TTL), so revalidation returns 'reselect'. Expected: the bot re-finds the address itself (same snapshot id in a fresh lookup, or the only saved address) and shows «*Confirma tus datos de entrega*» with buttons; with several addresses and the old one gone, it lists them (model flow) — it never tells the customer to type a command like «quiero comprar» (S1).
+
 ## Tasks
 - T1 [S1-S3] Deterministic pick when the model does not call a cart tool + guard against action promises without a write. Route: gentle-ai-worker. Commit: 534caeb
 - T2 [S4] Presentations one per line. Route: —. Commit: —
+- T4 [S1,S7] Auto re-select the saved address on 'reselect' and drop the «Dime «quiero comprar»…» instruction. Route: gentle-ai-worker. Commit: —
 - T3 [S5,S6] Server handles the [Envío a domicilio] tap (continueToOrder / prepareConfirmation / single saved address) + broadened imitation guard. Route: gentle-ai-worker. Commit: 1329071
 
 ## Log
