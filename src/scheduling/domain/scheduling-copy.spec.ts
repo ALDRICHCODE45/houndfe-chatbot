@@ -29,6 +29,25 @@ const SLOTS = [
   { day: 'el lunes 16 de noviembre', time: '10:00 a. m.' },
 ];
 
+const TIMES = [
+  '9:00 a. m.',
+  '9:30 a. m.',
+  '10:00 a. m.',
+  '10:30 a. m.',
+  '11:00 a. m.',
+  '11:30 a. m.',
+  '12:00 p. m.',
+  '12:30 p. m.',
+  '1:00 p. m.',
+  '1:30 p. m.',
+  '2:00 p. m.',
+];
+const slotsOf = (count: number) =>
+  TIMES.slice(0, count).map((time) => ({
+    day: 'el lunes 16 de noviembre',
+    time,
+  }));
+
 describe('S3 texts (usted), byte-identical with the placeholders filled', () => {
   it('offer', () => {
     expect(offerText('hoy a las 4:00 p. m.', SLOTS)).toBe(
@@ -50,9 +69,35 @@ describe('S3 texts (usted), byte-identical with the placeholders filled', () => 
     expect(offerText('x', SLOTS.slice(0, 2))).not.toContain('3.');
   });
 
-  it('offer rejects an empty or oversized list', () => {
+  it('offer rejects an empty or oversized (more than 10) list', () => {
     expect(() => offerText('x', [])).toThrow(RangeError);
-    expect(() => offerText('x', [...SLOTS, ...SLOTS])).toThrow(RangeError);
+    expect(() => offerText('x', slotsOf(11))).toThrow(RangeError);
+    expect(() => offerText('x', slotsOf(10))).not.toThrow();
+  });
+
+  it('offer with 7 slots lists all of them, numbered', () => {
+    expect(offerText('mañana a las 9:00 a. m.', slotsOf(7))).toBe(
+      'Ahorita nuestro equipo no está disponible (abrimos mañana a las 9:00 a. m.). ¿Quiere que una persona le atienda en alguno de estos horarios?\n' +
+        '1. el lunes 16 de noviembre a las 9:00 a. m.\n' +
+        '2. el lunes 16 de noviembre a las 9:30 a. m.\n' +
+        '3. el lunes 16 de noviembre a las 10:00 a. m.\n' +
+        '4. el lunes 16 de noviembre a las 10:30 a. m.\n' +
+        '5. el lunes 16 de noviembre a las 11:00 a. m.\n' +
+        '6. el lunes 16 de noviembre a las 11:30 a. m.\n' +
+        '7. el lunes 16 de noviembre a las 12:00 p. m.\n' +
+        'Responda con el número.',
+    );
+  });
+
+  it('reschedule offer and slot-taken re-offer list up to 10 slots', () => {
+    const ten = rescheduleOfferText(slotsOf(10));
+    expect(ten).toContain('\n10. el lunes 16 de noviembre a la 1:30 p. m.\n');
+    expect(ten.split('\n')).toHaveLength(12);
+    const taken = slotTakenText(slotsOf(10));
+    expect(
+      taken.endsWith('\n10. el lunes 16 de noviembre a la 1:30 p. m.'),
+    ).toBe(true);
+    expect(() => slotTakenText(slotsOf(11))).toThrow(RangeError);
   });
 
   it('reschedule offer', () => {
@@ -65,7 +110,7 @@ describe('S3 texts (usted), byte-identical with the placeholders filled', () => 
     );
   });
 
-  it('reschedule offer numbers only the slots given and rejects 0 or more than 3', () => {
+  it('reschedule offer numbers only the slots given and rejects 0 or more than 10', () => {
     expect(rescheduleOfferText(SLOTS.slice(0, 1))).toBe(
       'Estos son los horarios disponibles para su cita:\n' +
         '1. hoy a las 4:00 p. m.\n' +
@@ -73,7 +118,7 @@ describe('S3 texts (usted), byte-identical with the placeholders filled', () => 
     );
     expect(rescheduleOfferText(SLOTS.slice(0, 2))).not.toContain('3.');
     expect(() => rescheduleOfferText([])).toThrow(RangeError);
-    expect(() => rescheduleOfferText([...SLOTS, ...SLOTS])).toThrow(RangeError);
+    expect(() => rescheduleOfferText(slotsOf(11))).toThrow(RangeError);
     expect(rescheduleOfferText([{ day: 'hoy', time: '1:00 p. m.' }])).toContain(
       '\n1. hoy a la 1:00 p. m.\n',
     );
@@ -179,6 +224,18 @@ describe('tú variants through the curated phrase pairs', () => {
         '2. mañana a las 9:30 a. m.\n' +
         '3. el lunes 16 de noviembre a las 10:00 a. m.\n' +
         'Responde con el número.',
+    ],
+    [
+      'reschedule offer with 10 slots',
+      () => rescheduleOfferText(slotsOf(10)),
+      'Estos son los horarios disponibles para tu cita:\n' +
+        slotsOf(10)
+          .map(
+            (slot, index) =>
+              `${index + 1}. el lunes 16 de noviembre ${slot.time.startsWith('1:') ? 'a la' : 'a las'} ${slot.time}`,
+          )
+          .join('\n') +
+        '\nResponde con el número.',
     ],
     [
       'not understood',

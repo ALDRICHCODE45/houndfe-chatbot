@@ -52,6 +52,13 @@ const THREE = [
   { startsAt: SLOT_3, withinWindow: false },
 ];
 
+/** `count` consecutive 30-minute slots from Fri 09:00 (Mexico City). */
+const slotsOf = (count: number) =>
+  Array.from({ length: count }, (_, index) => ({
+    startsAt: new Date(Date.parse(SLOT_1) + index * 30 * 60_000).toISOString(),
+    withinWindow: index % 2 === 0,
+  }));
+
 const slotsOk = (
   slots = THREE,
   nextOpenAt: string | null = NEXT_OPEN,
@@ -458,16 +465,25 @@ describe('AppointmentIntentService (T4)', () => {
       expect((await h.state.read(SENDER)).offer).toBeNull();
     });
 
-    it('more than 3 slots from the API are cut to 3 before the offer is stored', async () => {
-      const four = [
-        ...THREE,
-        { startsAt: '2026-11-13T16:30:00.000Z', withinWindow: false },
-      ];
-      const h = setup({ slots: [slotsOk(four)] });
-      const outcome = await h.handle('quiero cambiar mi cita');
-      expect(outcome).toMatchObject({ kind: 'reply' });
-      expect((await h.state.read(SENDER)).offer?.slots).toHaveLength(3);
-    });
+    it.each<[number, number]>([
+      [5, 5],
+      [10, 10],
+      [12, 10],
+    ])(
+      '%i slots from the API: %i are offered and stored (no cap below 10)',
+      async (returned, offered) => {
+        const h = setup({ slots: [slotsOk(slotsOf(returned))] });
+        await expect(h.handle('quiero cambiar mi cita')).resolves.toEqual({
+          kind: 'reply',
+          text: rescheduleOfferText(
+            slotsOf(offered).map((slot) => label(slot.startsAt)),
+          ),
+        });
+        expect((await h.state.read(SENDER)).offer?.slots).toEqual(
+          slotsOf(offered),
+        );
+      },
+    );
 
     describe('"sí" right after «¿Quiere cambiarla?»', () => {
       const asked = (at = NOW) => ({
@@ -597,25 +613,49 @@ describe('AppointmentIntentService (T4)', () => {
       );
     });
 
-    it('SLOT_UNAVAILABLE with more than 3 fresh slots stores 3', async () => {
-      const fresh = [
-        ...THREE,
-        { startsAt: '2026-11-13T16:30:00.000Z', withinWindow: false },
-      ];
-      const h = setup({
-        offer: rescheduleOffer(),
-        reschedule: [
-          {
-            kind: 'SLOT_UNAVAILABLE',
-            slots: fresh,
-            timeZone: ZONE,
-            whatsappWindowClosesAt: '2026-11-13T19:59:30.000Z',
-          },
-        ],
-      });
-      await expect(h.handle('1')).resolves.toMatchObject({ kind: 'reply' });
-      expect((await h.state.read(SENDER)).offer?.slots).toHaveLength(3);
-    });
+    it.each<[number, number]>([
+      [5, 5],
+      [12, 10],
+    ])(
+      'SLOT_UNAVAILABLE with %i fresh slots stores %i',
+      async (returned, offered) => {
+        const h = setup({
+          offer: rescheduleOffer(),
+          reschedule: [
+            {
+              kind: 'SLOT_UNAVAILABLE',
+              slots: slotsOf(returned),
+              timeZone: ZONE,
+              whatsappWindowClosesAt: '2026-11-13T19:59:30.000Z',
+            },
+          ],
+        });
+        await expect(h.handle('1')).resolves.toMatchObject({ kind: 'reply' });
+        expect((await h.state.read(SENDER)).offer?.slots).toEqual(
+          slotsOf(offered),
+        );
+      },
+    );
+
+    it.each<[string]>([['7'], ['la séptima'], ['a las 12:00']])(
+      'chooses the 7th of 7 offered slots with %j',
+      async (text) => {
+        const seven = slotsOf(7);
+        const h = setup({
+          offer: rescheduleOffer({ slots: seven }),
+          reschedule: [rescheduled('RESCHEDULED', seven[6].startsAt)],
+        });
+        await expect(h.handle(text, 'wamid.CHOICE')).resolves.toEqual({
+          kind: 'reply',
+          text: rescheduledText(label(seven[6].startsAt)),
+        });
+        expect(h.rescheduleRequest).toHaveBeenCalledWith(
+          'req-77',
+          expect.objectContaining({ scheduledFor: seven[6].startsAt }),
+          '11111111-1111-4111-8111-111111111111',
+        );
+      },
+    );
 
     it('SLOT_UNAVAILABLE with nothing free: the offer is dropped and the agent answers', async () => {
       const h = setup({

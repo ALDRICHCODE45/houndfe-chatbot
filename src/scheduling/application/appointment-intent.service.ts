@@ -7,6 +7,7 @@ import { describeError } from '../../common/log-safe';
 import {
   effectiveRescheduleCount,
   isOfferExpired,
+  MAX_OFFERED_SLOTS,
   type SchedulingAppointment,
   type SchedulingOffer,
   type SchedulingState,
@@ -70,7 +71,6 @@ export const MAX_CUSTOMER_RESCHEDULES = 3;
 export const CHANGE_QUESTION_TTL_MS = 10 * 60_000;
 /** The branch zone when neither the appointment nor the API names one. */
 const DEFAULT_ZONE = 'America/Mexico_City';
-const MAX_OFFERED = 3;
 /** A second unclear answer drops the offer. */
 const MAX_UNCLEAR = 2;
 
@@ -228,7 +228,7 @@ export class AppointmentIntentService {
       return PASS;
     }
     if (answer.kind !== 'ok') return PASS;
-    const slots = answer.slots.slice(0, MAX_OFFERED).map((slot) => ({
+    const slots = answer.slots.slice(0, MAX_OFFERED_SLOTS).map((slot) => ({
       startsAt: slot.startsAt,
       withinWindow: slot.withinWindow,
     }));
@@ -462,7 +462,7 @@ export class AppointmentIntentService {
     },
     now: Date,
   ): Promise<ReplyOutcome> {
-    const slots = result.slots.slice(0, MAX_OFFERED).map((slot) => ({
+    const slots = result.slots.slice(0, MAX_OFFERED_SLOTS).map((slot) => ({
       startsAt: slot.startsAt,
       withinWindow: slot.withinWindow,
     }));

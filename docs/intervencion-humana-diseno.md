@@ -205,7 +205,7 @@ Estas decisiones salieron después de leer las propuestas del backend y del fron
 
 **Agenda:**
 
-- **Bloques de 30 minutos.** Se ofrecen 3 horarios: la próxima apertura y 2 más.
+- **Bloques de 30 minutos.** La cantidad de horarios que se ofrecen la configura un usuario en el sistema (`slotsOffered`, de 1 a 10). El bot ofrece todos los que manda el backend, hasta 10, numerados en el mensaje; el cliente elige por número (1–10), por ordinal («la séptima») o por día y hora.
 - **Tope de 3 conversaciones por bloque y sucursal,** configurable desde el sistema.
 - **Primero se ofrecen los horarios dentro de la ventana gratis de 24 h.** Si no hay ninguno, se acepta igual con plantilla pagada.
 - **Feriados:** se cargan como días cerrados en la configuración y se pueden cambiar en cualquier momento. Todavía no hay fechas fijas.

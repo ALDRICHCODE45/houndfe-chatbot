@@ -3,7 +3,8 @@
  * CAS-owned key `conversation_state.data.scheduling` (like `handoff` and the
  * cart): `{ offer, appointment }`, both always present (null when absent).
  *
- *  - `offer`: up to 3 slots shown to the customer, awaiting a choice. It
+ *  - `offer`: up to `MAX_OFFERED_SLOTS` (10, the backoffice `slotsOffered`
+ *    maximum) slots shown to the customer, awaiting a choice. It
  *    expires ~30 minutes after `offeredAt`. `sourceRequestId` is the
  *    idempotency key of the booking that will follow (so a retry replays the
  *    same create); `unclearCount` counts "no entendí" answers.
@@ -18,7 +19,10 @@
  */
 
 export const OFFER_TTL_MS = 30 * 60_000;
-const MAX_OFFERED_SLOTS = 3;
+/** The most slots an offer may hold: the backoffice `slotsOffered` maximum.
+ *  The backend already returns at most `slotsOffered`; this is the defensive
+ *  bound the bot also cuts to. */
+export const MAX_OFFERED_SLOTS = 10;
 
 export type SchedulingSubtype = 'TALK_TO_HUMAN' | 'COMPLAINT';
 

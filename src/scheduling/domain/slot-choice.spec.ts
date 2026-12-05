@@ -60,6 +60,91 @@ describe('parseSlotChoice — by number', () => {
   });
 });
 
+// Ten offered slots (the backoffice maximum), across several days.
+const TEN = [
+  { startsAt: '2026-11-13T15:00:00.000Z' }, // 1 viernes 9:00
+  { startsAt: '2026-11-13T15:30:00.000Z' }, // 2 viernes 9:30
+  { startsAt: '2026-11-13T16:00:00.000Z' }, // 3 viernes 10:00
+  { startsAt: '2026-11-16T15:00:00.000Z' }, // 4 lunes 9:00
+  { startsAt: '2026-11-16T15:30:00.000Z' }, // 5 lunes 9:30
+  { startsAt: '2026-11-16T16:00:00.000Z' }, // 6 lunes 10:00
+  { startsAt: '2026-11-17T17:00:00.000Z' }, // 7 martes 11:00
+  { startsAt: '2026-11-17T17:30:00.000Z' }, // 8 martes 11:30
+  { startsAt: '2026-11-18T15:00:00.000Z' }, // 9 miércoles 9:00
+  { startsAt: '2026-11-18T15:30:00.000Z' }, // 10 miércoles 9:30
+];
+
+describe('parseSlotChoice — offers of up to 10 slots', () => {
+  it.each<[string, number]>([
+    ['4', 3],
+    ['5', 4],
+    ['6', 5],
+    ['7', 6],
+    ['8', 7],
+    ['9', 8],
+    ['10', 9],
+    ['la 7', 6],
+    ['opción 7', 6],
+    ['#7', 6],
+    ['7️⃣', 6],
+    ['siete', 6],
+    ['la siete', 6],
+    ['diez', 9],
+    ['cuatro', 3],
+    ['la cuarta', 3],
+    ['el cuarto', 3],
+    ['la quinta', 4],
+    ['el sexto', 5],
+    ['la séptima', 6],
+    ['el séptimo', 6],
+    ['septimo', 6],
+    ['la octava', 7],
+    ['el noveno', 8],
+    ['la décima', 9],
+    ['el décimo', 9],
+    ['me quedo con la 10 por favor', 9],
+    ['1', 0],
+    ['la tercera', 2],
+  ])('%j → option %i', (text, index) => {
+    expect(parse(text, TEN)).toEqual(pick(index, TEN));
+  });
+
+  it.each<[string, number]>([
+    ['el martes a las 11', 6],
+    ['martes 11:00', 6],
+    ['martes 11:30', 7],
+    ['el miércoles a las 9:30', 9],
+    ['lunes a las 10', 5],
+  ])('by day/time across all offered slots: %j → option %i', (text, index) => {
+    expect(parse(text, TEN)).toEqual(pick(index, TEN));
+  });
+
+  it('day/time replies matching several of the ten are still unclear', () => {
+    expect(parse('martes', TEN)).toEqual(UNCLEAR);
+    expect(parse('a las 9:30', TEN)).toEqual(UNCLEAR);
+  });
+
+  it('a number beyond the offer is unclear', () => {
+    expect(parse('8', TEN.slice(0, 7))).toEqual(UNCLEAR);
+    expect(parse('11', TEN)).toEqual(UNCLEAR);
+    expect(parse('la décima', TEN.slice(0, 9))).toEqual(UNCLEAR);
+  });
+
+  it('offers of 1–3 slots keep the old reading of 4–10 (R5)', () => {
+    // "la 4" was (and stays) a time against a 3-slot offer: 4:00 p. m.
+    expect(parse('la 4')).toEqual(pick(0));
+    expect(parse('4')).toEqual(UNCLEAR);
+    expect(parse('siete')).toEqual(UNCLEAR);
+    expect(parse('la séptima')).toEqual(UNCLEAR);
+    // "y cuarto" stays a quarter past, never option 4.
+    const quarter = [
+      { startsAt: '2026-11-13T15:15:00.000Z' }, // mañana 9:15
+      { startsAt: '2026-11-13T16:00:00.000Z' },
+    ];
+    expect(parse('a las 9 y cuarto', quarter)).toEqual(pick(0, quarter));
+  });
+});
+
 describe('parseSlotChoice — by time and/or day (only offered slots)', () => {
   it.each<[string, number]>([
     ['la de las 10', 2],
