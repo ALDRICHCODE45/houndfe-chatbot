@@ -58,7 +58,9 @@ import {
   MINIMAL_ORDER_DECLINED_REPLY,
   MINIMAL_ORDER_SUMMARY_HEADING,
 } from '../domain/minimal-order-confirmation';
-import { MINIMAL_CHECKOUT_RESELECT_REPLY } from './minimal-checkout.service';
+import { MINIMAL_CHECKOUT_LOOKUP_UNAVAILABLE_REPLY } from './minimal-checkout.service';
+
+const DELIVERY_SUMMARY = /^\*Confirme sus datos de entrega\*$/m;
 
 const SENDER = '5215550001111';
 const CASHIER = '99999999-9999-4999-8999-999999999999';
@@ -249,6 +251,13 @@ function setup(
 
 type Harness = ReturnType<typeof setup>;
 
+/** Simulates the in-memory saved-address reference expiring (restart/TTL). */
+function loseAddressReference(h: Harness) {
+  (
+    h.checkout as unknown as { addresses: { unselect(senderId: string): void } }
+  ).addresses.unselect(SENDER);
+}
+
 async function confirmSavedDelivery(h: Harness) {
   const lookup = await h.checkout.lookup(SENDER, null);
   if (!lookup.ok || lookup.status !== 'unique') throw new Error('lookup');
@@ -435,10 +444,13 @@ describe('corrected saved address checkout', () => {
       h.api.createCheckout.mockRejectedValueOnce(
         new ChatbotApiError('private', status, undefined, code),
       );
-      expect((await yes(h))?.reply).toBe(MINIMAL_CHECKOUT_RESELECT_REPLY);
-      expect(await h.checkout.revalidateSelection(SENDER, draft)).toBe(
-        'reselect',
-      );
+      // T4: the saved address is re-found with a fresh lookup and shown
+      // again for a fresh confirmation (never the «quiero comprar» command).
+      const rejected = await yes(h);
+      expect(rejected?.reply).toMatch(DELIVERY_SUMMARY);
+      expect(rejected?.reply).toContain('55635');
+      expect(rejected?.onSent).toEqual(expect.any(Function));
+      expect(await h.checkout.revalidateSelection(SENDER, draft)).toBe('ok');
       expect(await h.checkout.confirmedDraft(SENDER)).toBeNull();
       await offerOrder(h, 'retry');
       await yes(h, 'retry-yes');
@@ -1100,7 +1112,7 @@ describe('atomic checkout order S1–S5', () => {
       code === 'ADDRESS_VERSION_CONFLICT' ||
       code === 'SHIPPING_ADDRESS_NOT_FOUND'
     ) {
-      expect(reply).toBe(MINIMAL_CHECKOUT_RESELECT_REPLY);
+      expect(reply).toMatch(DELIVERY_SUMMARY);
       await confirmSavedDelivery(h);
     }
     expect(await h.minimalCart()).toMatchObject({ idempotencyKey: '' });
@@ -1866,18 +1878,71 @@ describe('MinimalOrderService', () => {
     expect(h.api.createCheckout).not.toHaveBeenCalled();
   });
 
-  it('asks to re-select when the saved address changed upstream', async () => {
+  it('T4 R1b: the saved address changed upstream → the fresh data for a new confirmation, no order', async () => {
     const h = setup();
     await h.seedCart();
     await confirmSavedDelivery(h);
     await newShipping(h);
     await offerOrder(h);
+    const moved = savedAddress({
+      version: '2026-10-02T00:00:00.000Z',
+      street: 'Av. Nueva',
+    });
     h.api.getCustomerCheckoutContext.mockImplementation(() =>
-      Promise.resolve(
-        unique(savedAddress({ version: '2026-10-02T00:00:00.000Z' })),
-      ),
+      Promise.resolve(unique(moved)),
     );
-    expect(await yes(h)).toEqual({ reply: MINIMAL_CHECKOUT_RESELECT_REPLY });
+    const result = await yes(h);
+    expect(result?.reply).toMatch(DELIVERY_SUMMARY);
+    expect(result?.reply).toContain('Av. Nueva');
+    expect(result?.onSent).toEqual(expect.any(Function));
+    expect(await h.checkout.confirmedDraft(SENDER)).toBeNull();
+    expect(h.api.createCheckout).not.toHaveBeenCalled();
+  });
+
+  it('T4 R1a: a lost address reference (restart/TTL) is re-found and the confirmed order is placed', async () => {
+    const h = setup();
+    await h.seedCart();
+    await confirmSavedDelivery(h);
+    await newShipping(h);
+    await offerOrder(h);
+    loseAddressReference(h);
+    await yes(h);
+    expect(h.api.createCheckout).toHaveBeenCalledTimes(1);
+  });
+
+  it('T4 R1d: a lost reference with several other addresses → the re-select question, no order', async () => {
+    const h = setup();
+    await h.seedCart();
+    await confirmSavedDelivery(h);
+    await newShipping(h);
+    await offerOrder(h);
+    loseAddressReference(h);
+    h.api.getCustomerCheckoutContext.mockImplementation(() =>
+      Promise.resolve<CustomerCheckoutContext>({
+        status: 'unique',
+        customer: { customerId: CUSTOMER, firstName: 'Ana', lastName: null },
+        addresses: [savedAddress({ id: SALE }), savedAddress({ id: CASHIER })],
+        nextAfterAddressId: null,
+      }),
+    );
+    expect(await yes(h)).toEqual({
+      reply:
+        'Necesito confirmar de nuevo su dirección de entrega: ¿enviamos su pedido a una de sus direcciones guardadas o prefiere darme una nueva?',
+    });
+    expect(h.api.createCheckout).not.toHaveBeenCalled();
+  });
+
+  it('T4 R3: a lost reference whose lookup fails → the unavailable reply, no order', async () => {
+    const h = setup();
+    await h.seedCart();
+    await confirmSavedDelivery(h);
+    await newShipping(h);
+    await offerOrder(h);
+    loseAddressReference(h);
+    h.api.getCustomerCheckoutContext.mockRejectedValue(new Error('down'));
+    expect(await yes(h)).toEqual({
+      reply: MINIMAL_CHECKOUT_LOOKUP_UNAVAILABLE_REPLY,
+    });
     expect(h.api.createCheckout).not.toHaveBeenCalled();
   });
 

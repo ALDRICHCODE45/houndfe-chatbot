@@ -65,7 +65,7 @@ export function minimalCheckoutReply(
   },
 ): string {
   if (result.ok && flow.checkout)
-    return `Revisión de compra: subtotal de productos ${money(result.productsSubtotalCents)}. No incluye envío. Para continuar falta confirmar sus datos y dirección de entrega${flow.shipping ? ', cotizar el envío o elegir recoger en tienda' : ''} y después confirmar su pedido. Si desea comprar, dígame «quiero comprar» y revisaré sus direcciones guardadas. No se creó ningún pedido ni se reservaron existencias.`;
+    return `Revisión de compra: subtotal de productos ${money(result.productsSubtotalCents)}. No incluye envío. Para continuar falta confirmar sus datos y dirección de entrega${flow.shipping ? ', cotizar el envío o elegir recoger en tienda' : ''} y después confirmar su pedido. ¿Revisamos sus direcciones guardadas para continuar con la compra? No se creó ningún pedido ni se reservaron existencias.`;
   if (result.ok)
     return `Revisión de compra: subtotal de productos ${money(result.productsSubtotalCents)}. No incluye envío. Falta confirmar sus datos y dirección, cotizar el envío o elegir recoger en tienda y confirmar explícitamente el total final. No se creó ningún pedido ni se reservaron existencias.`;
   switch (result.reason) {

@@ -466,7 +466,7 @@ describe('Checkout preflight reply when the checkout flow is available', () => {
     expect(
       minimalCheckoutReply(incomplete, { checkout: true, shipping: false }),
     ).toBe(
-      'Revisión de compra: subtotal de productos $45.00. No incluye envío. Para continuar falta confirmar sus datos y dirección de entrega y después confirmar su pedido. Si desea comprar, dígame «quiero comprar» y revisaré sus direcciones guardadas. No se creó ningún pedido ni se reservaron existencias.',
+      'Revisión de compra: subtotal de productos $45.00. No incluye envío. Para continuar falta confirmar sus datos y dirección de entrega y después confirmar su pedido. ¿Revisamos sus direcciones guardadas para continuar con la compra? No se creó ningún pedido ni se reservaron existencias.',
     );
   });
 
@@ -474,7 +474,7 @@ describe('Checkout preflight reply when the checkout flow is available', () => {
     expect(
       minimalCheckoutReply(incomplete, { checkout: true, shipping: true }),
     ).toBe(
-      'Revisión de compra: subtotal de productos $45.00. No incluye envío. Para continuar falta confirmar sus datos y dirección de entrega, cotizar el envío o elegir recoger en tienda y después confirmar su pedido. Si desea comprar, dígame «quiero comprar» y revisaré sus direcciones guardadas. No se creó ningún pedido ni se reservaron existencias.',
+      'Revisión de compra: subtotal de productos $45.00. No incluye envío. Para continuar falta confirmar sus datos y dirección de entrega, cotizar el envío o elegir recoger en tienda y después confirmar su pedido. ¿Revisamos sus direcciones guardadas para continuar con la compra? No se creó ningún pedido ni se reservaron existencias.',
     );
   });
 

@@ -732,6 +732,23 @@ describe('customer style over every fixed customer reply (S2)', () => {
       'Por ahora no tenemos «Collar» 😕. ¿Quieres que consulte si hay una fecha estimada de reposición?',
     );
   });
+
+  it('audit T5 (S1): no reply tells the customer to type «quiero comprar»', () => {
+    expect(applyCustomerStyle(MINIMAL_ORDER_CUSTOMER_RECHECK_REPLY, tu)).toBe(
+      'Tus datos de cliente ya no coinciden con la cotización de envío; no se creó ningún pedido. ¿Revisamos tus datos de entrega para cotizar el envío de nuevo?',
+    );
+    expect(applyCustomerStyle(MINIMAL_CHECKOUT_AMBIGUOUS_REPLY, tu)).toBe(
+      'Por ahora no puedo confirmar tus datos de entrega. ¿Revisamos tu dirección para mostrarte los datos de nuevo?',
+    );
+    expect(applyCustomerStyle(REPLIES.preflight_incomplete_1, tu)).toBe(
+      'Revisión de compra: subtotal de productos $899.00. No incluye envío. Para continuar falta confirmar tus datos y dirección de entrega y después confirmar tu pedido. ¿Revisamos tus direcciones guardadas para continuar con la compra? No se creó ningún pedido ni se reservaron existencias.',
+    );
+    for (const reply of Object.values(REPLIES))
+      for (const register of ['usted', 'tu'] as const)
+        expect(applyCustomerStyle(reply, { ...tu, register })).not.toContain(
+          '«quiero comprar»',
+        );
+  });
 });
 
 describe('restock backorder copy in tú (S1/S14)', () => {

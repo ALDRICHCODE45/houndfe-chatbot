@@ -25,6 +25,7 @@ import {
 } from './minimal-catalog-agent.service';
 import { MinimalCartService } from './minimal-cart.service';
 import {
+  MINIMAL_CHECKOUT_ADDRESS_REQUIRED_REPLY,
   MINIMAL_CHECKOUT_INCOMPLETE_REPLY,
   MINIMAL_CHECKOUT_LOOKUP_UNAVAILABLE_REPLY,
   MINIMAL_CHECKOUT_RESELECT_REPLY,
@@ -427,32 +428,130 @@ describe('MinimalCheckoutService through the minimal SDK route', () => {
     });
   });
 
-  it.each(['version', 'id', 'restart'] as const)(
-    'reselects corrected saved addresses after base %s changes',
-    async (change) => {
+  it.each([
+    ['version', { version: '2026-10-02T00:00:00.000Z', street: 'Av. Nueva' }],
+    ['id', { id: ADDRESS_2, street: 'Av. Nueva' }],
+  ] as const)(
+    'T4 R1: re-selects the fresh saved address after the base %s changes and asks to confirm it again',
+    async (_change, fresh) => {
       const h = setup();
       const service = h.checkout();
       const result = await service.lookup(SENDER, null);
       if (!result.ok || result.status !== 'unique') throw new Error('fixture');
       await service.selectAddress(SENDER, result.addresses[0].addressRef);
       await service.updateDetails(SENDER, details({ zipCode: '55635' }, false));
-      if (change === 'restart') h.restart();
-      else
-        h.getCustomerCheckoutContext.mockResolvedValue(
-          unique([
-            savedAddress(
-              change === 'id'
-                ? { id: ADDRESS_2 }
-                : { version: '2026-10-02T00:00:00.000Z' },
-            ),
-          ]),
-        );
-      expect(
-        await h.checkout().prepareConfirmation(SENDER, EVENT('stale')),
-      ).toEqual({ reply: MINIMAL_CHECKOUT_RESELECT_REPLY });
+      h.getCustomerCheckoutContext.mockResolvedValue(
+        unique([savedAddress(fresh)]),
+      );
+      const offer = await h
+        .checkout()
+        .prepareConfirmation(SENDER, EVENT('stale'));
+      expect(offer.reply).toContain('Av. Nueva');
+      expect(offer.onSent).toEqual(expect.any(Function));
+      expect(await h.draft()).toMatchObject({
+        address: { kind: 'saved', snapshot: savedAddress(fresh) },
+      });
       expect(await h.checkout().confirmedDraft(SENDER)).toBeNull();
     },
   );
+
+  it('T4 R1: keeps a corrected saved address after a restart when the base is unchanged', async () => {
+    const h = setup();
+    const service = h.checkout();
+    const result = await service.lookup(SENDER, null);
+    if (!result.ok || result.status !== 'unique') throw new Error('fixture');
+    await service.selectAddress(SENDER, result.addresses[0].addressRef);
+    await service.updateDetails(SENDER, details({ zipCode: '55635' }, false));
+    const before = await h.draft();
+    h.restart();
+    const offer = await h.checkout().prepareConfirmation(SENDER, EVENT('a'));
+    expect(offer.reply).toContain('55635');
+    expect(offer.onSent).toEqual(expect.any(Function));
+    expect(await h.draft()).toEqual(before);
+    expect(await h.checkout().confirmedDraft(SENDER)).toBeNull();
+  });
+
+  it.each([
+    [
+      'several addresses without the old one',
+      () =>
+        unique([
+          savedAddress({ id: ADDRESS_2 }),
+          savedAddress({ id: CUSTOMER }),
+        ]),
+    ],
+    [
+      'the old one beyond the first page',
+      () => unique([savedAddress({ id: ADDRESS_2 })], ADDRESS_2),
+    ],
+    [
+      'another customer',
+      () =>
+        Promise.resolve({
+          ...unique(),
+          customer: { customerId: ADDRESS_2, firstName: 'Ana', lastName: null },
+        }),
+    ],
+  ] as const)(
+    'T4 R1d: keeps the re-select question with %s',
+    async (_case, fresh) => {
+      const h = setup();
+      const result = await h.checkout().lookup(SENDER, null);
+      if (!result.ok || result.status !== 'unique') throw new Error('fixture');
+      await h.checkout().selectAddress(SENDER, result.addresses[0].addressRef);
+      const before = await h.draft();
+      h.restart();
+      h.getCustomerCheckoutContext.mockImplementation(() =>
+        Promise.resolve(fresh()),
+      );
+      expect(
+        await h.checkout().prepareConfirmation(SENDER, EVENT('stale')),
+      ).toEqual({ reply: MINIMAL_CHECKOUT_RESELECT_REPLY });
+      expect(await h.draft()).toEqual(before);
+    },
+  );
+
+  it.each([
+    ['fails', () => Promise.reject(new Error('down'))],
+    ['is ambiguous', () => Promise.resolve(absent('ambiguous'))],
+  ] as const)(
+    'T4 R3: the re-select lookup %s → the unavailable reply',
+    async (_case, fresh) => {
+      const h = setup();
+      const result = await h.checkout().lookup(SENDER, null);
+      if (!result.ok || result.status !== 'unique') throw new Error('fixture');
+      await h.checkout().selectAddress(SENDER, result.addresses[0].addressRef);
+      h.restart();
+      h.getCustomerCheckoutContext.mockImplementation(fresh);
+      expect(
+        await h.checkout().prepareConfirmation(SENDER, EVENT('stale')),
+      ).toEqual({ reply: MINIMAL_CHECKOUT_LOOKUP_UNAVAILABLE_REPLY });
+      expect(h.checkout().confirmationStatus(SENDER)).toBeNull();
+    },
+  );
+
+  it('T4 R2: the re-select and address-required copy never asks for a command', () => {
+    const tu = { register: 'tu', emojis: false, tone: 'neutral' } as const;
+    expect(MINIMAL_CHECKOUT_RESELECT_REPLY).toBe(
+      'Necesito confirmar de nuevo su dirección de entrega: ¿enviamos su pedido a una de sus direcciones guardadas o prefiere darme una nueva?',
+    );
+    expect(applyCustomerStyle(MINIMAL_CHECKOUT_RESELECT_REPLY, tu)).toBe(
+      'Necesito confirmar de nuevo tu dirección de entrega: ¿enviamos tu pedido a una de tus direcciones guardadas o prefieres darme una nueva?',
+    );
+    expect(MINIMAL_CHECKOUT_ADDRESS_REQUIRED_REPLY).toBe(
+      'Para crear su pedido primero necesito su dirección de entrega: ¿lo enviamos a una de sus direcciones guardadas o prefiere escribirme una dirección nueva?',
+    );
+    expect(
+      applyCustomerStyle(MINIMAL_CHECKOUT_ADDRESS_REQUIRED_REPLY, tu),
+    ).toBe(
+      'Para crear tu pedido primero necesito tu dirección de entrega: ¿lo enviamos a una de tus direcciones guardadas o prefieres escribirme una dirección nueva?',
+    );
+    for (const text of [
+      MINIMAL_CHECKOUT_RESELECT_REPLY,
+      MINIMAL_CHECKOUT_ADDRESS_REQUIRED_REPLY,
+    ])
+      expect(text).not.toContain('quiero comprar');
+  });
 
   it('corrects the production saved ZIP case and confirms only the corrected server summary', async () => {
     const snapshot = savedAddress({ zipCode: '05635' });
@@ -822,12 +921,12 @@ describe('MinimalCheckoutService through the minimal SDK route', () => {
       MINIMAL_CHECKOUT_LOOKUP_UNAVAILABLE_REPLY,
     ],
     [
-      'changed',
+      'changed and the re-select lookup fails',
       () =>
         Promise.resolve(
           unique([savedAddress({ version: '2026-10-02T00:00:00.000Z' })]),
         ),
-      MINIMAL_CHECKOUT_RESELECT_REPLY,
+      MINIMAL_CHECKOUT_LOOKUP_UNAVAILABLE_REPLY,
     ],
   ] as const)(
     'blocks the summary when the saved address revalidation is %s',
@@ -835,7 +934,8 @@ describe('MinimalCheckoutService through the minimal SDK route', () => {
       const context = jest
         .fn()
         .mockResolvedValueOnce(unique())
-        .mockImplementationOnce(fresh);
+        .mockImplementationOnce(fresh)
+        .mockRejectedValue(new Error('down'));
       const h = setup({ context });
       await h.turn('Quiero comprar', [lookup(), say()]);
       await h.turn('La primera', [
@@ -955,14 +1055,16 @@ describe('MinimalCheckoutService through the minimal SDK route', () => {
     ).toEqual({ kind: 'handled', reply: MINIMAL_CHECKOUT_AMBIGUOUS_REPLY });
   });
 
-  it('does not confirm when the saved address changed upstream before acceptance', async () => {
+  it('does not confirm when the saved address changed upstream before acceptance; shows the fresh data instead', async () => {
+    const changed = savedAddress({
+      version: '2026-10-02T00:00:00.000Z',
+      street: 'Av. Nueva',
+    });
     const context = jest
       .fn()
       .mockResolvedValueOnce(unique())
       .mockResolvedValueOnce(unique())
-      .mockResolvedValueOnce(
-        unique([savedAddress({ version: '2026-10-02T00:00:00.000Z' })]),
-      );
+      .mockResolvedValue(unique([changed]));
     const h = setup({ context });
     await h.turn('Quiero comprar', [lookup(), say()]);
     await h.turn('La primera', [
@@ -976,16 +1078,22 @@ describe('MinimalCheckoutService through the minimal SDK route', () => {
     );
     expect((offer as { reply: string }).reply).toContain('Av. Juárez');
     (offer as { onSent: () => void }).onSent();
-    const before = await h.draft();
-    expect(await h.turn('SÍ', [say()], EVENT('wamid.yes'))).toEqual({
-      kind: 'handled',
-      reply: MINIMAL_CHECKOUT_RESELECT_REPLY,
+    const accepted = (await h.turn('SÍ', [say()], EVENT('wamid.yes'))) as {
+      reply: string;
+      onSent?: () => void;
+    };
+    expect(
+      accepted.reply.startsWith(`${MINIMAL_CHECKOUT_CHANGED_REPLY}\n\n`),
+    ).toBe(true);
+    expect(accepted.reply).toContain('Av. Nueva');
+    expect(accepted.onSent).toEqual(expect.any(Function));
+    expect(await h.checkout().confirmedDraft(SENDER)).toBeNull();
+    expect(await h.draft()).toMatchObject({
+      address: { kind: 'saved', snapshot: changed },
     });
-    expect(h.checkout().confirmationStatus(SENDER)).toBeNull();
-    expect(await h.draft()).toEqual(before);
   });
 
-  it('asks to re-select a saved address after a restart instead of trusting cached data', async () => {
+  it('T4 R1: re-finds a saved address after a restart with a fresh lookup instead of trusting cached data', async () => {
     const h = setup();
     await h.turn('Quiero comprar', [lookup(), say()]);
     await h.turn('La primera', [
@@ -995,15 +1103,16 @@ describe('MinimalCheckoutService through the minimal SDK route', () => {
     const before = await h.draft();
     h.restart();
     expect(await h.draft()).toEqual(before);
+    const calls = h.getCustomerCheckoutContext.mock.calls.length;
     const result = await h.turn(
       'Confirmo',
       [call('confirmCheckoutDetails'), say()],
       EVENT('wamid.offer'),
     );
-    expect(result).toEqual({
-      kind: 'handled',
-      reply: MINIMAL_CHECKOUT_RESELECT_REPLY,
-    });
+    expect(h.getCustomerCheckoutContext.mock.calls.length).toBe(calls + 1);
+    expect((result as { reply: string }).reply).toContain('Av. Juárez');
+    expect(typeof (result as { onSent?: unknown }).onSent).toBe('function');
+    expect(await h.draft()).toEqual(before);
   });
 
   it('keeps the durable new-address draft across a restart but requires a fresh presentation', async () => {
