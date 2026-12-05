@@ -8,9 +8,10 @@ Owner runs the manual audit on the Meta test number in production (chatbot eece7
 - S4. Improvement (owner: «eso de las presentaciones esta bien que lo anotes»): catalog options show each presentation on its own line instead of «4 tubos $79.00, 20 tubos $349.00» inline.
 
 ## Tasks
-- T1 [S1-S3] Deterministic pick when the model does not call a cart tool + guard against action promises without a write. Route: gentle-ai-worker. Commit: —
+- T1 [S1-S3] Deterministic pick when the model does not call a cart tool + guard against action promises without a write. Route: gentle-ai-worker. Commit: 534caeb
 - T2 [S4] Presentations one per line. Route: —. Commit: —
 
 ## Log
 - L1 (2026-12-05, user): «Mira, regularmente no me gusta hacer eso, no me gusta leer y seguir las instrucciones de un papel, me gusta platicarlo contigo, tu me vas diciendo que hacer en la prueba, que esperar, etc.. la hago, te digo "siguiente" o te digo el problema que surgio y como lo arreglamos»
 - L2 (2026-12-05): explorer root cause for S2 — the «4 tubos» matcher works (presentationMentions/presentationPickForm/rescue), but every deterministic pick runs only inside a cart tool; the model called checkStock (prompt :316-323) and wrote text, no cart tool ran, and no server guard catches an announced action without a write (final send minimal-catalog-agent.service.ts:4252-4301). No test covers a model that skips the cart tool.
+- L3 (2026-12-05): T1 in 534caeb: SDK RED 13/19 → GREEN 39/39; full suite 13229 passed. Tú next-step copy stays «¿Quieres agregar algo más o seguimos con tu compra?» (S2 quoted «¿Deseas…» by mistake). Independent verify pending at batch end.
