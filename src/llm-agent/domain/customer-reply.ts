@@ -116,6 +116,28 @@ const PET_PICK_REF =
 const BACKORDER_REFERENCE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/**
+ * S9a: a row of the scheduling slot list, `slot_pick:<n>` with n the 1-based
+ * offer index (1-10, the list row limit). Not an `InteractiveReplyIntent`:
+ * only the scheduling policy reads it, as the typed number (see
+ * `interactiveReplyText`), so a tap books exactly like typing «2». With no
+ * active offer the number reaches the normal turn like a stale typed «2».
+ */
+const SLOT_PICK = 'slot_pick';
+const SLOT_PICK_INDEX = /^(?:[1-9]|10)$/;
+
+/** The list row id for the n-th offered slot (1-based). */
+export function slotPickReplyId(index: number): string {
+  return `${SLOT_PICK}:${index}`;
+}
+
+/** The 1-based offer index of a slot list row id; anything else is null. */
+export function parseSlotPickReplyId(id: unknown): number | null {
+  if (typeof id !== 'string' || !id.startsWith(`${SLOT_PICK}:`)) return null;
+  const tail = id.slice(SLOT_PICK.length + 1);
+  return SLOT_PICK_INDEX.test(tail) ? Number(tail) : null;
+}
+
 /** Customer text a confirm button stands for (the gates' affirmative). */
 export const INTERACTIVE_CONFIRM_TEXT = 'SÍ';
 /** Restock backorder S1: what the «No, gracias» button stands for. */
@@ -301,9 +323,12 @@ export function parseInteractiveReplyId(
 
 /**
  * Inbound text for a tapped reply: a confirm is "SÍ", a change is a change
- * intent, a list pick or an unknown id is the row/button title.
+ * intent, a list pick or an unknown id is the row/button title. S9a: a
+ * scheduling slot row (`slot_pick:<n>`) is its number, as if typed.
  */
 export function interactiveReplyText(id: unknown, title: unknown): string {
+  const slot = parseSlotPickReplyId(id);
+  if (slot !== null) return String(slot);
   const intent = parseInteractiveReplyId(id);
   const fallback = typeof title === 'string' ? title : '';
   switch (intent?.kind) {

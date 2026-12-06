@@ -18,6 +18,7 @@ import {
   TALK_TO_HUMAN_OUT_OF_HOURS_FALLBACK_REPLY,
   type AskPlan,
   type OutOfHoursPolicy,
+  type PolicyReply,
 } from '../domain/out-of-hours-policy';
 
 export interface TalkToHumanPorts {
@@ -43,10 +44,30 @@ export class TalkToHumanService {
     this.policy = ports.policy ?? new BusinessHoursOutOfHoursPolicy();
   }
 
-  /** Never throws. */
+  /** Never throws. The usted text only (see `respond`). */
   async handle(input: TalkToHumanInput): Promise<string | null> {
+    return (await this.respond(input))?.text ?? null;
+  }
+
+  /**
+   * Never throws. Like `handle`, plus the S9a slot list when the policy
+   * answered with a slot offer (the dispatcher sends it as a WhatsApp list).
+   */
+  async respond(input: TalkToHumanInput): Promise<PolicyReply | null> {
     const plan = await this.planAsk(input);
-    if (plan.kind === 'reply') return plan.text;
+    if (plan.kind === 'reply')
+      return plan.list === undefined
+        ? { text: plan.text }
+        : { text: plan.text, list: plan.list };
+    const text = await this.copyAfterCreate(input, plan);
+    return text === null ? null : { text };
+  }
+
+  /** The create, then the copy its answer calls for; null promises nothing. */
+  private async copyAfterCreate(
+    input: TalkToHumanInput,
+    plan: Exclude<AskPlan, { kind: 'reply' }>,
+  ): Promise<string | null> {
     const closedReply =
       plan.kind === 'create_then_reply' ? plan.closedReply : null;
     let outcome: TalkToHumanOutcome;

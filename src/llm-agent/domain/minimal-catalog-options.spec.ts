@@ -418,7 +418,10 @@ describe('planCatalogOptions + renderCatalogOptions (S13)', () => {
     expect(out.text).toBe(
       [
         'Encontré estas opciones:',
-        '• *Croquetas Nupec Adulto*: 2 kg $200.00, 8 kg $700.00 (agotada)',
+        // S4 (audit): several presentations, one per line.
+        '• *Croquetas Nupec Adulto*:',
+        '   ◦ 2 kg $200.00',
+        '   ◦ 8 kg $700.00 (agotada)',
         'Además, tengo Croquetas Ganador Cachorro (4 kg y 10 kg), pero está agotado.',
         '',
         // Multi-presentation agotado has no single restock subject: no promise.
@@ -492,8 +495,30 @@ describe('planCatalogOptions + renderCatalogOptions (S13)', () => {
       [planCatalogOptions('croquetas', [many])!],
       { restockAvailable: false, style: usted },
     ).text;
-    expect(text).toContain('P6 $1.00 y 4 presentaciones más');
+    expect(text).toContain('   ◦ P6 $1.00\n   ◦ y 4 presentaciones más');
     expect(text).not.toContain('P7');
+  });
+
+  it('[S4 audit] a single presentation stays on the product line', () => {
+    const one = item(87, {
+      name: 'Croquetas Hills',
+      variants: [
+        {
+          variantId: vid(120),
+          name: '3 kg',
+          option: null,
+          value: null,
+          priceCents: 50000,
+          stock: available,
+        },
+      ],
+    });
+    const text = renderCatalogOptions(
+      [planCatalogOptions('croquetas hills', [one])!],
+      { restockAvailable: false, style: usted },
+    ).text;
+    expect(text).toContain('• *Croquetas Hills*: 3 kg $500.00');
+    expect(text).not.toContain('◦');
   });
 
   it('[F4/S4] option amounts use money(): thousands separator, two decimals, no «MXN»', () => {

@@ -1,3 +1,4 @@
+import { staleSlotTapText } from '../../scheduling/domain/scheduling-copy';
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import {
   CONVERSATION_STORE,
@@ -28,6 +29,7 @@ import {
 } from '../../llm-agent/domain/customer-style';
 import {
   interactiveReplyText,
+  parseSlotPickReplyId,
   type CustomerReply,
   type CustomerReplyLocation,
   type CustomerReplyMedia,
@@ -55,6 +57,7 @@ import { isTalkToHumanRequest } from '../domain/talk-to-human-intent';
 import {
   OUT_OF_HOURS_POLICY,
   type OutOfHoursPolicy,
+  type PolicyReply,
 } from '../domain/out-of-hours-policy';
 import { normalizeMetaStatuses } from './meta-status-normalizer';
 import {
@@ -589,7 +592,7 @@ export class WebhookDispatcherService {
       !isTalkToHumanRequest(message.text)
     )
       return false;
-    const reply = await this.talkToHuman.handle({
+    const reply = await this.talkToHuman.respond({
       senderId: message.senderId,
       text: message.text,
       ...(Number.isNaN(Date.parse(message.timestamp))
@@ -604,7 +607,9 @@ export class WebhookDispatcherService {
   /**
    * Unit 14 T3: the scheduling policy answers the customer's plain text
    * while an offer may be active. True when the message was handled. A
-   * throwing policy never blocks the message (the normal turn runs).
+   * throwing policy never blocks the message (the normal turn runs). S9a: a
+   * tapped slot list row (`slot_pick:<n>`) arrives as its number text, so it
+   * is answered exactly like typing that number; every other tap stays out.
    */
   private async trySchedulingReply(message: InboundMessage): Promise<boolean> {
     const policy = this.outOfHours;
@@ -612,7 +617,8 @@ export class WebhookDispatcherService {
       policy?.handleReply === undefined ||
       message.media != null ||
       message.mirrorOnly !== undefined ||
-      message.interactiveReplyId !== undefined ||
+      (message.interactiveReplyId !== undefined &&
+        parseSlotPickReplyId(message.interactiveReplyId) === null) ||
       message.text.trim() === ''
     )
       return false;
@@ -632,15 +638,30 @@ export class WebhookDispatcherService {
       );
       return false;
     }
-    if (outcome.kind === 'pass') return false;
-    return this.sendPolicyReply(message, outcome.text, 'scheduling');
+    if (outcome.kind === 'pass') {
+      // S9a: a stale slot tap never reaches the agent as a bare number.
+      if (message.interactiveReplyId === undefined) return false;
+      return this.sendPolicyReply(
+        message,
+        { text: staleSlotTapText() },
+        'scheduling stale tap',
+      );
+    }
+    return this.sendPolicyReply(
+      message,
+      outcome.list === undefined
+        ? { text: outcome.text }
+        : { text: outcome.text, list: outcome.list },
+      'scheduling',
+    );
   }
 
   /** Mode re-check right before the send (a claim may have landed during the
-   *  create/booking), then the styled reply. Always handled. */
+   *  create/booking), then the styled reply (S9a: as a list when it offers
+   *  slots). Always handled. */
   private async sendPolicyReply(
     message: InboundMessage,
-    reply: string,
+    reply: PolicyReply,
     what: string,
   ): Promise<boolean> {
     if (await this.isHumanMode(message.senderId)) {
@@ -653,12 +674,59 @@ export class WebhookDispatcherService {
     this.logger.log(
       `${what} handled ${fingerprintMessageId(message.messageId)} from ${maskConversationRef(message.senderId)}`,
     );
-    await this.replyAndMarkSeen(
-      message,
-      applyCustomerStyle(reply, this.customerStyle(message)),
-      false,
-    );
+    const style = this.customerStyle(message);
+    const text = applyCustomerStyle(reply.text, style);
+    if (
+      reply.list !== undefined &&
+      (await this.sendPolicyList(message, text, reply, style))
+    ) {
+      await this.markSeenSafely(message.messageId);
+      return true;
+    }
+    await this.replyAndMarkSeen(message, text, false);
     return true;
+  }
+
+  /**
+   * S9a: the slot offer as ONE interactive list (body, «Ver horarios», one
+   * row per slot), body and rows styled. False when the sender has no
+   * interactive support or the send fails: the caller sends the same text.
+   */
+  private async sendPolicyList(
+    message: InboundMessage,
+    body: string,
+    reply: PolicyReply,
+    style: CustomerStyle,
+  ): Promise<boolean> {
+    const list = reply.list;
+    if (list === undefined || this.whatsappSender.sendInteractive === undefined)
+      return false;
+    try {
+      const sent = await this.whatsappSender.sendInteractive({
+        to: message.senderId,
+        body,
+        interactive: {
+          type: 'list',
+          buttonText: applyCustomerStyle(list.buttonText, style),
+          rows: list.rows.map((row) => ({
+            id: row.id,
+            title: applyCustomerStyle(row.title, style),
+            description: applyCustomerStyle(row.description, style),
+          })),
+        },
+      });
+      const ids =
+        sent.providerMessageIds.length > 0
+          ? sent.providerMessageIds
+          : [sent.providerMessageId];
+      for (const id of ids) this.recentOutbound.remember(id);
+      return true;
+    } catch (error) {
+      this.logger.warn(
+        `slot list failed for ${maskConversationRef(message.senderId)}; sending the text only: ${describeError(error)}`,
+      );
+      return false;
+    }
   }
 
   /**

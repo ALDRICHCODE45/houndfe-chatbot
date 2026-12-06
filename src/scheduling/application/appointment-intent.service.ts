@@ -30,6 +30,7 @@ import {
   notUnderstoodText,
   rescheduleOfferText,
   rescheduledText,
+  slotList,
   slotTakenText,
   whatTimeText,
 } from '../domain/scheduling-copy';
@@ -253,11 +254,13 @@ export class AppointmentIntentService {
     };
     await this.ports.state.startReschedule(senderId, offer);
     await this.learnZone(senderId, appointment, answer.timeZone);
+    const labels = slots.map((slot) =>
+      slotLabel(slot.startsAt, offer.timeZone, now),
+    );
     return {
       kind: 'reply',
-      text: rescheduleOfferText(
-        slots.map((slot) => slotLabel(slot.startsAt, offer.timeZone, now)),
-      ),
+      text: rescheduleOfferText(labels),
+      list: slotList(labels),
     };
   }
 
@@ -283,7 +286,16 @@ export class AppointmentIntentService {
         return PASS;
       }
       await this.ports.state.bumpUnclear(senderId);
-      return { kind: 'reply', text: notUnderstoodText() };
+      // S9a: the same offer again as a list, so the customer can tap it.
+      return {
+        kind: 'reply',
+        text: notUnderstoodText(),
+        list: slotList(
+          offer.slots.map((slot) =>
+            slotLabel(slot.startsAt, offer.timeZone, now),
+          ),
+        ),
+      };
     }
     return this.reschedule(context, offer, appointment, choice.startsAt, now);
   }
@@ -479,11 +491,13 @@ export class AppointmentIntentService {
       unclearCount: 0,
     };
     await this.ports.state.storeOffer(senderId, fresh);
+    const labels = slots.map((slot) =>
+      slotLabel(slot.startsAt, result.timeZone, now),
+    );
     return {
       kind: 'reply',
-      text: slotTakenText(
-        slots.map((slot) => slotLabel(slot.startsAt, result.timeZone, now)),
-      ),
+      text: slotTakenText(labels),
+      list: slotList(labels),
     };
   }
 

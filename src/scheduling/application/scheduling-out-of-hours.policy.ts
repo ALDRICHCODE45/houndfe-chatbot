@@ -46,6 +46,7 @@ import {
   noSlotsText,
   notUnderstoodText,
   offerText,
+  slotList,
   slotTakenText,
 } from '../domain/scheduling-copy';
 import { parseSlotChoice } from '../domain/slot-choice';
@@ -192,14 +193,13 @@ export class SchedulingOutOfHoursPolicy implements OutOfHoursPolicy {
       this.warn('offer not stored, using the default flow', senderId, error);
       return { kind: 'default' };
     }
+    const labels = offer.slots.map((slot) =>
+      slotLabel(slot.startsAt, offer.timeZone, now),
+    );
     return {
       kind: 'reply',
-      text: offerText(
-        openWhen,
-        offer.slots.map((slot) =>
-          slotLabel(slot.startsAt, offer.timeZone, now),
-        ),
-      ),
+      text: offerText(openWhen, labels),
+      list: slotList(labels),
     };
   }
 
@@ -225,7 +225,7 @@ export class SchedulingOutOfHoursPolicy implements OutOfHoursPolicy {
         now,
       });
       if (choice.kind === 'unclear')
-        return await this.onUnclear(senderId, offer);
+        return await this.onUnclear(senderId, offer, now);
       return await this.book(context, offer, choice.startsAt, now);
     } catch (error) {
       this.warn('offer handling failed, normal turn', senderId, error);
@@ -236,13 +236,23 @@ export class SchedulingOutOfHoursPolicy implements OutOfHoursPolicy {
   private async onUnclear(
     senderId: string,
     offer: SchedulingOffer,
+    now: Date,
   ): Promise<ReplyOutcome> {
     if (offer.unclearCount + 1 >= MAX_UNCLEAR) {
       await this.ports.state.clearOffer(senderId);
       return PASS;
     }
     await this.ports.state.bumpUnclear(senderId);
-    return { kind: 'reply', text: notUnderstoodText() };
+    // S9a: the same offer again as a list, so the customer can tap it.
+    return {
+      kind: 'reply',
+      text: notUnderstoodText(),
+      list: slotList(
+        offer.slots.map((slot) =>
+          slotLabel(slot.startsAt, offer.timeZone, now),
+        ),
+      ),
+    };
   }
 
   private async book(
@@ -403,11 +413,13 @@ export class SchedulingOutOfHoursPolicy implements OutOfHoursPolicy {
       unclearCount: 0,
     };
     await this.ports.state.storeOffer(senderId, fresh);
+    const labels = fresh.slots.map((slot) =>
+      slotLabel(slot.startsAt, timeZone, now),
+    );
     return {
       kind: 'reply',
-      text: slotTakenText(
-        fresh.slots.map((slot) => slotLabel(slot.startsAt, timeZone, now)),
-      ),
+      text: slotTakenText(labels),
+      list: slotList(labels),
     };
   }
 

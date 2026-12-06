@@ -73,8 +73,26 @@ export interface AskContext {
  */
 export type AskPlan =
   | { kind: 'default' }
-  | { kind: 'reply'; text: string }
+  | { kind: 'reply'; text: string; list?: PolicyReplyList }
   | { kind: 'create_then_reply'; closedReply: string };
+
+/**
+ * S9a: the interactive LIST sent with a slot offer (out-of-hours offer,
+ * reschedule offer, slot taken, not understood). Row ids are
+ * `slot_pick:<n>` (1-based offer index); texts are usted like `text` (the
+ * dispatcher styles body and rows). A failed list send falls back to `text`.
+ */
+export interface PolicyReplyList {
+  buttonText: string;
+  rows: ReadonlyArray<{ id: string; title: string; description: string }>;
+}
+
+/** A policy answer for the customer: usted text, plus the slot list when
+ *  it offers slots. */
+export interface PolicyReply {
+  text: string;
+  list?: PolicyReplyList;
+}
 
 /** A plain customer text while the policy may hold an open offer. */
 export interface ReplyContext {
@@ -85,7 +103,9 @@ export interface ReplyContext {
 }
 
 /** `pass`: not for the policy, run the normal turn. */
-export type ReplyOutcome = { kind: 'pass' } | { kind: 'reply'; text: string };
+export type ReplyOutcome =
+  | { kind: 'pass' }
+  | { kind: 'reply'; text: string; list?: PolicyReplyList };
 
 /**
  * The branch point for out-of-hours talk-to-human requests. `outOfHoursReply`

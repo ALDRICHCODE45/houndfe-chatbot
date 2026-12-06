@@ -12,7 +12,7 @@ const INABA_4 = 'b0000000-0000-4000-8000-000000301001';
 const INABA_20 = 'b0000000-0000-4000-8000-000000301002';
 const NAME = 'Inaba Churu Atún Premio Cremoso para Gato';
 const OPTIONS =
-  'Encontré estas opciones:\n• *Inaba Churu Atún Premio Cremoso para Gato*: 4 tubos $79.00, 20 tubos $349.00\n¿Cuál te gustaría llevar?';
+  'Encontré estas opciones:\n• *Inaba Churu Atún Premio Cremoso para Gato:\n   ◦ 4 tubos $79.00\n   ◦ 20 tubos $349.00\n¿Cuál te gustaría llevar?';
 
 function conversation(
   text: string,
