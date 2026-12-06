@@ -93,6 +93,11 @@ describe('isTalkToHumanRequest', () => {
     'pásame el precio',
     'pasame con el costo del envío',
     'me pasas la lista de precios',
+    // S12a: a question ABOUT the booked appointment is not a new ask.
+    'Hola buenas tardes, a que hora teníamos agendada la atención con un humano?',
+    '¿cuándo es mi atención con una persona?',
+    '¿cuándo me iba a escribir alguien del equipo?',
+    '¿y entonces a qué hora me escribe el asesor?',
   ])('does not match %j', (text) => {
     expect(isTalkToHumanRequest(text)).toBe(false);
   });

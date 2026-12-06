@@ -22,6 +22,7 @@ import type {
 } from '../../whatsapp/domain/out-of-hours-policy';
 import {
   isChangeConfirmation,
+  isLooseAppointmentQuestion,
   parseAppointmentIntent,
 } from '../domain/appointment-intent';
 import { lastCustomerMessageAtFor } from '../domain/scheduled-booking';
@@ -125,9 +126,17 @@ export class AppointmentIntentService {
         CHANGE_QUESTION_TTL_MS;
     const rescheduleOffer =
       state.offer?.rescheduleRequestId !== undefined ? state.offer : null;
+    // S12a (2): the looser question shape; answered only when an upcoming
+    // appointment exists (checked in `whatTime`), never a change or cancel.
+    const looseQuestion = intent === null && isLooseAppointmentQuestion(text);
 
     // The hot path: an ordinary message costs nothing here.
-    if (intent === null && !questionStored && rescheduleOffer === null)
+    if (
+      intent === null &&
+      !looseQuestion &&
+      !questionStored &&
+      rescheduleOffer === null
+    )
       return null;
 
     if (intent === 'cancel') return this.cancel(context);
@@ -135,6 +144,13 @@ export class AppointmentIntentService {
     if (intent === 'what_time') {
       if (questionStored) await this.dropQuestion(senderId);
       return this.whatTime(context, now);
+    }
+    if (looseQuestion) {
+      const answer = await this.whatTime(context, now, { upcomingOnly: true });
+      if (answer !== null) {
+        if (questionStored) await this.dropQuestion(senderId);
+        return answer;
+      }
     }
     if (questionFresh && isChangeConfirmation(text))
       return this.startChange(context, now, state);
@@ -146,15 +162,19 @@ export class AppointmentIntentService {
 
   // ------------------------------------------------------------ what time
 
+  /** `upcomingOnly` (the S12a loose match): no upcoming appointment is
+   *  `null`, so the caller's own logic / the normal turn runs. */
   private async whatTime(
     context: ReplyContext,
     now: Date,
+    options: { upcomingOnly?: boolean } = {},
   ): Promise<ReplyOutcome | null> {
     const { senderId } = context;
     const appointment = await this.ports.state.getAppointment(senderId);
     if (appointment === null) return null;
     // A time that already passed is not announced as upcoming.
-    if (Date.parse(appointment.scheduledFor) < now.getTime()) return PASS;
+    if (Date.parse(appointment.scheduledFor) < now.getTime())
+      return options.upcomingOnly === true ? null : PASS;
     const zone =
       appointment.timeZone ??
       (await this.resolveZone(context, appointment, now));

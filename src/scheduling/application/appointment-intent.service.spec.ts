@@ -358,6 +358,127 @@ describe('AppointmentIntentService (T4)', () => {
     });
   });
 
+  describe('S12a: natural questions about the booked appointment', () => {
+    const N4 =
+      'Hola buenas tardes, a que hora teníamos agendada la atención con un humano?';
+
+    it.each([
+      N4,
+      '¿a qué hora me agendaron?',
+      '¿a qué hora quedó agendada mi cita?',
+      '¿cuándo es mi atención con una persona?',
+      '¿cuándo me van a contactar?',
+      '¿a qué hora tenía la cita?',
+    ])('%s: the approved what-time answer', async (text) => {
+      const h = setup();
+      await expect(h.handle(text)).resolves.toEqual({
+        kind: 'reply',
+        text: whatTimeText(label(BOOKED_AT)),
+      });
+      expect(h.listSlots).not.toHaveBeenCalled();
+      expect(h.rescheduleRequest).not.toHaveBeenCalled();
+      expect(h.cancelHumanRequest).not.toHaveBeenCalled();
+    });
+
+    describe('the looser match (only with an upcoming appointment)', () => {
+      const LOOSE = [
+        '¿y entonces a qué hora me escribe el asesor?',
+        'oiga cuándo es que me contactan, ya se me olvidó',
+        '¿qué día quedamos para lo de la persona?',
+      ];
+
+      it.each(LOOSE)(
+        '%s: answered from the local appointment',
+        async (text) => {
+          const h = setup();
+          await expect(h.handle(text)).resolves.toEqual({
+            kind: 'reply',
+            text: whatTimeText(label(BOOKED_AT)),
+          });
+          expect(h.getConversationState).not.toHaveBeenCalled();
+          expect(h.listSlots).not.toHaveBeenCalled();
+          expect(h.rescheduleRequest).not.toHaveBeenCalled();
+          expect(h.cancelHumanRequest).not.toHaveBeenCalled();
+        },
+      );
+
+      it('an appointment recovered from the backend answers too', async () => {
+        const h = setup({
+          appointment: null,
+          route: stateRoute({
+            requestId: 'req-77',
+            subtype: 'TALK_TO_HUMAN',
+            scheduledFor: BOOKED_AT,
+            needsReschedule: false,
+            scheduleVersion: 4,
+          }),
+        });
+        await expect(h.handle(LOOSE[0])).resolves.toEqual({
+          kind: 'reply',
+          text: whatTimeText(label(BOOKED_AT)),
+        });
+        expect(h.getConversationState).toHaveBeenCalledTimes(1);
+      });
+
+      it.each(LOOSE)(
+        '%s: with no appointment anywhere it is null (the normal turn runs)',
+        async (text) => {
+          const h = setup({ appointment: null });
+          await expect(h.handle(text)).resolves.toBeNull();
+          expect(h.listSlots).not.toHaveBeenCalled();
+        },
+      );
+
+      it('an appointment whose time already passed: null (not upcoming), never a pass', async () => {
+        const h = setup({
+          appointment: {
+            ...APPOINTMENT,
+            scheduledFor: '2026-11-12T15:00:00.000Z',
+          },
+        });
+        await expect(h.handle(LOOSE[0])).resolves.toBeNull();
+      });
+
+      it('a pending «¿Quiere cambiarla?» is dropped when the loose question is answered', async () => {
+        const h = setup();
+        await h.ready;
+        await h.state.markChangeAsked(SENDER, 'req-77', NOW.toISOString());
+        await expect(h.handle(LOOSE[1])).resolves.toEqual({
+          kind: 'reply',
+          text: whatTimeText(label(BOOKED_AT)),
+        });
+        expect(
+          (await h.state.read(SENDER)).appointment?.changeAskedAt,
+        ).toBeUndefined();
+      });
+
+      it.each([
+        '¿a qué hora abren?',
+        '¿a qué hora cierran?',
+        '¿a qué hora es la entrega?',
+        '¿cuándo llega mi pedido?',
+        'cuándo es la cita del perro con el veterinario',
+        'no entiendo mi cita',
+        '¿cuándo me contactan para el envío?',
+      ])('%j stays null even with an upcoming appointment', async (text) => {
+        const h = setup();
+        await expect(h.handle(text)).resolves.toBeNull();
+        expect(h.getConversationState).not.toHaveBeenCalled();
+      });
+
+      it.each(['¿cuándo puedo cambiar mi cita?', '¿cuándo cancelo la cita?'])(
+        '%j never changes nor cancels through the loose match',
+        async (text) => {
+          const h = setup();
+          await expect(h.handle(text)).resolves.toBeNull();
+          expect(h.listSlots).not.toHaveBeenCalled();
+          expect(h.rescheduleRequest).not.toHaveBeenCalled();
+          expect(h.cancelHumanRequest).not.toHaveBeenCalled();
+        },
+      );
+    });
+  });
+
   describe('change the appointment', () => {
     it('offers the free slots with the approved reschedule offer text (not the out-of-hours one) and stores a reschedule offer with its own key', async () => {
       const h = setup();

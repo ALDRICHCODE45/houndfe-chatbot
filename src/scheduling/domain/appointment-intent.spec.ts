@@ -1,5 +1,6 @@
 import {
   isChangeConfirmation,
+  isLooseAppointmentQuestion,
   parseAppointmentIntent,
 } from './appointment-intent';
 
@@ -20,6 +21,17 @@ describe('parseAppointmentIntent (unit 14 T4: conservative, anchored)', () => {
       'a que hora me atienden',
       'A QUÉ HORA QUEDÉ',
       '  a que hora quede   ',
+      // S12a (1): natural phrasings, incl. the live N4 message.
+      'Hola buenas tardes, a que hora teníamos agendada la atención con un humano?',
+      '¿a qué hora me agendaron?',
+      '¿a qué hora quedó agendada mi cita?',
+      '¿cuándo es mi atención con una persona?',
+      '¿cuándo me van a contactar?',
+      '¿a qué hora tenía la cita?',
+      'a qué hora tenemos la cita con el asesor',
+      '¿a qué hora me van a contactar?',
+      '¿qué día me agendaron?',
+      'cuando me contactan',
     ])('%s', (text) => {
       expect(parseAppointmentIntent(text)).toBe('what_time');
     });
@@ -109,6 +121,11 @@ describe('parseAppointmentIntent (unit 14 T4: conservative, anchored)', () => {
       'no voy a poder asistir',
       'hola, ya no voy a poder',
       'ya no voy a poder pasar por mi pedido',
+      // S12a: the broadened phrasings never swallow store hours / service.
+      '¿a qué hora es la atención?',
+      '¿a qué hora es la atención en tienda?',
+      '¿cuándo me envían mi pedido?',
+      '¿cuándo me llega?',
     ])('%j', (text) => {
       expect(parseAppointmentIntent(text)).toBeNull();
     });
@@ -118,6 +135,51 @@ describe('parseAppointmentIntent (unit 14 T4: conservative, anchored)', () => {
         parseAppointmentIntent(`quiero cambiar mi cita ${'x'.repeat(200)}`),
       ).toBeNull();
     });
+  });
+});
+
+describe('isLooseAppointmentQuestion (S12a (2): only asked with an upcoming appointment)', () => {
+  it.each([
+    'Hola buenas tardes, a que hora teníamos agendada la atención con un humano?',
+    '¿y entonces a qué hora me escribe el asesor?',
+    'oiga cuándo es que me contactan, ya se me olvidó',
+    '¿qué día quedamos para lo de la persona?',
+    'perdón, ¿a qué hora era lo que agendé?',
+    '¿cuándo me iba a escribir alguien del equipo?',
+    'a que hora seria lo de la cita entonces',
+  ])('%s', (text) => {
+    expect(isLooseAppointmentQuestion(text)).toBe(true);
+  });
+
+  it.each([
+    '',
+    'hola',
+    // no question word
+    'no entiendo mi cita',
+    'quiero hablar con una persona',
+    // the listed negatives (store hours, delivery, an order, a third party)
+    '¿a qué hora abren?',
+    '¿a qué hora cierran?',
+    '¿a qué hora es la entrega?',
+    '¿cuándo llega mi pedido?',
+    'cuándo es la cita del perro con el veterinario',
+    // excluded topics even with an anchor word
+    '¿cuándo me contactan para el envío?',
+    '¿a qué hora me escriben para la entrega de mi pedido?',
+    '¿a qué hora atiende una persona en la tienda?',
+    '¿cuándo tienen atención en la sucursal?',
+    '¿qué día abren para que me atienda una persona?',
+    // never a change / cancel (those have their own anchored matchers)
+    '¿cuándo puedo cambiar mi cita?',
+    '¿a qué hora puedo reagendar la cita?',
+    '¿cuándo cancelo la cita?',
+    // a question word without an anchor
+    '¿a qué hora es?',
+    '¿cuándo tienen croquetas?',
+    // not short
+    `¿a qué hora me escribe el asesor? ${'y también quiero saber muchas cosas más '.repeat(3)}`,
+  ])('%j is not', (text) => {
+    expect(isLooseAppointmentQuestion(text)).toBe(false);
   });
 });
 
