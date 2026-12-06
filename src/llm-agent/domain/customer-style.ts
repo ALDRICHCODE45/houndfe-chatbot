@@ -262,6 +262,10 @@ const TU_PHRASES: ReadonlyArray<readonly [string, string]> = [
     '¿Quieres que una persona te atienda en alguno',
   ],
   ['Responda con el número', 'Responde con el número'],
+  // S9a: the call to action under every slot offer (the «no entendí»
+  // variant ends at «la hora.» and its «prefiere» is the pair below).
+  ['Puede tocar *Ver horarios*', 'Puedes tocar *Ver horarios*'],
+  ['el día y la hora que prefiere.', 'el día y la hora que prefieres.'],
   ['qué horario prefiere', 'qué horario prefieres'],
   ['le escribe por aquí', 'te escribe por aquí'],
   ['le atiende por aquí', 'te atiende por aquí'],

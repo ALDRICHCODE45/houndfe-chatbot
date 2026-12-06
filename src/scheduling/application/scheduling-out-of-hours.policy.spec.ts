@@ -22,6 +22,10 @@ import {
   ASK_TEAM_RATE_LIMITED_REPLY,
   TALK_TO_HUMAN_QUEUED_REPLY,
 } from '../../human-requests/domain/human-request-create';
+import {
+  interactiveReplyText,
+  slotPickReplyId,
+} from '../../llm-agent/domain/customer-reply';
 import { TALK_TO_HUMAN_OUT_OF_HOURS_FALLBACK_REPLY } from '../../whatsapp/domain/out-of-hours-policy';
 import {
   alreadyBookedText,
@@ -31,6 +35,7 @@ import {
   notUnderstoodText,
   offerText,
   rescheduledText,
+  slotList,
   slotTakenText,
   whatTimeText,
 } from '../domain/scheduling-copy';
@@ -385,13 +390,22 @@ describe('SchedulingOutOfHoursPolicy.planAsk (T3: out-of-hours branch)', () => {
         OPEN_WHEN,
         THREE.map((s) => label(s.startsAt)),
       ),
+      list: slotList(THREE.map((s) => label(s.startsAt))),
     });
     expect(plan.kind === 'reply' && plan.text).toBe(
       'Ahorita nuestro equipo no está disponible (abrimos mañana a las 9:00 a. m.). ' +
         '¿Quiere que una persona le atienda en alguno de estos horarios?\n' +
         '1. mañana a las 9:00 a. m.\n2. mañana a las 9:30 a. m.\n3. mañana a las 10:00 a. m.\n' +
-        'Responda con el número.',
+        'Puede tocar *Ver horarios* y elegir uno, o escribirme el día y la hora que prefiere.',
     );
+    expect(plan.kind === 'reply' && plan.list).toEqual({
+      buttonText: 'Ver horarios',
+      rows: [
+        { id: 'slot_pick:1', title: 'Mañana', description: '9:00 a. m.' },
+        { id: 'slot_pick:2', title: 'Mañana', description: '9:30 a. m.' },
+        { id: 'slot_pick:3', title: 'Mañana', description: '10:00 a. m.' },
+      ],
+    });
     const offer = (await h.state.read(SENDER)).offer!;
     expect(offer).toEqual({
       slots: THREE,
@@ -532,6 +546,50 @@ describe('SchedulingOutOfHoursPolicy.handleReply (T3: the customer answers the o
     expect(result).toEqual({ kind: 'reply', text: bookedText(label(SLOT_2)) });
   });
 
+  describe('S9a: a tapped list row (slot_pick:<n>)', () => {
+    const tap = (index: number) =>
+      interactiveReplyText(slotPickReplyId(index), 'Mañana');
+
+    it('books exactly like typing that number', async () => {
+      const typed = setup({ create: [booked({}, SLOT_2)] });
+      await withOffer(typed);
+      const byText = await typed.policy.handleReply(reply('2'));
+      const tapped = setup({ create: [booked({}, SLOT_2)] });
+      await withOffer(tapped);
+      const byTap = await tapped.policy.handleReply(reply(tap(2)));
+      expect(byTap).toEqual(byText);
+      expect(byTap).toEqual({ kind: 'reply', text: bookedText(label(SLOT_2)) });
+      expect(tapped.createHumanRequest.mock.calls).toEqual(
+        typed.createHumanRequest.mock.calls,
+      );
+    });
+
+    it('with no active offer never books (pass, like a stale typed number)', async () => {
+      const h = setup({ create: [booked({}, SLOT_2)] });
+      await expect(h.policy.handleReply(reply(tap(2)))).resolves.toEqual({
+        kind: 'pass',
+      });
+      expect(h.createHumanRequest).not.toHaveBeenCalled();
+    });
+
+    it('with an expired offer never books', async () => {
+      const h = setup();
+      await withOffer(h);
+      const expired = setup({
+        now: new Date(NOW.getTime() + OFFER_TTL_MS + 1000),
+        create: [booked({}, SLOT_2)],
+      });
+      await expired.store.create(SENDER, {
+        lastMessageAt: NOW.toISOString(),
+        data: { scheduling: (await h.store.getScheduling(SENDER)).raw },
+      });
+      await expect(expired.policy.handleReply(reply(tap(2)))).resolves.toEqual({
+        kind: 'pass',
+      });
+      expect(expired.createHumanRequest).not.toHaveBeenCalled();
+    });
+  });
+
   it('never goes through the outbox or the unscheduled create path', async () => {
     const h = setup();
     await withOffer(h);
@@ -610,6 +668,7 @@ describe('SchedulingOutOfHoursPolicy.handleReply (T3: the customer answers the o
     expect(result).toEqual({
       kind: 'reply',
       text: slotTakenText(fresh.map((s) => label(s.startsAt))),
+      list: slotList(fresh.map((s) => label(s.startsAt))),
     });
     const after = (await h.state.read(SENDER)).offer!;
     expect(after.slots).toEqual(fresh);
@@ -877,6 +936,7 @@ describe('SchedulingOutOfHoursPolicy.handleReply (T3: the customer answers the o
       await expect(h.policy.handleReply(reply('mmm no sé'))).resolves.toEqual({
         kind: 'reply',
         text: notUnderstoodText(),
+        list: slotList(THREE.map((slot) => label(slot.startsAt))),
       });
       expect((await h.state.read(SENDER)).offer?.unclearCount).toBe(1);
       expect(h.createHumanRequest).not.toHaveBeenCalled();
@@ -908,7 +968,11 @@ describe('SchedulingOutOfHoursPolicy.handleReply (T3: the customer answers the o
       const h = setup({ slots: slotsOk(THREE.slice(0, 2)) });
       await withOffer(h);
       const result = await h.policy.handleReply(reply('3'));
-      expect(result).toEqual({ kind: 'reply', text: notUnderstoodText() });
+      expect(result).toEqual({
+        kind: 'reply',
+        text: notUnderstoodText(),
+        list: slotList(THREE.slice(0, 2).map((slot) => label(slot.startsAt))),
+      });
       expect(h.createHumanRequest).not.toHaveBeenCalled();
     });
   });
@@ -1092,6 +1156,7 @@ describe('SchedulingOutOfHoursPolicy review advisories (T4 fold-in)', () => {
             OPEN_WHEN,
             slotsOf(offered).map((slot) => label(slot.startsAt)),
           ),
+          list: slotList(slotsOf(offered).map((slot) => label(slot.startsAt))),
         });
         expect((await h.state.read(SENDER)).offer?.slots).toEqual(
           slotsOf(offered),
@@ -1107,6 +1172,7 @@ describe('SchedulingOutOfHoursPolicy review advisories (T4 fold-in)', () => {
           OPEN_WHEN,
           THREE.map((slot) => label(slot.startsAt)),
         ),
+        list: slotList(THREE.map((slot) => label(slot.startsAt))),
       });
       expect((await h.state.read(SENDER)).offer?.slots).toEqual(THREE);
     });
@@ -1133,6 +1199,7 @@ describe('SchedulingOutOfHoursPolicy review advisories (T4 fold-in)', () => {
           text: slotTakenText(
             slotsOf(offered).map((slot) => label(slot.startsAt)),
           ),
+          list: slotList(slotsOf(offered).map((slot) => label(slot.startsAt))),
         });
         expect((await h.state.read(SENDER)).offer?.slots).toEqual(
           slotsOf(offered),
@@ -1556,7 +1623,11 @@ describe('SchedulingOutOfHoursPolicy review advisories (T4 fold-in)', () => {
       const result = await h.policy.handleReply(reply('cancela mi cita'));
       // No appointment anywhere: the offer logic ("cancel" is not a slot).
       expect(h.cancelHumanRequest).not.toHaveBeenCalled();
-      expect(result).toEqual({ kind: 'reply', text: notUnderstoodText() });
+      expect(result).toEqual({
+        kind: 'reply',
+        text: notUnderstoodText(),
+        list: slotList(THREE.map((slot) => label(slot.startsAt))),
+      });
     });
   });
 });

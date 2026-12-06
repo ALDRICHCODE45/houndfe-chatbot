@@ -14,6 +14,8 @@ import {
   rescheduleOfferText,
   rescheduledText,
   reminderText,
+  SLOT_LIST_BUTTON,
+  slotList,
   slotTakenText,
   staffChangedText,
   whatTimeText,
@@ -55,7 +57,7 @@ describe('S3 texts (usted), byte-identical with the placeholders filled', () => 
         '1. hoy a las 4:00 p. m.\n' +
         '2. mañana a las 9:30 a. m.\n' +
         '3. el lunes 16 de noviembre a las 10:00 a. m.\n' +
-        'Responda con el número.',
+        'Puede tocar *Ver horarios* y elegir uno, o escribirme el día y la hora que prefiere.',
     );
   });
 
@@ -63,7 +65,7 @@ describe('S3 texts (usted), byte-identical with the placeholders filled', () => 
     expect(offerText('mañana a las 9:00 a. m.', SLOTS.slice(0, 1))).toBe(
       'Ahorita nuestro equipo no está disponible (abrimos mañana a las 9:00 a. m.). ¿Quiere que una persona le atienda en alguno de estos horarios?\n' +
         '1. hoy a las 4:00 p. m.\n' +
-        'Responda con el número.',
+        'Puede tocar *Ver horarios* y elegir uno, o escribirme el día y la hora que prefiere.',
     );
     expect(offerText('x', SLOTS.slice(0, 2))).toContain('\n2. mañana');
     expect(offerText('x', SLOTS.slice(0, 2))).not.toContain('3.');
@@ -85,7 +87,7 @@ describe('S3 texts (usted), byte-identical with the placeholders filled', () => 
         '5. el lunes 16 de noviembre a las 11:00 a. m.\n' +
         '6. el lunes 16 de noviembre a las 11:30 a. m.\n' +
         '7. el lunes 16 de noviembre a las 12:00 p. m.\n' +
-        'Responda con el número.',
+        'Puede tocar *Ver horarios* y elegir uno, o escribirme el día y la hora que prefiere.',
     );
   });
 
@@ -95,7 +97,10 @@ describe('S3 texts (usted), byte-identical with the placeholders filled', () => 
     expect(ten.split('\n')).toHaveLength(12);
     const taken = slotTakenText(slotsOf(10));
     expect(
-      taken.endsWith('\n10. el lunes 16 de noviembre a la 1:30 p. m.'),
+      taken.endsWith(
+        '\n10. el lunes 16 de noviembre a la 1:30 p. m.\n' +
+          'Puede tocar *Ver horarios* y elegir uno, o escribirme el día y la hora que prefiere.',
+      ),
     ).toBe(true);
     expect(() => slotTakenText(slotsOf(11))).toThrow(RangeError);
   });
@@ -106,7 +111,7 @@ describe('S3 texts (usted), byte-identical with the placeholders filled', () => 
         '1. hoy a las 4:00 p. m.\n' +
         '2. mañana a las 9:30 a. m.\n' +
         '3. el lunes 16 de noviembre a las 10:00 a. m.\n' +
-        'Responda con el número.',
+        'Puede tocar *Ver horarios* y elegir uno, o escribirme el día y la hora que prefiere.',
     );
   });
 
@@ -114,7 +119,7 @@ describe('S3 texts (usted), byte-identical with the placeholders filled', () => 
     expect(rescheduleOfferText(SLOTS.slice(0, 1))).toBe(
       'Estos son los horarios disponibles para su cita:\n' +
         '1. hoy a las 4:00 p. m.\n' +
-        'Responda con el número.',
+        'Puede tocar *Ver horarios* y elegir uno, o escribirme el día y la hora que prefiere.',
     );
     expect(rescheduleOfferText(SLOTS.slice(0, 2))).not.toContain('3.');
     expect(() => rescheduleOfferText([])).toThrow(RangeError);
@@ -126,7 +131,7 @@ describe('S3 texts (usted), byte-identical with the placeholders filled', () => 
 
   it('not understood', () => {
     expect(notUnderstoodText()).toBe(
-      'No entendí qué horario prefiere. Responda con el número de la opción.',
+      'No entendí qué horario prefiere. Puede tocar *Ver horarios* y elegir uno, o escribirme el día y la hora.',
     );
   });
 
@@ -147,7 +152,8 @@ describe('S3 texts (usted), byte-identical with the placeholders filled', () => 
       'Ese horario se acaba de ocupar. Estos siguen disponibles:\n' +
         '1. hoy a las 4:00 p. m.\n' +
         '2. mañana a las 9:30 a. m.\n' +
-        '3. el lunes 16 de noviembre a las 10:00 a. m.',
+        '3. el lunes 16 de noviembre a las 10:00 a. m.\n' +
+        'Puede tocar *Ver horarios* y elegir uno, o escribirme el día y la hora que prefiere.',
     );
   });
 
@@ -214,7 +220,7 @@ describe('tú variants through the curated phrase pairs', () => {
         '1. hoy a las 4:00 p. m.\n' +
         '2. mañana a las 9:30 a. m.\n' +
         '3. el lunes 16 de noviembre a las 10:00 a. m.\n' +
-        'Responde con el número.',
+        'Puedes tocar *Ver horarios* y elegir uno, o escribirme el día y la hora que prefieres.',
     ],
     [
       'reschedule offer',
@@ -223,7 +229,7 @@ describe('tú variants through the curated phrase pairs', () => {
         '1. hoy a las 4:00 p. m.\n' +
         '2. mañana a las 9:30 a. m.\n' +
         '3. el lunes 16 de noviembre a las 10:00 a. m.\n' +
-        'Responde con el número.',
+        'Puedes tocar *Ver horarios* y elegir uno, o escribirme el día y la hora que prefieres.',
     ],
     [
       'reschedule offer with 10 slots',
@@ -235,12 +241,12 @@ describe('tú variants through the curated phrase pairs', () => {
               `${index + 1}. el lunes 16 de noviembre ${slot.time.startsWith('1:') ? 'a la' : 'a las'} ${slot.time}`,
           )
           .join('\n') +
-        '\nResponde con el número.',
+        '\nPuedes tocar *Ver horarios* y elegir uno, o escribirme el día y la hora que prefieres.',
     ],
     [
       'not understood',
       () => notUnderstoodText(),
-      'No entendí qué horario prefieres. Responde con el número de la opción.',
+      'No entendí qué horario prefieres. Puedes tocar *Ver horarios* y elegir uno, o escribirme el día y la hora.',
     ],
     [
       'booked',
@@ -258,7 +264,8 @@ describe('tú variants through the curated phrase pairs', () => {
       'Ese horario se acaba de ocupar. Estos siguen disponibles:\n' +
         '1. hoy a las 4:00 p. m.\n' +
         '2. mañana a las 9:30 a. m.\n' +
-        '3. el lunes 16 de noviembre a las 10:00 a. m.',
+        '3. el lunes 16 de noviembre a las 10:00 a. m.\n' +
+        'Puedes tocar *Ver horarios* y elegir uno, o escribirme el día y la hora que prefieres.',
     ],
     [
       'no slots',
@@ -319,5 +326,58 @@ describe('tú variants through the curated phrase pairs', () => {
     expect(applyCustomerStyle(bookedText(slot), TU)).toBe(
       'Listo, quedó agendado para el sábado 14 de noviembre a la 1:00 p. m. A esa hora una persona del equipo te escribe por aquí.',
     );
+  });
+});
+
+describe('S9a slot list (interactive LIST next to every slot offer)', () => {
+  it('button «Ver horarios», one row per slot in offer order, id slot_pick:<n>', () => {
+    expect(SLOT_LIST_BUTTON).toBe('Ver horarios');
+    expect(slotList(SLOTS)).toEqual({
+      buttonText: 'Ver horarios',
+      rows: [
+        { id: 'slot_pick:1', title: 'Hoy', description: '4:00 p. m.' },
+        { id: 'slot_pick:2', title: 'Mañana', description: '9:30 a. m.' },
+        {
+          id: 'slot_pick:3',
+          title: 'El lunes 16 de noviembre',
+          description: '10:00 a. m.',
+        },
+      ],
+    });
+  });
+
+  it('a row title never exceeds 24 chars (long day labels are shortened)', () => {
+    const rows = slotList([
+      { day: 'el miércoles 30 de septiembre', time: '12:30 p. m.' },
+      { day: 'el sábado 14 de noviembre', time: '1:00 p. m.' },
+    ]).rows;
+    expect(rows.map((row) => row.title)).toEqual([
+      'Miércoles 30 de sep.',
+      'Sábado 14 de noviembre',
+    ]);
+    for (const row of rows) {
+      expect(row.title.length).toBeLessThanOrEqual(24);
+      expect(row.description.length).toBeLessThanOrEqual(72);
+    }
+  });
+
+  it('lists up to 10 rows and rejects an empty or oversized list', () => {
+    expect(slotList(slotsOf(10)).rows.map((row) => row.id)).toEqual(
+      Array.from({ length: 10 }, (_, index) => `slot_pick:${index + 1}`),
+    );
+    expect(() => slotList([])).toThrow(RangeError);
+    expect(() => slotList(slotsOf(11))).toThrow(RangeError);
+  });
+
+  it('every slot-offer text invites to tap *Ver horarios* or say the day and time (never «Responda con el número»)', () => {
+    for (const text of [
+      offerText('x', SLOTS),
+      rescheduleOfferText(SLOTS),
+      slotTakenText(SLOTS),
+      notUnderstoodText(),
+    ]) {
+      expect(text).toContain('Puede tocar *Ver horarios* y elegir uno');
+      expect(text).not.toContain('número');
+    }
   });
 });

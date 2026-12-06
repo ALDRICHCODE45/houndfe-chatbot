@@ -377,14 +377,14 @@ Cada pedido que confirmes crea una venta real CONFIRMED en el POS (`AGENTS.md`, 
 
 | # | Mandás | Esperado |
 | --- | --- | --- |
-| N1 | «Quiero hablar con una persona» | «Ahorita nuestro equipo no está disponible (abrimos {cuándo}). ¿Quiere que una persona le atienda en alguno de estos horarios?» + «1. {día} a las {hora}» … hasta 5 + «Responda con el número.» (`:30`). Todavía no se crea ninguna solicitud |
-| N2 | «mañana temprano» | «No entendí qué horario prefiere. Responda con el número de la opción.» |
-| N3 | «2» (o «la segunda», o el día y la hora exactos de una opción) | «Listo, quedó agendado para {día} a las {hora}. A esa hora una persona del equipo le escribe por aquí.» (`:58`). Si cae fuera de tu ventana de 24 h: «… A esa hora le escribimos; cuando le llegue el mensaje, respóndanos para continuar.» POS: cita agendada |
+| N1 | «Quiero hablar con una persona» | Un solo mensaje con lista: «Ahorita nuestro equipo no está disponible (abrimos {cuándo}). ¿Quiere que una persona le atienda en alguno de estos horarios?» + «1. {día} a las {hora}» … hasta 5 + «Puede tocar *Ver horarios* y elegir uno, o escribirme el día y la hora que prefiere.» (`:78`), con el botón [Ver horarios] que abre una fila por horario en el mismo orden (título = día, p. ej. «Mañana»; descripción = hora). Todavía no se crea ninguna solicitud |
+| N2 | «mañana temprano» | «No entendí qué horario prefiere. Puede tocar *Ver horarios* y elegir uno, o escribirme el día y la hora.» + el mismo botón [Ver horarios] con los horarios ofrecidos |
+| N3 | Tocar [Ver horarios] → la 2.ª fila (o escribir «2», «la segunda», o el día y la hora de una opción, p. ej. «sí, por favor, quiero el lunes a las 9:30») | «Listo, quedó agendado para {día} a las {hora}. A esa hora una persona del equipo le escribe por aquí.» (`:106`). Si cae fuera de tu ventana de 24 h: «… A esa hora le escribimos; cuando le llegue el mensaje, respóndanos para continuar.» POS: cita agendada |
 | N4 | «¿A qué hora quedé?» | «Su cita es {día} a las {hora}. Una persona del equipo le escribe por aquí a esa hora.» |
 | N5 | «Quiero hablar con una persona» (con la cita ya agendada) | «Ya tiene una cita para {día} a las {hora}. ¿Quiere cambiarla?» |
-| N6 | «quiero cambiar mi cita» → un número | «Estos son los horarios disponibles para su cita:» + la lista → «Listo, cambié su cita para {día} a las {hora}.» |
-| N7 | En el POS, el equipo cambia la cita | «El equipo cambió su cita para {día} a las {hora}.» (`:111`) |
-| N8 | Recordatorio antes de la cita | «Le recuerdo que a las {hora} una persona del equipo le atiende por aquí.» (`:107`). verificar cuánto antes lo manda el backend |
+| N6 | «quiero cambiar mi cita» → tocar una fila de [Ver horarios] (o escribir el número o el día y la hora) | «Estos son los horarios disponibles para su cita:» + los horarios numerados + «Puede tocar *Ver horarios* y elegir uno, o escribirme el día y la hora que prefiere.» con el botón [Ver horarios] → «Listo, cambié su cita para {día} a las {hora}.» Si el horario se acaba de ocupar: «Ese horario se acaba de ocupar. Estos siguen disponibles:» + los horarios + la misma invitación y el botón |
+| N7 | En el POS, el equipo cambia la cita | «El equipo cambió su cita para {día} a las {hora}.» (`:160`) |
+| N8 | Recordatorio antes de la cita | «Le recuerdo que a las {hora} una persona del equipo le atiende por aquí.» (`:156`). verificar cuánto antes lo manda el backend |
 | N9 | «cancela mi cita» | «Listo, cancelé su cita. Si necesita algo más, aquí sigo para ayudarle.» |
 
 Si no hay horarios libres: «Por ahora no tenemos horarios disponibles en los próximos días. Ya dejé su solicitud y le escriben en cuanto abramos ({cuándo}).»

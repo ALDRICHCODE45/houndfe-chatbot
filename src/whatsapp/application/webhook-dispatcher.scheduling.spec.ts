@@ -34,8 +34,27 @@ const text = (id: string, body: string) => ({
   text: { body },
 });
 
+const LIST = {
+  buttonText: 'Ver horarios',
+  rows: [
+    { id: 'slot_pick:1', title: 'Mañana', description: '9:00 a. m.' },
+    { id: 'slot_pick:2', title: 'Mañana', description: '9:30 a. m.' },
+  ],
+};
+
+const slotTap = (id: string, rowId: string, title = 'Mañana') => ({
+  id,
+  from: SENDER,
+  timestamp: '1731427200',
+  type: 'interactive',
+  interactive: {
+    type: 'list_reply',
+    list_reply: { id: rowId, title, description: '9:30 a. m.' },
+  },
+});
+
 const OFFER =
-  'Ahorita nuestro equipo no está disponible (abrimos mañana a las 9:00 a. m.). ¿Quiere que una persona le atienda en alguno de estos horarios?\n1. mañana a las 9:00 a. m.\nResponda con el número.';
+  'Ahorita nuestro equipo no está disponible (abrimos mañana a las 9:00 a. m.). ¿Quiere que una persona le atienda en alguno de estos horarios?\n1. mañana a las 9:00 a. m.\nPuede tocar *Ver horarios* y elegir uno, o escribirme el día y la hora que prefiere.';
 
 function setup(
   options: {
@@ -45,6 +64,7 @@ function setup(
     withHandleReply?: boolean;
     noTeam?: boolean;
     style?: { register: 'tu' | 'usted'; emojis: boolean; tone: string };
+    interactiveFails?: boolean;
   } = {},
 ) {
   const sender = {
@@ -53,8 +73,16 @@ function setup(
     ),
     sendTemplate: jest.fn(),
     sendImage: jest.fn(),
-    sendInteractive: jest.fn(),
+    sendInteractive: jest.fn(() =>
+      options.interactiveFails === true
+        ? Promise.reject(new Error('meta 500'))
+        : Promise.resolve({
+            providerMessageId: 'wamid.list',
+            providerMessageIds: ['wamid.list'],
+          }),
+    ),
   };
+  const recentOutbound = { remember: jest.fn(), isKnown: () => false };
   const agent = {
     prepareCustomer: jest.fn(() => Promise.resolve()),
     customerStyle: jest.fn(
@@ -114,7 +142,7 @@ function setup(
     { handle: jest.fn() } as unknown as AgentRunner,
     sender,
     dedup,
-    { remember: jest.fn(), isKnown: () => false },
+    recentOutbound,
     handoff as unknown as HumanHandoffService,
     store as unknown as ConversationStore,
     { admit: jest.fn() } as unknown as ReceiptIngressService,
@@ -136,6 +164,7 @@ function setup(
     requestTalkToHuman,
     planAsk,
     handleReply,
+    recentOutbound,
   };
 }
 
@@ -179,7 +208,9 @@ describe('WebhookDispatcherService scheduling (unit 14 T3)', () => {
       expect(sent[0].text).toContain(
         '¿Quieres que una persona te atienda en alguno de estos horarios?',
       );
-      expect(sent[0].text).toContain('Responde con el número.');
+      expect(sent[0].text).toContain(
+        'Puedes tocar *Ver horarios* y elegir uno, o escribirme el día y la hora que prefieres.',
+      );
       expect(sent[0].text).toContain('1. mañana a las 9:00 a. m.');
     });
 
@@ -349,6 +380,156 @@ describe('WebhookDispatcherService scheduling (unit 14 T3)', () => {
       const h = setup({ withHandleReply: false });
       await h.service.dispatch(event([text('wamid.r8', 'hola')]));
       expect(h.agent.tryHandle).toHaveBeenCalledTimes(1);
+    });
+  });
+  describe('S9a: the slot offer as an interactive LIST', () => {
+    it('an offer plan with a list is sent as ONE list message (body, «Ver horarios», one row per slot)', async () => {
+      const h = setup({ plan: { kind: 'reply', text: OFFER, list: LIST } });
+      await h.service.dispatch(
+        event([text('wamid.l1', 'quiero hablar con una persona')]),
+      );
+      expect(h.sender.sendInteractive).toHaveBeenCalledTimes(1);
+      expect(h.sender.sendInteractive).toHaveBeenCalledWith({
+        to: SENDER,
+        body: OFFER,
+        interactive: {
+          type: 'list',
+          buttonText: 'Ver horarios',
+          rows: LIST.rows,
+        },
+      });
+      expect(h.sender.sendText).not.toHaveBeenCalled();
+      expect(h.recentOutbound.remember).toHaveBeenCalledWith('wamid.list');
+      expect(h.dedup.markSeen).toHaveBeenCalledWith('wamid.l1');
+      expect(h.requestTalkToHuman).not.toHaveBeenCalled();
+      expect(h.agent.tryHandle).not.toHaveBeenCalled();
+    });
+
+    it('a tú customer gets the body and the rows styled in tú (day/time untouched)', async () => {
+      const h = setup({
+        plan: { kind: 'reply', text: OFFER, list: LIST },
+        style: { register: 'tu', emojis: false, tone: 'casual' },
+      });
+      await h.service.dispatch(event([text('wamid.l2', 'quiero un asesor')]));
+      const [[sent]] = h.sender.sendInteractive.mock.calls as unknown as [
+        [
+          {
+            body: string;
+            interactive: { buttonText: string; rows: typeof LIST.rows };
+          },
+        ],
+      ];
+      expect(sent.body).toContain(
+        '¿Quieres que una persona te atienda en alguno de estos horarios?',
+      );
+      expect(sent.body).toContain(
+        'Puedes tocar *Ver horarios* y elegir uno, o escribirme el día y la hora que prefieres.',
+      );
+      expect(sent.body).toContain('1. mañana a las 9:00 a. m.');
+      expect(sent.interactive.buttonText).toBe('Ver horarios');
+      expect(sent.interactive.rows).toEqual(LIST.rows);
+    });
+
+    it('a scheduling reply with a list (slot taken / no entendí) is sent as a list too', async () => {
+      const h = setup({
+        reply: {
+          kind: 'reply',
+          text: 'No entendí qué horario prefiere. Puede tocar *Ver horarios* y elegir uno, o escribirme el día y la hora.',
+          list: LIST,
+        },
+      });
+      await h.service.dispatch(event([text('wamid.l3', 'mmm')]));
+      expect(h.sender.sendInteractive).toHaveBeenCalledWith({
+        to: SENDER,
+        body: 'No entendí qué horario prefiere. Puede tocar *Ver horarios* y elegir uno, o escribirme el día y la hora.',
+        interactive: {
+          type: 'list',
+          buttonText: 'Ver horarios',
+          rows: LIST.rows,
+        },
+      });
+      expect(h.sender.sendText).not.toHaveBeenCalled();
+    });
+
+    it('a failed list send falls back to the same text (never lost)', async () => {
+      const h = setup({
+        plan: { kind: 'reply', text: OFFER, list: LIST },
+        interactiveFails: true,
+      });
+      await h.service.dispatch(event([text('wamid.l4', 'un asesor')]));
+      expect(h.sender.sendText).toHaveBeenCalledWith({
+        to: SENDER,
+        text: OFFER,
+      });
+      expect(h.dedup.markSeen).toHaveBeenCalledWith('wamid.l4');
+    });
+
+    it('HUMAN mid-turn: the list is dropped too, message marked seen', async () => {
+      const h = setup({ plan: { kind: 'reply', text: OFFER, list: LIST } });
+      h.handoffMode.isHumanMode
+        .mockResolvedValueOnce(false)
+        .mockResolvedValueOnce(true);
+      await h.service.dispatch(event([text('wamid.l5', 'un asesor')]));
+      expect(h.sender.sendInteractive).not.toHaveBeenCalled();
+      expect(h.sender.sendText).not.toHaveBeenCalled();
+      expect(h.dedup.markSeen).toHaveBeenCalledWith('wamid.l5');
+    });
+
+    it('a reply without a list is still plain text', async () => {
+      const h = setup({ reply: { kind: 'reply', text: 'Listo.' } });
+      await h.service.dispatch(event([text('wamid.l6', '2')]));
+      expect(h.sender.sendInteractive).not.toHaveBeenCalled();
+      expect(h.sender.sendText).toHaveBeenCalledWith({
+        to: SENDER,
+        text: 'Listo.',
+      });
+    });
+  });
+
+  describe('S9a: a tapped slot row reaches the policy as the typed number', () => {
+    it('slot_pick:2 is handled like typing «2» (BEFORE the LLM turn)', async () => {
+      const h = setup({
+        reply: {
+          kind: 'reply',
+          text: 'Listo, quedó agendado para mañana a las 9:30 a. m. A esa hora una persona del equipo le escribe por aquí.',
+        },
+      });
+      await h.service.dispatch(event([slotTap('wamid.s1', 'slot_pick:2')]));
+      expect(h.handleReply).toHaveBeenCalledWith({
+        senderId: SENDER,
+        text: '2',
+        inboundAt: '2024-11-12T16:00:00.000Z',
+        messageId: 'wamid.s1',
+      });
+      expect(h.agent.tryHandle).not.toHaveBeenCalled();
+      expect(h.sender.sendText).toHaveBeenCalledTimes(1);
+      expect(h.dedup.markSeen).toHaveBeenCalledWith('wamid.s1');
+    });
+
+    it('a slot tap the policy passes on (no active offer) never books: the normal turn runs', async () => {
+      const h = setup({ reply: { kind: 'pass' } });
+      await h.service.dispatch(event([slotTap('wamid.s2', 'slot_pick:2')]));
+      expect(h.handleReply).toHaveBeenCalledTimes(1);
+      expect(h.requestTalkToHuman).not.toHaveBeenCalled();
+      expect(h.agent.tryHandle).toHaveBeenCalledTimes(1);
+    });
+
+    it('other interactive ids (and malformed slot ids) still never reach the policy', async () => {
+      const h = setup({ reply: { kind: 'reply', text: 'x' } });
+      await h.service.dispatch(
+        event([
+          slotTap('wamid.s3', 'slot_pick:0'),
+          slotTap('wamid.s4', 'pick_product:abc'),
+        ]),
+      );
+      expect(h.handleReply).not.toHaveBeenCalled();
+    });
+
+    it('HUMAN mode: a slot tap is not even shown to the policy', async () => {
+      const h = setup({ human: true, reply: { kind: 'reply', text: 'x' } });
+      await h.service.dispatch(event([slotTap('wamid.s5', 'slot_pick:1')]));
+      expect(h.handleReply).not.toHaveBeenCalled();
+      expect(h.sender.sendText).not.toHaveBeenCalled();
     });
   });
 });

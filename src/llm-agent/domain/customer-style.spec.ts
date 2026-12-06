@@ -420,10 +420,16 @@ describe('applyCustomerStyle: scheduled-conversation phrases (unit 14)', () => {
       '¿Quieres que una persona te atienda en alguno de estos horarios?',
     ],
     ['Responda con el número.', 'Responde con el número.'],
+    // S9a: the call to action under every slot offer and the «no entendí».
     [
-      'No entendí qué horario prefiere. Responda con el número de la opción.',
-      'No entendí qué horario prefieres. Responde con el número de la opción.',
+      'Puede tocar *Ver horarios* y elegir uno, o escribirme el día y la hora que prefiere.',
+      'Puedes tocar *Ver horarios* y elegir uno, o escribirme el día y la hora que prefieres.',
     ],
+    [
+      'No entendí qué horario prefiere. Puede tocar *Ver horarios* y elegir uno, o escribirme el día y la hora.',
+      'No entendí qué horario prefieres. Puedes tocar *Ver horarios* y elegir uno, o escribirme el día y la hora.',
+    ],
+    ['Ver horarios', 'Ver horarios'],
     [
       'A esa hora una persona del equipo le escribe por aquí.',
       'A esa hora una persona del equipo te escribe por aquí.',

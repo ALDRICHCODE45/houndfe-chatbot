@@ -231,6 +231,30 @@ describe('TalkToHumanService.handle', () => {
       expect(h.requestTalkToHuman).not.toHaveBeenCalled();
     });
 
+    it('S9a: respond() keeps the slot list of a reply plan; a plain copy has none', async () => {
+      const list = {
+        buttonText: 'Ver horarios',
+        rows: [
+          { id: 'slot_pick:1', title: 'Mañana', description: '9:00 a. m.' },
+        ],
+      };
+      const offered = setup(registered(), {
+        outOfHoursReply: () => Promise.resolve('x'),
+        planAsk: () => Promise.resolve({ kind: 'reply', text: 'oferta', list }),
+      });
+      await expect(offered.service.respond(INPUT)).resolves.toEqual({
+        text: 'oferta',
+        list,
+      });
+      await expect(offered.service.handle(INPUT)).resolves.toBe('oferta');
+      const plain = setup(registered({ businessHours: null }));
+      await expect(plain.service.respond(INPUT)).resolves.toEqual({
+        text: TALK_TO_HUMAN_IN_HOURS_REPLY,
+      });
+      const failed = setup(new Error('down'));
+      await expect(failed.service.respond(INPUT)).resolves.toBeNull();
+    });
+
     it('create_then_reply: creates the unscheduled request and, closed, answers the plan copy', async () => {
       const outOfHoursReply = jest.fn(() => Promise.resolve('texto fijo'));
       const h = setup(registered({ businessHours: closed }), {

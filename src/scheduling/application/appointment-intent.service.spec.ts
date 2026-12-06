@@ -19,10 +19,15 @@ import {
   notUnderstoodText,
   rescheduleOfferText,
   rescheduledText,
+  slotList,
   slotTakenText,
   whatTimeText,
 } from '../domain/scheduling-copy';
 import { formatWhen, slotLabel } from '../domain/slot-time';
+import {
+  interactiveReplyText,
+  slotPickReplyId,
+} from '../../llm-agent/domain/customer-reply';
 import { AppointmentIntentService } from './appointment-intent.service';
 import { SchedulingStateService } from './scheduling-state.service';
 
@@ -364,6 +369,7 @@ describe('AppointmentIntentService (T4)', () => {
       expect(outcome).toEqual({
         kind: 'reply',
         text: rescheduleOfferText(THREE.map((slot) => label(slot.startsAt))),
+        list: slotList(THREE.map((slot) => label(slot.startsAt))),
       });
       const { offer } = await h.state.read(SENDER);
       expect(offer).toMatchObject({
@@ -382,6 +388,7 @@ describe('AppointmentIntentService (T4)', () => {
       expect(outcome).toEqual({
         kind: 'reply',
         text: rescheduleOfferText(THREE.map((slot) => label(slot.startsAt))),
+        list: slotList(THREE.map((slot) => label(slot.startsAt))),
       });
     });
 
@@ -478,6 +485,7 @@ describe('AppointmentIntentService (T4)', () => {
           text: rescheduleOfferText(
             slotsOf(offered).map((slot) => label(slot.startsAt)),
           ),
+          list: slotList(slotsOf(offered).map((slot) => label(slot.startsAt))),
         });
         expect((await h.state.read(SENDER)).offer?.slots).toEqual(
           slotsOf(offered),
@@ -565,6 +573,27 @@ describe('AppointmentIntentService (T4)', () => {
       });
     });
 
+    it('S9a: a tapped list row (slot_pick:2) reschedules exactly like typing «2»', async () => {
+      const h = setup({ offer: rescheduleOffer() });
+      const outcome = await h.handle(
+        interactiveReplyText(slotPickReplyId(2), 'Mañana'),
+        'wamid.TAP',
+      );
+      expect(h.rescheduleRequest).toHaveBeenCalledWith(
+        'req-77',
+        {
+          scheduledFor: SLOT_2,
+          lastCustomerMessageAt: INBOUND,
+          triggerWaMessageId: 'wamid.TAP',
+        },
+        '11111111-1111-4111-8111-111111111111',
+      );
+      expect(outcome).toEqual({
+        kind: 'reply',
+        text: rescheduledText(label(SLOT_2)),
+      });
+    });
+
     it('UNCHANGED: the same text, no count', async () => {
       const h = setup({
         offer: rescheduleOffer(),
@@ -600,6 +629,7 @@ describe('AppointmentIntentService (T4)', () => {
       expect(outcome).toEqual({
         kind: 'reply',
         text: slotTakenText(fresh.map((slot) => label(slot.startsAt))),
+        list: slotList(fresh.map((slot) => label(slot.startsAt))),
       });
       const { offer } = await h.state.read(SENDER);
       expect(offer).toMatchObject({
@@ -872,6 +902,7 @@ describe('AppointmentIntentService (T4)', () => {
       await expect(h.handle('el que sea')).resolves.toEqual({
         kind: 'reply',
         text: notUnderstoodText(),
+        list: slotList(THREE.map((slot) => label(slot.startsAt))),
       });
       expect((await h.state.read(SENDER)).offer?.unclearCount).toBe(1);
       await expect(h.handle('no sé')).resolves.toEqual({ kind: 'pass' });
