@@ -10,6 +10,12 @@ import type {
   ReplyOutcome,
 } from '../domain/out-of-hours-policy';
 import type { WebhookEventDto } from '../presentation/dto/webhook-event.dto';
+import { InMemoryConversationStore } from '../../conversation/infrastructure/in-memory-conversation.store';
+import { AppointmentIntentService } from '../../scheduling/application/appointment-intent.service';
+import { SchedulingOutOfHoursPolicy } from '../../scheduling/application/scheduling-out-of-hours.policy';
+import { SchedulingStateService } from '../../scheduling/application/scheduling-state.service';
+import { whatTimeText } from '../../scheduling/domain/scheduling-copy';
+import { slotLabel } from '../../scheduling/domain/slot-time';
 import { WebhookDispatcherService } from './webhook-dispatcher.service';
 
 /**
@@ -65,6 +71,8 @@ function setup(
     noTeam?: boolean;
     style?: { register: 'tu' | 'usted'; emojis: boolean; tone: string };
     interactiveFails?: boolean;
+    /** A real policy instead of the stubbed one. */
+    policy?: OutOfHoursPolicy;
   } = {},
 ) {
   const sender = {
@@ -153,7 +161,7 @@ function setup(
     handoffMode,
     { onCustomerInbound: jest.fn(() => Promise.resolve()) },
     options.noTeam === true ? undefined : { requestTalkToHuman },
-    policy,
+    options.policy ?? policy,
   );
   return {
     service,
@@ -382,6 +390,90 @@ describe('WebhookDispatcherService scheduling (unit 14 T3)', () => {
       expect(h.agent.tryHandle).toHaveBeenCalledTimes(1);
     });
   });
+  describe('S12a: a natural question about the booked appointment (live N4)', () => {
+    const N4 =
+      'Hola buenas tardes, a que hora teníamos agendada la atención con un humano?';
+    const NOW = new Date('2026-11-12T20:00:00.000Z');
+    const BOOKED_AT = '2026-11-13T17:00:00.000Z';
+
+    /** The real policy + appointment intents over an in-memory store. */
+    async function realPolicy(booked: boolean) {
+      const store = new InMemoryConversationStore();
+      const clock = () => NOW;
+      const getConversationState = jest.fn(() =>
+        Promise.resolve({
+          kind: 'ok' as const,
+          mode: 'BOT' as const,
+          handoffEpoch: 0,
+          sessionState: null,
+          requestId: null,
+          assigneeFirstName: null,
+          scheduledRequest: null,
+        }),
+      );
+      const state = new SchedulingStateService(
+        { store, live: { getConversationState } },
+        { clock },
+      );
+      if (booked)
+        await state.bookAppointment(SENDER, {
+          requestId: 'req-77',
+          subtype: 'TALK_TO_HUMAN',
+          scheduledFor: BOOKED_AT,
+          scheduleVersion: 1,
+          timeZone: 'America/Mexico_City',
+          rescheduleCount: 0,
+        });
+      const listSlots = jest.fn();
+      const createHumanRequest = jest.fn();
+      const appointments = new AppointmentIntentService(
+        {
+          scheduling: { listSlots, rescheduleRequest: jest.fn() },
+          requests: { cancelHumanRequest: jest.fn() },
+          state,
+          registry: { closeRequest: jest.fn() },
+        },
+        { clock },
+      );
+      const policy = new SchedulingOutOfHoursPolicy(
+        {
+          scheduling: { listSlots },
+          requests: { createHumanRequest },
+          state,
+          team: { requestTalkToHuman: jest.fn() },
+          registry: { recordOpenRequest: jest.fn(), getRequest: jest.fn() },
+          appointments,
+        },
+        { clock },
+      );
+      return { policy, listSlots, createHumanRequest };
+    }
+
+    it('with a booked appointment it is answered by the scheduling path: no talk-to-human request, no agent turn', async () => {
+      const real = await realPolicy(true);
+      const h = setup({ policy: real.policy });
+      await h.service.dispatch(event([text('wamid.n4', N4)]));
+      expect(h.requestTalkToHuman).not.toHaveBeenCalled();
+      expect(real.createHumanRequest).not.toHaveBeenCalled();
+      expect(h.agent.tryHandle).not.toHaveBeenCalled();
+      expect(h.sender.sendText).toHaveBeenCalledTimes(1);
+      expect(h.sender.sendText).toHaveBeenCalledWith({
+        to: SENDER,
+        text: whatTimeText(slotLabel(BOOKED_AT, 'America/Mexico_City', NOW)),
+      });
+      const sent = JSON.stringify(h.sender.sendText.mock.calls);
+      expect(sent).not.toContain('no está disponible');
+    });
+
+    it('without an appointment it is not a talk-to-human request either: the normal agent turn runs', async () => {
+      const real = await realPolicy(false);
+      const h = setup({ policy: real.policy });
+      await h.service.dispatch(event([text('wamid.n4b', N4)]));
+      expect(h.requestTalkToHuman).not.toHaveBeenCalled();
+      expect(h.agent.tryHandle).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('S9a: the slot offer as an interactive LIST', () => {
     it('an offer plan with a list is sent as ONE list message (body, «Ver horarios», one row per slot)', async () => {
       const h = setup({ plan: { kind: 'reply', text: OFFER, list: LIST } });

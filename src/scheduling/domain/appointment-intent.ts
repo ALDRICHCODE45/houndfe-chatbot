@@ -38,11 +38,37 @@ const OWN = '(?:mi |la |el )?';
 const OTHER_TIME =
   '(?: (?:para|a|por) (?:otro|otra) (?:dia|hora|horario|fecha))?';
 
+// S12a: who the appointment is with ("con un humano", "con el asesor").
+const WITH_PERSON =
+  ' con (?:ustedes|(?:un |una |el |la )?(?:humano|humana|persona|asesor|asesora|agente|alguien)(?: del equipo)?)';
+// S12a: what was booked. A bare "la atención" may be the store's service
+// hours («¿a qué hora es la atención?»), so it needs "mi" or a person.
+const BOOKED_THING = `(?:(?:mi |la )?(?:cita|llamada)(?:${WITH_PERSON})?|mi atencion(?:${WITH_PERSON})?|la atencion${WITH_PERSON})`;
+const BOOKED = '(?:agendad[oa]|programad[oa]|apartad[oa])';
+const ASK_WHEN =
+  '(?:a que hora|cuando|que dia(?: y a que hora)?|que dia y hora)';
+const CONTACT =
+  '(?:toca|escriben|atienden|hablan|llaman|marcan|contactan|agendaron|programaron|citaron|van a (?:escribir|atender|hablar|llamar|marcar|contactar))';
+
 const WHAT_TIME = anchored(
   'a que hora (?:quede|quedamos|quedo|me toca|me escriben|me van a escribir|me atienden|me van a atender|me hablan|me llaman|es mi cita|es la cita|era mi cita|era la cita|fue mi cita)(?: con ustedes)?',
   '(?:cuando|que dia(?: y a que hora)?|que dia y hora) (?:es|era|fue) (?:mi|la) cita',
   '(?:en )?que (?:horario|hora) quede',
+  // S12a: «¿a qué hora teníamos agendada la atención con un humano?»,
+  // «¿a qué hora quedó agendada mi cita?», «¿cuándo es mi atención con una persona?»
+  `${ASK_WHEN} (?:es|era|fue|sera|seria|queda|quedo|quedaron|esta|estaba|tengo|tenia|tenemos|teniamos) (?:${BOOKED} )?${BOOKED_THING}`,
+  // S12a: «¿a qué hora me agendaron?», «¿cuándo me van a contactar?»
+  `${ASK_WHEN} me ${CONTACT}(?: con ustedes)?`,
 );
+
+/** S12a (2): the looser shape, asked ONLY with an upcoming appointment. */
+const LOOSE_ASK = /(?:^| )(?:a que hora|cuando|que dia)(?: |$)/;
+const LOOSE_TOPIC =
+  /(?:^| )(?:agend|cita|atencion|escrib|contact|humano|persona|asesor)/;
+// Store hours, an order or a delivery, a third party's appointment (the vet),
+// and change / cancel words (those have their own anchored matchers).
+const LOOSE_EXCLUDED =
+  /(?:^| )(?:pedido|entrega|envio|envian|enviar|llega|abren|abre|cierran|cierra|horario|tienda|sucursal|local|veterinari|doctor|medic|perro|gato|mascota|cambi|mover|muev|reagend|reprogram|modific|pospon|adelant|recorr|cancel|anul)/;
 
 const CHANGE = anchored(
   `${WANT} ${VERB} ${OWN}cita${OTHER_TIME}`,
@@ -72,6 +98,25 @@ export function parseAppointmentIntent(text: string): AppointmentIntent | null {
   if (CHANGE.test(normalized)) return 'change';
   if (WHAT_TIME.test(normalized)) return 'what_time';
   return null;
+}
+
+/**
+ * S12a (2): a short question about WHEN the booked contact is ("a qué hora" /
+ * "cuándo" / "qué día" plus agend / cita / atención / escrib / contact /
+ * humano / persona / asesor), never about an order, a delivery, store hours,
+ * a third party, nor a change or a cancel. Looser than `parseAppointmentIntent`
+ * on purpose: the caller asks it ONLY when the customer has an upcoming
+ * appointment, and it only ever answers with that appointment's time.
+ */
+export function isLooseAppointmentQuestion(text: string): boolean {
+  if (typeof text !== 'string' || text.length > MAX_LENGTH * 2) return false;
+  const normalized = normalize(text);
+  if (normalized === '' || normalized.length > MAX_LENGTH) return false;
+  return (
+    LOOSE_ASK.test(normalized) &&
+    LOOSE_TOPIC.test(normalized) &&
+    !LOOSE_EXCLUDED.test(normalized)
+  );
 }
 
 const CONFIRM_STARTERS: ReadonlySet<string> = new Set([
