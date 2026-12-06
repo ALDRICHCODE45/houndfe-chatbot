@@ -14,6 +14,10 @@ Owner runs the manual audit on the Meta test number in production (chatbot eece7
 
 - S8. Owner (verbatim): «algo que no me encanta del todo es ese mensaje que se manda, en este caso le atiende el Super, porque asi me llamo, super admin y toma mi primer nombre me imagino, pero no me gusta, deberia ser sin el nombre, algo como "Le atiende un colaborador del equipo houndfe o algo asi, no se"». The live greeting and reassignment notices never show the staff name: «Le atiende una persona del equipo HoundFe.» / «Ahora le atiende otra persona del equipo HoundFe.» (tú: «Te atiende…»).
 
+- S9. Owner (verbatim): «este mecanismo de "responde con el numero", no esta del todo mall, pero sigue siendo antinatural, imagina un anciano, mi abuelo por ejemplo, no entenderia del todo y contestaria, "si, por favor quiero el lunes a las..." me explico??». The natural reply «sí, por favor, quiero el lunes a las 9:30» already booked correctly (live 2026-12-05). Proposed: offer the slots as a WhatsApp interactive list (tap) and change «Responde con el número.» to an invitation to tap or say the day and time; typed numbers/ordinals/day-time keep working.
+- S10. Informational answers (store hours/location, questions) end flat with no next step (owner rule S1 question still open: always end with a next step?).
+- S11. Pickup order summary (before confirm) lacks the store address/hours (shown only after the order is created); photo arrives after the cart/buttons on add; «Te agregué 1 unidad…» note missing when product + presentation are named; no complementary suggestion observed with cat food → verify.
+
 ## Tasks
 - T1 [S1-S3] Deterministic pick when the model does not call a cart tool + guard against action promises without a write. Route: gentle-ai-worker. Commit: 534caeb
 - T2 [S4] Presentations one per line. Route: —. Commit: —
