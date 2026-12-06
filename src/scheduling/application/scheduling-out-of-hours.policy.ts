@@ -171,6 +171,22 @@ export class SchedulingOutOfHoursPolicy implements OutOfHoursPolicy {
     if (businessHours.openNow || businessHours.nextOpenAt === null)
       return { kind: 'default' };
     const openWhen = formatWhen(businessHours.nextOpenAt, answer.timeZone, now);
+    // S13 (audit): an upcoming appointment is answered before any offer
+    // («Ya tiene una cita…¿Quiere cambiarla?»), never a second slot list.
+    const booked = await this.upcomingAppointment(senderId, now);
+    if (booked !== null) {
+      await this.armChangeQuestion(senderId, booked.requestId, now);
+      return {
+        kind: 'reply',
+        text: alreadyBookedText(
+          slotLabel(
+            booked.scheduledFor,
+            booked.timeZone ?? answer.timeZone,
+            now,
+          ),
+        ),
+      };
+    }
     if (answer.slots.length === 0)
       return { kind: 'create_then_reply', closedReply: noSlotsText(openWhen) };
 
@@ -534,6 +550,21 @@ export class SchedulingOutOfHoursPolicy implements OutOfHoursPolicy {
    *  (CANCELLED / RESOLVED in the local registry): such a stale appointment
    *  is dropped and never recovered. An unknown or unreadable registry row
    *  does not disqualify it. */
+  /** S13: the open appointment when it is still ahead; a read failure is
+   *  no appointment (the offer flow keeps today's behavior). */
+  private async upcomingAppointment(senderId: string, now: Date) {
+    try {
+      const appointment = await this.openAppointment(senderId);
+      if (appointment === null) return null;
+      return Date.parse(appointment.scheduledFor) > now.getTime()
+        ? appointment
+        : null;
+    } catch (error) {
+      this.warn('appointment not read before the offer', senderId, error);
+      return null;
+    }
+  }
+
   private async openAppointment(senderId: string) {
     const appointment = await this.ports.state.getAppointment(senderId);
     if (appointment === null) return null;
