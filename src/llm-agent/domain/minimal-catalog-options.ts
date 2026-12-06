@@ -626,40 +626,58 @@ function shortDescription(item: CatalogItemResponse): string | null {
   return /[.!?…]$/.test(bounded) ? bounded : `${bounded}.`;
 }
 
-function priceText(option: CatalogOption): string | null {
+/** S4 (audit): marker for a presentation on its own line under the product. */
+const PRESENTATION_BULLET = '   ◦ ';
+
+/** A product's presentations, one entry each (plus the «y N más» count). */
+function presentationTexts(option: CatalogOption): string[] {
   const { item, availability } = option;
   const variants = Array.isArray(item.variants) ? item.variants : [];
-  if (variants.length > 0) {
-    const status = new Map(
-      availability.variants.map((v) => [v.variantId, v.status]),
-    );
-    const listed = variants
-      .slice(0, PRESENTATIONS_MAX)
-      .map((variant) => {
-        const price = isCents(variant.priceCents)
-          ? ` ${money(variant.priceCents)}`
-          : '';
-        const gone =
-          status.get(variant.variantId) === 'out_of_stock' ? ' (agotada)' : '';
-        return `${variant.name}${price}${gone}`;
-      })
-      .join(', ');
-    const rest = variants.length - PRESENTATIONS_MAX;
-    return rest > 0 ? `${listed} y ${rest} presentaciones más` : listed;
-  }
+  const status = new Map(
+    availability.variants.map((v) => [v.variantId, v.status]),
+  );
+  const listed = variants.slice(0, PRESENTATIONS_MAX).map((variant) => {
+    const price = isCents(variant.priceCents)
+      ? ` ${money(variant.priceCents)}`
+      : '';
+    const gone =
+      status.get(variant.variantId) === 'out_of_stock' ? ' (agotada)' : '';
+    return `${variant.name}${price}${gone}`;
+  });
+  const rest = variants.length - PRESENTATIONS_MAX;
+  return rest > 0 ? [...listed, `y ${rest} presentaciones más`] : listed;
+}
+
+function priceText(option: CatalogOption): string | null {
+  const { item } = option;
   if (isCents(item.price?.priceCents)) return money(item.price.priceCents);
   if (isCents(item.price?.fromPriceCents))
     return `desde ${money(item.price.fromPriceCents)}`;
   return null;
 }
 
-/** S13e: bold name, short description, presentations with prices. */
+/**
+ * S13e: bold name, short description, presentations with prices.
+ * S4 (audit): several presentations go one per line under the product;
+ * a single one stays on the product line.
+ */
 function optionLine(option: CatalogOption): string {
   const label = `• *${option.item.name}*${option.otherBrand ? OTHER_BRAND_LABEL : ''}`;
-  const detail = [shortDescription(option.item), priceText(option)]
+  const presentations = presentationTexts(option);
+  const inline = presentations.length === 1 ? presentations[0] : null;
+  const head = [
+    shortDescription(option.item),
+    presentations.length === 0 ? priceText(option) : inline,
+  ]
     .filter((part): part is string => part !== null)
     .join(' ');
-  return detail.length === 0 ? label : `${label}: ${detail}`;
+  const line = head.length === 0 ? label : `${label}: ${head}`;
+  if (presentations.length < 2) return line;
+  const opener = head.length === 0 ? `${label}:` : line;
+  return [
+    opener,
+    ...presentations.map((p) => `${PRESENTATION_BULLET}${p}`),
+  ].join('\n');
 }
 
 /** The exact product name, plus its presentations when it has several. */
