@@ -30,7 +30,7 @@ Owner runs the manual audit on the Meta test number in production (chatbot eece7
 - T7 [S9, S9a] Scheduling slots as a WhatsApp list + natural call to action; slot taps reach the scheduling policy. Route: gentle-ai-worker + parent fix. Commit: e0095b3, c530a5b
 - T3 [S5,S6] Server handles the [Envío a domicilio] tap (continueToOrder / prepareConfirmation / single saved address) + broadened imitation guard. Route: gentle-ai-worker. Commit: 1329071
 - T8 [S12, S12a] Natural appointment questions answered from the booked appointment. Route: gentle-ai-worker. Commit: 9655393
-- T9 [S13] planAsk answers an upcoming appointment (alreadyBooked + change question) before offering. Route: parent inline. Commit: (this)
+- T9 [S13] planAsk answers an upcoming appointment (alreadyBooked + change question) before offering. Route: parent inline. Commit: 6c28b85
 
 ## Log
 - L1 (2026-12-05, user): «Mira, regularmente no me gusta hacer eso, no me gusta leer y seguir las instrucciones de un papel, me gusta platicarlo contigo, tu me vas diciendo que hacer en la prueba, que esperar, etc.. la hago, te digo "siguiente" o te digo el problema que surgio y como lo arreglamos»
