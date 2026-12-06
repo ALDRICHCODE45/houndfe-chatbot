@@ -266,6 +266,10 @@ const TU_PHRASES: ReadonlyArray<readonly [string, string]> = [
   // variant ends at «la hora.» and its «prefiere» is the pair below).
   ['Puede tocar *Ver horarios*', 'Puedes tocar *Ver horarios*'],
   ['el día y la hora que prefiere.', 'el día y la hora que prefieres.'],
+  [
+    'Si quiere que una persona del equipo le atienda, dígame',
+    'Si quieres que una persona del equipo te atienda, dime',
+  ],
   ['qué horario prefiere', 'qué horario prefieres'],
   ['le escribe por aquí', 'te escribe por aquí'],
   ['le atiende por aquí', 'te atiende por aquí'],

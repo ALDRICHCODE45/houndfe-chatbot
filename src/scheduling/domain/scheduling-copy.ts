@@ -125,6 +125,18 @@ export function slotTakenText(slots: readonly SlotLabel[]): string {
   );
 }
 
+/**
+ * S9a: a slot list row tapped when no offer is open (expired, booked or an
+ * old message). Fixed so the bare «2» never reaches the agent as a catalog
+ * pick.
+ */
+export function staleSlotTapText(): string {
+  return (
+    'Esos horarios ya no están disponibles. ' +
+    'Si quiere que una persona del equipo le atienda, dígame y le muestro los horarios de nuevo.'
+  );
+}
+
 /** `openWhen` is `{cuándo}`. */
 export function noSlotsText(openWhen: string): string {
   return (

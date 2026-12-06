@@ -506,12 +506,18 @@ describe('WebhookDispatcherService scheduling (unit 14 T3)', () => {
       expect(h.dedup.markSeen).toHaveBeenCalledWith('wamid.s1');
     });
 
-    it('a slot tap the policy passes on (no active offer) never books: the normal turn runs', async () => {
+    it('a slot tap the policy passes on (no active offer) never books and never reaches the LLM turn as a bare «2»: fixed stale-list reply', async () => {
       const h = setup({ reply: { kind: 'pass' } });
       await h.service.dispatch(event([slotTap('wamid.s2', 'slot_pick:2')]));
       expect(h.handleReply).toHaveBeenCalledTimes(1);
       expect(h.requestTalkToHuman).not.toHaveBeenCalled();
-      expect(h.agent.tryHandle).toHaveBeenCalledTimes(1);
+      expect(h.agent.tryHandle).not.toHaveBeenCalled();
+      expect(h.sender.sendText).toHaveBeenCalledTimes(1);
+      expect(h.sender.sendText).toHaveBeenCalledWith({
+        to: SENDER,
+        text: 'Esos horarios ya no están disponibles. Si quiere que una persona del equipo le atienda, dígame y le muestro los horarios de nuevo.',
+      });
+      expect(h.dedup.markSeen).toHaveBeenCalledWith('wamid.s2');
     });
 
     it('other interactive ids (and malformed slot ids) still never reach the policy', async () => {

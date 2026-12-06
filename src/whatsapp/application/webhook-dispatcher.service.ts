@@ -1,3 +1,4 @@
+import { staleSlotTapText } from '../../scheduling/domain/scheduling-copy';
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import {
   CONVERSATION_STORE,
@@ -637,7 +638,15 @@ export class WebhookDispatcherService {
       );
       return false;
     }
-    if (outcome.kind === 'pass') return false;
+    if (outcome.kind === 'pass') {
+      // S9a: a stale slot tap never reaches the agent as a bare number.
+      if (message.interactiveReplyId === undefined) return false;
+      return this.sendPolicyReply(
+        message,
+        { text: staleSlotTapText() },
+        'scheduling stale tap',
+      );
+    }
     return this.sendPolicyReply(
       message,
       outcome.list === undefined

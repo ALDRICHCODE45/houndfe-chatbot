@@ -18,6 +18,7 @@ import {
   slotList,
   slotTakenText,
   staffChangedText,
+  staleSlotTapText,
   whatTimeText,
 } from './scheduling-copy';
 
@@ -379,5 +380,16 @@ describe('S9a slot list (interactive LIST next to every slot offer)', () => {
       expect(text).toContain('Puede tocar *Ver horarios* y elegir uno');
       expect(text).not.toContain('número');
     }
+  });
+});
+
+describe('S9a: stale slot tap', () => {
+  it('usted and tú', () => {
+    expect(staleSlotTapText()).toBe(
+      'Esos horarios ya no están disponibles. Si quiere que una persona del equipo le atienda, dígame y le muestro los horarios de nuevo.',
+    );
+    expect(applyCustomerStyle(staleSlotTapText(), TU)).toBe(
+      'Esos horarios ya no están disponibles. Si quieres que una persona del equipo te atienda, dime y te muestro los horarios de nuevo.',
+    );
   });
 });
