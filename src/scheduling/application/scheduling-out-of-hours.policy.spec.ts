@@ -296,7 +296,13 @@ const reply = (text: string, messageId = 'wamid.R1') => ({
 });
 
 async function withOffer(h: ReturnType<typeof setup>) {
+  // The pick-time races below need the offer made BEFORE any appointment
+  // exists (S13: planAsk answers an upcoming appointment instead of offering).
+  const lookup = jest
+    .spyOn(h.state, 'getAppointment')
+    .mockResolvedValueOnce(null);
   const plan = await h.policy.planAsk(ASK);
+  lookup.mockRestore();
   expect(plan.kind).toBe('reply');
   return (await h.state.read(SENDER)).offer!;
 }
@@ -429,7 +435,7 @@ describe('SchedulingOutOfHoursPolicy.planAsk (T3: out-of-hours branch)', () => {
     );
   });
 
-  it('keeps an existing appointment while offering', async () => {
+  it('[S13 audit] an upcoming appointment: answers «Ya tiene una cita…¿Quiere cambiarla?», arms the change question, offers nothing', async () => {
     const h = setup();
     await h.state.bookAppointment(SENDER, {
       requestId: 'req-1',
@@ -439,10 +445,38 @@ describe('SchedulingOutOfHoursPolicy.planAsk (T3: out-of-hours branch)', () => {
       timeZone: ZONE,
       rescheduleCount: 0,
     });
-    await h.policy.planAsk(ASK);
+    await expect(h.policy.planAsk(ASK)).resolves.toEqual({
+      kind: 'reply',
+      text: alreadyBookedText(label(SLOT_1)),
+    });
+    expect(alreadyBookedText(label(SLOT_1))).toBe(
+      'Ya tiene una cita para mañana a las 9:00 a. m. ¿Quiere cambiarla?',
+    );
     const read = await h.state.read(SENDER);
-    expect(read.offer).not.toBeNull();
-    expect(read.appointment?.requestId).toBe('req-1');
+    expect(read.offer).toBeNull();
+    expect(read.appointment).toMatchObject({
+      requestId: 'req-1',
+      changeAskedAt: NOW.toISOString(),
+    });
+    expect(h.createHumanRequest).not.toHaveBeenCalled();
+    expect(h.requestTalkToHuman).not.toHaveBeenCalled();
+  });
+
+  it('[S13 audit] a past appointment does not block a new offer', async () => {
+    const h = setup();
+    await h.state.bookAppointment(SENDER, {
+      requestId: 'req-old',
+      subtype: 'TALK_TO_HUMAN',
+      scheduledFor: '2026-11-01T15:00:00.000Z',
+      scheduleVersion: 1,
+      timeZone: ZONE,
+      rescheduleCount: 0,
+    });
+    const plan = await h.policy.planAsk(ASK);
+    expect(plan.kind === 'reply' && plan.text).toContain(
+      '¿Quiere que una persona le atienda en alguno de estos horarios?',
+    );
+    expect((await h.state.read(SENDER)).offer).not.toBeNull();
   });
 
   it('an unusable sender id is the default plan without any call', async () => {
