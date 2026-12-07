@@ -322,13 +322,27 @@ export class CustomerPetsService {
     senderId: string,
     facts: PetFacts,
   ): Promise<PetCaptureOutcome | void> {
-    if (!hasPetFacts(facts) || this.profiles.isForgotten(senderId)) return;
+    // Audit S17a: a listing carries more pets; «Max es grande» sizes go
+    // only to known pets (listed ones included, applied after them).
+    const { morePets = [], knownSizes = [], ...main } = facts;
+    const pets = [main, ...morePets].filter((pet) => hasPetFacts(pet));
+    const sizes = knownSizes.filter(
+      (entry) => entry.name.trim() !== '' && hasPetFacts({ size: entry.size }),
+    );
+    if (
+      (pets.length === 0 && sizes.length === 0) ||
+      this.profiles.isForgotten(senderId)
+    )
+      return;
     // T6b review R4: tells the caller when nothing could be stored this
     // turn, so rememberPetDetails never claims a save that did not happen.
     let outcome: PetCaptureOutcome | undefined;
     await this.serialized(senderId, async (fence) => {
-      outcome =
-        (await this.captureNow(senderId, facts, fence, false)) ?? undefined;
+      for (const pet of pets)
+        if ((await this.captureNow(senderId, pet, fence, false)) !== undefined)
+          outcome = 'not_stored';
+      for (const { name, size } of sizes)
+        await this.captureNow(senderId, { name, size }, fence, 'size');
     });
     return outcome;
   }
@@ -348,7 +362,7 @@ export class CustomerPetsService {
     };
     if (!hasPetFacts(facts) || this.profiles.isForgotten(senderId)) return;
     await this.serialized(senderId, async (fence) => {
-      await this.captureNow(senderId, facts, fence, true);
+      await this.captureNow(senderId, facts, fence, 'allergies');
     });
   }
 
@@ -813,7 +827,8 @@ export class CustomerPetsService {
     senderId: string,
     facts: PetFacts,
     fence: Fence,
-    knownOnly: boolean,
+    /** G1 / S17a: only the single known pet with that name gets them. */
+    knownOnly: false | 'allergies' | 'size',
   ): Promise<PetCaptureOutcome | void> {
     if (this.profiles.isForgotten(senderId)) return;
     try {
@@ -828,7 +843,7 @@ export class CustomerPetsService {
         // Read-only this turn: nothing is written (T6b: the profile keeps
         // no pet of its own any more).
         this.logger.log(
-          `pet ${knownOnly ? 'allergies' : 'facts'} not stored: pets ${scope.kind}`,
+          `pet ${knownOnly || 'facts'} not stored: pets ${scope.kind}`,
         );
         return 'not_stored';
       }
@@ -842,11 +857,19 @@ export class CustomerPetsService {
         const named = this.named(candidates, facts.name ?? '');
         if (named.length !== 1) {
           this.logger.log(
-            'pet allergies not stored: no single pet with that name',
+            `pet ${knownOnly} not stored: no single pet with that name`,
           );
           return;
         }
-        await this.applyTo(senderId, state, named[0].ref, facts, fence);
+        const landed = await this.applyTo(
+          senderId,
+          state,
+          named[0].ref,
+          facts,
+          fence,
+        );
+        // S17a: the outcome trace (no customer text).
+        if (landed) this.logger.log(`pet ${knownOnly} remembered: known pet`);
         return;
       }
       const match = matchPetForFacts<Ref>(candidates, facts);
@@ -855,9 +878,12 @@ export class CustomerPetsService {
           this.logger.log('pet facts not stored: no single matching pet');
           return;
         case 'new':
-          return await this.addLocal(senderId, state, facts, fence);
+          if (await this.addLocal(senderId, state, facts, fence))
+            this.logger.log('pet facts remembered: new pet');
+          return;
         case 'match':
-          await this.applyTo(senderId, state, match.ref, facts, fence);
+          if (await this.applyTo(senderId, state, match.ref, facts, fence))
+            this.logger.log('pet facts remembered: known pet');
           return;
       }
     } catch (error) {
@@ -1040,10 +1066,10 @@ export class CustomerPetsService {
     state: SenderPets,
     facts: PetFacts,
     fence: Fence,
-  ): Promise<void> {
+  ): Promise<boolean> {
     if (state.local.length >= LOCAL_PETS_MAX) {
       this.logger.warn('pet facts not stored: local pet list is full');
-      return;
+      return false;
     }
     const pet = localPetFromFacts(this.newId(), facts, this.now());
     // Write-ahead: the entry (and its id, part of the upload key) is durable
@@ -1055,9 +1081,10 @@ export class CustomerPetsService {
       return null;
     });
     if (full) this.logger.warn('pet facts not stored: local pet list is full');
-    if (!wrote) return;
+    if (!wrote) return false;
     if (state.scope.kind === 'customer')
       await this.uploadPending(senderId, fence);
+    return true;
   }
 
   /** Uploads every uploadable local pet of a Customer (S8). */

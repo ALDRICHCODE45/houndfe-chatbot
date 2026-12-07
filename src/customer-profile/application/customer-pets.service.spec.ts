@@ -3228,3 +3228,89 @@ describe('CustomerPetsService (T4c-2b-fix K3)', () => {
     expect(h.client.listPets).not.toHaveBeenCalled();
   });
 });
+
+describe('CustomerPetsService (audit S17a: natural phrasings)', () => {
+  let log: jest.SpiedFunction<Logger['log']>;
+  beforeEach(() => {
+    jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    log = jest
+      .spyOn(Logger.prototype, 'log')
+      .mockImplementation(() => undefined);
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  const echoPatch = (h: ReturnType<typeof harness>) =>
+    h.client.patchPet.mockImplementation((_customerId, petId, body) =>
+      Promise.resolve({
+        kind: 'ok',
+        pet: createdFrom({ name: 'x', species: 'DOG', ...body }, petId),
+        warnings: [],
+      }),
+    );
+
+  it('the live chat: two listed dogs are created, then their sizes patched (no new pets)', async () => {
+    const h = harness(found([]));
+    echoPatch(h);
+    await h.say(
+      'Hola, tengo dos perritos, Max y Luna. ¿Me ayudas a comprarles croquetas?',
+    );
+    expect(h.client.createPet.mock.calls.map(([, body]) => body)).toEqual([
+      { name: 'Max', species: 'DOG' },
+      { name: 'Luna', species: 'DOG' },
+    ]);
+    await h.say(
+      'No tengo marca, las que me recomiendes. Max es grande y Luna es chiquita',
+    );
+    expect(h.client.createPet).toHaveBeenCalledTimes(2);
+    expect(h.client.patchPet.mock.calls).toEqual([
+      [CUSTOMER_ID, uuid(901), { version: 1, size: 'LARGE' }],
+      [CUSTOMER_ID, uuid(902), { version: 1, size: 'SMALL' }],
+    ]);
+    const lines = log.mock.calls.map(([line]) => String(line));
+    expect(lines).toContain('pet facts remembered: new pet');
+    expect(lines).toContain('pet size remembered: known pet');
+  });
+
+  it('a prospect keeps both listed pets locally and their sizes', async () => {
+    const h = harness(notFound);
+    await h.say('tengo dos perritos, Max y Luna');
+    await h.say('Max es grande y Luna es chiquita');
+    await expect(h.local()).resolves.toMatchObject([
+      { name: 'Max', species: 'perro', size: 'grande' },
+      { name: 'Luna', species: 'perro', size: 'pequeño' },
+    ]);
+  });
+
+  it('a size sentence in the same statement as the list applies to the new pets', async () => {
+    const h = harness(notFound);
+    await h.say(
+      'tengo dos perritos, Max y Luna. Max es grande y Luna es chiquita',
+    );
+    await expect(h.local()).resolves.toMatchObject([
+      { name: 'Max', size: 'grande' },
+      { name: 'Luna', size: 'pequeño' },
+    ]);
+  });
+
+  it('a size sentence about unknown names never creates a pet', async () => {
+    const h = harness(found([]));
+    await h.say('Max es grande y Luna es chiquita');
+    expect(h.client.createPet).not.toHaveBeenCalled();
+    expect(h.client.patchPet).not.toHaveBeenCalled();
+    await expect(h.local()).resolves.toEqual([]);
+    const lines = log.mock.calls.map(([line]) => String(line));
+    expect(lines).toContain(
+      'pet size not stored: no single pet with that name',
+    );
+  });
+
+  it.each([
+    'tengo dos hijos, Ana y Luis',
+    'tengo dos bultos, uno grande y uno chico',
+  ])('«%s» stores nothing', async (text) => {
+    const h = harness(found([]));
+    await h.say(text);
+    expect(h.client.createPet).not.toHaveBeenCalled();
+    await expect(h.local()).resolves.toEqual([]);
+  });
+});

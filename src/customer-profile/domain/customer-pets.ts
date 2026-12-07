@@ -44,6 +44,10 @@ export type LocalSpecies = 'perro' | 'gato';
  */
 export interface PetFacts extends CustomerPet {
   allergies?: string;
+  /** Audit S17a: the other pets of a listing («…, Max y Luna»). */
+  morePets?: CustomerPet[];
+  /** Audit S17a: «Max es grande»: applied only to a known pet. */
+  knownSizes?: Array<{ name: string; size: PetSize }>;
 }
 
 /** Contract §1: `allergies` ≤ 500 characters. */
