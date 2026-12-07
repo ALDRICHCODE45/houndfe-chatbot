@@ -33,6 +33,10 @@ import {
   BACKORDER_FEED_HANDLER,
   type BackorderFeedHandler,
 } from './domain/backorder-feed';
+import {
+  ASSISTANT_NOTICE_RECORDER_REF,
+  type AssistantNoticeRecorderRef,
+} from '../llm-agent/application/assistant-notice-recorder';
 import { readPayInStoreSale } from '../llm-agent/application/minimal-pay-in-store-sale';
 import { LIVE_CONVERSATION_CLIENT } from '../chatbot-api/domain/live-conversation.port';
 import type { LiveConversationClient } from '../chatbot-api/domain/live-conversation.port';
@@ -270,6 +274,12 @@ const CUSTOMER_PORT_TOKENS = [
       useFactory: (pool: Pool) => new PostgresHumanRequestFeedStore(pool),
       inject: [PG_POOL],
     },
+    // Audit S16: late-bound agent-session recorder (LlmAgentModule, which
+    // imports this module, fills it at boot; empty = no-op).
+    {
+      provide: ASSISTANT_NOTICE_RECORDER_REF,
+      useFactory: (): AssistantNoticeRecorderRef => ({}),
+    },
     // Unit 14 T4/T5: the stored-appointment ports over the scheduling state.
     {
       provide: SCHEDULED_APPOINTMENT_READER,
@@ -303,6 +313,7 @@ const CUSTOMER_PORT_TOKENS = [
         api?: ChatbotApiClient,
         conversations?: ConversationStore,
         backorder?: BackorderFeedHandler,
+        notices?: AssistantNoticeRecorderRef,
       ) => {
         const ports = customerPorts(handoff, config, pool, profiles);
         // Pay in store S3: the sale.pickup_* notices are always handled
@@ -366,6 +377,16 @@ const CUSTOMER_PORT_TOKENS = [
             ...(waker === undefined ? {} : { wakeOutbox: () => waker.wake() }),
             // A started session voids a pending slot offer (T4 L7).
             ...(scheduling === undefined ? {} : { scheduling }),
+            // S16: the sent farewell becomes the agent's last bot message
+            // (resolved at call time; a no-op until LlmAgentModule binds it).
+            ...(notices === undefined
+              ? {}
+              : {
+                  assistantNotice: {
+                    recordAssistantNotice: (id: string, text: string) =>
+                      notices.current?.recordAssistantNotice(id, text),
+                  },
+                }),
           }),
         });
       },
@@ -383,6 +404,7 @@ const CUSTOMER_PORT_TOKENS = [
         { token: CHATBOT_API_CLIENT, optional: true },
         { token: CONVERSATION_STORE, optional: true },
         { token: BACKORDER_FEED_HANDLER, optional: true },
+        { token: ASSISTANT_NOTICE_RECORDER_REF, optional: true },
       ],
     },
     {
@@ -417,6 +439,7 @@ const CUSTOMER_PORT_TOKENS = [
     HUMAN_REQUEST_FEED_STORE,
     HumanRequestDeliveryService,
     HumanRequestCreateService,
+    ASSISTANT_NOTICE_RECORDER_REF,
   ],
 })
 export class HumanRequestsServicesModule {}

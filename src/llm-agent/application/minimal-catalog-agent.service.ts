@@ -81,6 +81,7 @@ import {
   explicitPreferredName,
   isForgetMyDataRequest,
 } from '../../customer-profile/domain/customer-profile-signals';
+import type { AssistantNoticeRecorder } from './assistant-notice-recorder';
 import type {
   ComplementPrice,
   MinimalCatalogTurn,
@@ -1587,7 +1588,7 @@ function backendCartPet(
 }
 
 @Injectable()
-export class MinimalCatalogAgentService {
+export class MinimalCatalogAgentService implements AssistantNoticeRecorder {
   private readonly model: string;
   private readonly maxSteps: number;
   private readonly historyTurns: number;
@@ -4569,6 +4570,25 @@ export class MinimalCatalogAgentService {
     } catch {
       return null;
     }
+  }
+
+  /**
+   * Audit S16 (AssistantNoticeRecorder): records a fixed bot message sent
+   * outside the agent (the handoff farewell) as a bot-only turn, so it is
+   * the "last bot message" the next turn sees. Like any other turn it spends
+   * the per-turn offers (reorder, payment, restock, list, pet choice) and it
+   * drops the pending cart intent; the cart selections, the stored cart and
+   * the checkout draft stay, so a purchase in progress still wins.
+   */
+  recordAssistantNotice(senderId: string, text: string): void {
+    if (text.trim().length === 0) return;
+    const cartContext = this.sessionStore.read(senderId).at(-1)?.cartContext;
+    this.recordTurn(
+      senderId,
+      [{ role: 'assistant', content: text }],
+      [],
+      cartContext === undefined ? undefined : { ...cartContext, pending: null },
+    );
   }
 
   /**

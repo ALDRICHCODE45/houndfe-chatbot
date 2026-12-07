@@ -20,6 +20,7 @@ import type {
   WhatsappSenderPort,
 } from '../../whatsapp/domain/whatsapp-sender.port';
 import { describeError } from '../../common/log-safe';
+import type { AssistantNoticeRecorder } from '../../llm-agent/application/assistant-notice-recorder';
 import {
   LIVE_FAREWELL,
   LIVE_GREETING_NO_NAME,
@@ -151,6 +152,12 @@ export interface LiveConversationPorts {
    * and never block the session. Optional.
    */
   scheduling?: { clearOffer(senderId: string): Promise<void> };
+  /**
+   * Audit S16: an accepted farewell is recorded as the bot's last message in
+   * the agent session (so «gracias» right after it gets the fixed closing).
+   * Optional; a throw is logged and never blocks the farewell.
+   */
+  assistantNotice?: AssistantNoticeRecorder;
 }
 
 /**
@@ -568,13 +575,19 @@ export class LiveConversationService implements LiveConversationHandler {
     };
     if (farewell && (await this.ports.isWindowOpen(senderId))) {
       const style = await this.readStyle(senderId);
+      const text = styleFixedCopy(LIVE_FAREWELL, style);
       return {
         action: 'send',
         decision: 'FAREWELL',
         senderId,
-        text: styleFixedCopy(LIVE_FAREWELL, style),
+        text,
         guard: this.guard(senderId, epoch, 'BOT'),
-        after,
+        // S16: recorded before the marker is released, so a customer reply
+        // the marker held already sees the farewell as the last bot message.
+        after: async (result) => {
+          if (result.kind === 'ACCEPTED') this.recordNotice(senderId, text);
+          await after(result);
+        },
         replay: true,
       };
     }
@@ -584,6 +597,18 @@ export class LiveConversationService implements LiveConversationHandler {
       after,
       replay: true,
     };
+  }
+
+  /** S16: records a sent bot notice in the agent session; never throws. */
+  private recordNotice(senderId: string, text: string): void {
+    if (this.ports.assistantNotice === undefined) return;
+    try {
+      this.ports.assistantNotice.recordAssistantNotice(senderId, text);
+    } catch (error) {
+      this.logger.warn(
+        `farewell not recorded in the agent session (${maskConversationRef(senderId)}): ${describeError(error)}`,
+      );
+    }
   }
 
   /** Sets the ENDING marker of `epoch`; a failure is logged, never thrown
