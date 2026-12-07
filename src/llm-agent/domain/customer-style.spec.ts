@@ -411,49 +411,72 @@ describe('applyCustomerStyle', () => {
   });
 });
 
-describe('applyCustomerStyle: scheduled-conversation phrases (unit 14)', () => {
+describe('applyCustomerStyle: scheduled-conversation phrases (unit 14, S14a)', () => {
   const tu = style({ register: 'tu' });
 
   it.each([
     [
-      '¿Quiere que una persona le atienda en alguno de estos horarios?',
-      '¿Quieres que una persona te atienda en alguno de estos horarios?',
+      'En este momento nuestro equipo ya no está disponible (abrimos mañana a las 9:00 a. m.), pero con gusto le agendo para que una persona le atienda. ¿Qué horario le queda mejor?',
+      'En este momento nuestro equipo ya no está disponible (abrimos mañana a las 9:00 a. m.), pero con gusto te agendo para que una persona te atienda. ¿Qué horario te queda mejor?',
     ],
-    ['Responda con el número.', 'Responde con el número.'],
     // S9a: the call to action under every slot offer and the «no entendí».
     [
       'Puede tocar *Ver horarios* y elegir uno, o escribirme el día y la hora que prefiere.',
       'Puedes tocar *Ver horarios* y elegir uno, o escribirme el día y la hora que prefieres.',
     ],
     [
-      'No entendí qué horario prefiere. Puede tocar *Ver horarios* y elegir uno, o escribirme el día y la hora.',
-      'No entendí qué horario prefieres. Puedes tocar *Ver horarios* y elegir uno, o escribirme el día y la hora.',
+      'Perdón, no entendí qué horario prefiere. Puede tocar *Ver horarios* y elegir uno, o escribirme el día y la hora.',
+      'Perdón, no entendí qué horario prefieres. Puedes tocar *Ver horarios* y elegir uno, o escribirme el día y la hora.',
     ],
     ['Ver horarios', 'Ver horarios'],
     [
-      'A esa hora una persona del equipo le escribe por aquí.',
-      'A esa hora una persona del equipo te escribe por aquí.',
+      'Claro, estos son los horarios disponibles para su cita:',
+      'Claro, estos son los horarios disponibles para tu cita:',
+    ],
+    [
+      '¡Listo! Quedó agendado para hoy a las 4:00 p. m. A esa hora una persona de nuestro equipo le escribe por aquí. ¡Le esperamos!',
+      '¡Listo! Quedó agendado para hoy a las 4:00 p. m. A esa hora una persona de nuestro equipo te escribe por aquí. ¡Te esperamos!',
     ],
     [
       'A esa hora le escribimos; cuando le llegue el mensaje, respóndanos para continuar.',
       'A esa hora te escribimos; cuando te llegue el mensaje, respóndenos para continuar.',
     ],
     [
-      'Ya dejé su solicitud y le escriben en cuanto abramos (mañana a las 9:00 a. m.).',
-      'Ya dejé tu solicitud y te escriben en cuanto abramos (mañana a las 9:00 a. m.).',
+      'Esos horarios ya no están disponibles. Si quiere que una persona de nuestro equipo le atienda, dígame y con gusto le muestro los horarios de nuevo.',
+      'Esos horarios ya no están disponibles. Si quieres que una persona de nuestro equipo te atienda, dime y con gusto te muestro los horarios de nuevo.',
+    ],
+    [
+      'Por ahora no tenemos horarios disponibles en los próximos días, pero ya dejé su solicitud: una persona de nuestro equipo le escribe en cuanto abramos (mañana a las 9:00 a. m.).',
+      'Por ahora no tenemos horarios disponibles en los próximos días, pero ya dejé tu solicitud: una persona de nuestro equipo te escribe en cuanto abramos (mañana a las 9:00 a. m.).',
+    ],
+    // Talk-to-human out-of-hours copy (out-of-hours-policy.ts), unchanged.
+    [
+      'En este momento estamos fuera de horario. Ya dejé su solicitud y le escriben en cuanto abramos.',
+      'En este momento estamos fuera de horario. Ya dejé tu solicitud y te escriben en cuanto abramos.',
     ],
     [
       'Ya tiene una cita para hoy a las 4:00 p. m. ¿Quiere cambiarla?',
       'Ya tienes una cita para hoy a las 4:00 p. m. ¿Quieres cambiarla?',
     ],
     [
-      'Listo, cambié su cita para hoy a las 4:00 p. m.',
-      'Listo, cambié tu cita para hoy a las 4:00 p. m.',
+      '¡Listo! Cambié su cita para hoy a las 4:00 p. m. ¡Le esperamos!',
+      '¡Listo! Cambié tu cita para hoy a las 4:00 p. m. ¡Te esperamos!',
     ],
-    ['Su cita es hoy a las 4:00 p. m.', 'Tu cita es hoy a las 4:00 p. m.'],
     [
-      'Le recuerdo que a las 4:00 p. m. una persona del equipo le atiende por aquí.',
-      'Te recuerdo que a las 4:00 p. m. una persona del equipo te atiende por aquí.',
+      'Listo, cancelé su cita. Si necesita algo más, aquí estoy para ayudarle.',
+      'Listo, cancelé tu cita. Si necesitas algo más, aquí estoy para ayudarte.',
+    ],
+    [
+      'Su cita quedó para hoy a las 4:00 p. m. A esa hora una persona de nuestro equipo le escribe por aquí. ¡Le esperamos!',
+      'Tu cita quedó para hoy a las 4:00 p. m. A esa hora una persona de nuestro equipo te escribe por aquí. ¡Te esperamos!',
+    ],
+    [
+      '¡Buenas noches! Le recuerdo que hoy a las 7:00 p. m. una persona de nuestro equipo le atiende por aquí. ¡Le esperamos!',
+      '¡Buenas noches! Te recuerdo que hoy a las 7:00 p. m. una persona de nuestro equipo te atiende por aquí. ¡Te esperamos!',
+    ],
+    [
+      'Le aviso que nuestro equipo cambió su cita para el jueves 12 de noviembre a las 4:00 p. m. ¡Le esperamos!',
+      'Te aviso que nuestro equipo cambió tu cita para el jueves 12 de noviembre a las 4:00 p. m. ¡Te esperamos!',
     ],
   ])('%s', (usted, expected) => {
     expect(applyCustomerStyle(usted, tu)).toBe(expected);

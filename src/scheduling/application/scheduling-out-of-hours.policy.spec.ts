@@ -399,8 +399,8 @@ describe('SchedulingOutOfHoursPolicy.planAsk (T3: out-of-hours branch)', () => {
       list: slotList(THREE.map((s) => label(s.startsAt))),
     });
     expect(plan.kind === 'reply' && plan.text).toBe(
-      'Ahorita nuestro equipo no está disponible (abrimos mañana a las 9:00 a. m.). ' +
-        '¿Quiere que una persona le atienda en alguno de estos horarios?\n' +
+      'En este momento nuestro equipo ya no está disponible (abrimos mañana a las 9:00 a. m.), ' +
+        'pero con gusto le agendo para que una persona le atienda. ¿Qué horario le queda mejor?\n' +
         '1. mañana a las 9:00 a. m.\n2. mañana a las 9:30 a. m.\n3. mañana a las 10:00 a. m.\n' +
         'Puede tocar *Ver horarios* y elegir uno, o escribirme el día y la hora que prefiere.',
     );
@@ -474,7 +474,7 @@ describe('SchedulingOutOfHoursPolicy.planAsk (T3: out-of-hours branch)', () => {
     });
     const plan = await h.policy.planAsk(ASK);
     expect(plan.kind === 'reply' && plan.text).toContain(
-      '¿Quiere que una persona le atienda en alguno de estos horarios?',
+      'pero con gusto le agendo para que una persona le atienda. ¿Qué horario le queda mejor?',
     );
     expect((await h.state.read(SENDER)).offer).not.toBeNull();
   });

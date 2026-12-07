@@ -5,7 +5,11 @@ import {
   reminderText,
   staffChangedText,
 } from '../../scheduling/domain/scheduling-copy';
-import { formatClock, slotLabel } from '../../scheduling/domain/slot-time';
+import {
+  formatClock,
+  slotLabel,
+  zonedParts,
+} from '../../scheduling/domain/slot-time';
 import {
   senderIdFromRef,
   styleFixedCopy,
@@ -181,7 +185,11 @@ export class ScheduledConversationService implements ScheduledConversationHandle
     const style = await this.readStyle(senderId);
     const usted =
       item.type === 'conversation.scheduled_reminder'
-        ? reminderText(formatClock(item.payload.scheduledFor, timeZone))
+        ? reminderText(
+            formatClock(item.payload.scheduledFor, timeZone),
+            // S14a: the greeting follows the appointment's local hour.
+            zonedParts(item.payload.scheduledFor, timeZone).hour,
+          )
         : staffChangedText(
             slotLabel(item.payload.scheduledFor, timeZone, this.clock()),
           );

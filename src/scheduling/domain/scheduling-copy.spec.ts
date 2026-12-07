@@ -8,6 +8,7 @@ import {
   bookedOutOfWindowText,
   bookedText,
   cancelledText,
+  hourOfClock,
   noSlotsText,
   notUnderstoodText,
   offerText,
@@ -51,10 +52,10 @@ const slotsOf = (count: number) =>
     time,
   }));
 
-describe('S3 texts (usted), byte-identical with the placeholders filled', () => {
+describe('S14a texts (usted), byte-identical with the placeholders filled', () => {
   it('offer', () => {
     expect(offerText('hoy a las 4:00 p. m.', SLOTS)).toBe(
-      'Ahorita nuestro equipo no está disponible (abrimos hoy a las 4:00 p. m.). ¿Quiere que una persona le atienda en alguno de estos horarios?\n' +
+      'En este momento nuestro equipo ya no está disponible (abrimos hoy a las 4:00 p. m.), pero con gusto le agendo para que una persona le atienda. ¿Qué horario le queda mejor?\n' +
         '1. hoy a las 4:00 p. m.\n' +
         '2. mañana a las 9:30 a. m.\n' +
         '3. el lunes 16 de noviembre a las 10:00 a. m.\n' +
@@ -64,7 +65,7 @@ describe('S3 texts (usted), byte-identical with the placeholders filled', () => 
 
   it('offer with one or two slots numbers only what exists', () => {
     expect(offerText('mañana a las 9:00 a. m.', SLOTS.slice(0, 1))).toBe(
-      'Ahorita nuestro equipo no está disponible (abrimos mañana a las 9:00 a. m.). ¿Quiere que una persona le atienda en alguno de estos horarios?\n' +
+      'En este momento nuestro equipo ya no está disponible (abrimos mañana a las 9:00 a. m.), pero con gusto le agendo para que una persona le atienda. ¿Qué horario le queda mejor?\n' +
         '1. hoy a las 4:00 p. m.\n' +
         'Puede tocar *Ver horarios* y elegir uno, o escribirme el día y la hora que prefiere.',
     );
@@ -80,7 +81,7 @@ describe('S3 texts (usted), byte-identical with the placeholders filled', () => 
 
   it('offer with 7 slots lists all of them, numbered', () => {
     expect(offerText('mañana a las 9:00 a. m.', slotsOf(7))).toBe(
-      'Ahorita nuestro equipo no está disponible (abrimos mañana a las 9:00 a. m.). ¿Quiere que una persona le atienda en alguno de estos horarios?\n' +
+      'En este momento nuestro equipo ya no está disponible (abrimos mañana a las 9:00 a. m.), pero con gusto le agendo para que una persona le atienda. ¿Qué horario le queda mejor?\n' +
         '1. el lunes 16 de noviembre a las 9:00 a. m.\n' +
         '2. el lunes 16 de noviembre a las 9:30 a. m.\n' +
         '3. el lunes 16 de noviembre a las 10:00 a. m.\n' +
@@ -108,7 +109,7 @@ describe('S3 texts (usted), byte-identical with the placeholders filled', () => 
 
   it('reschedule offer', () => {
     expect(rescheduleOfferText(SLOTS)).toBe(
-      'Estos son los horarios disponibles para su cita:\n' +
+      'Claro, estos son los horarios disponibles para su cita:\n' +
         '1. hoy a las 4:00 p. m.\n' +
         '2. mañana a las 9:30 a. m.\n' +
         '3. el lunes 16 de noviembre a las 10:00 a. m.\n' +
@@ -118,7 +119,7 @@ describe('S3 texts (usted), byte-identical with the placeholders filled', () => 
 
   it('reschedule offer numbers only the slots given and rejects 0 or more than 10', () => {
     expect(rescheduleOfferText(SLOTS.slice(0, 1))).toBe(
-      'Estos son los horarios disponibles para su cita:\n' +
+      'Claro, estos son los horarios disponibles para su cita:\n' +
         '1. hoy a las 4:00 p. m.\n' +
         'Puede tocar *Ver horarios* y elegir uno, o escribirme el día y la hora que prefiere.',
     );
@@ -132,25 +133,25 @@ describe('S3 texts (usted), byte-identical with the placeholders filled', () => 
 
   it('not understood', () => {
     expect(notUnderstoodText()).toBe(
-      'No entendí qué horario prefiere. Puede tocar *Ver horarios* y elegir uno, o escribirme el día y la hora.',
+      'Perdón, no entendí qué horario prefiere. Puede tocar *Ver horarios* y elegir uno, o escribirme el día y la hora.',
     );
   });
 
   it('booked', () => {
     expect(bookedText(SLOT)).toBe(
-      'Listo, quedó agendado para mañana a las 9:30 a. m. A esa hora una persona del equipo le escribe por aquí.',
+      '¡Listo! Quedó agendado para mañana a las 9:30 a. m. A esa hora una persona de nuestro equipo le escribe por aquí. ¡Le esperamos!',
     );
   });
 
   it('booked out of window', () => {
     expect(bookedOutOfWindowText(SLOT)).toBe(
-      'Listo, quedó agendado para mañana a las 9:30 a. m. A esa hora le escribimos; cuando le llegue el mensaje, respóndanos para continuar.',
+      '¡Listo! Quedó agendado para mañana a las 9:30 a. m. A esa hora le escribimos; cuando le llegue el mensaje, respóndanos para continuar.',
     );
   });
 
   it('slot taken lists the remaining slots', () => {
     expect(slotTakenText(SLOTS)).toBe(
-      'Ese horario se acaba de ocupar. Estos siguen disponibles:\n' +
+      'Lo siento, ese horario se acaba de ocupar. Estos siguen disponibles:\n' +
         '1. hoy a las 4:00 p. m.\n' +
         '2. mañana a las 9:30 a. m.\n' +
         '3. el lunes 16 de noviembre a las 10:00 a. m.\n' +
@@ -160,7 +161,7 @@ describe('S3 texts (usted), byte-identical with the placeholders filled', () => 
 
   it('no slots', () => {
     expect(noSlotsText('mañana a las 9:00 a. m.')).toBe(
-      'Por ahora no tenemos horarios disponibles en los próximos días. Ya dejé su solicitud y le escriben en cuanto abramos (mañana a las 9:00 a. m.).',
+      'Por ahora no tenemos horarios disponibles en los próximos días, pero ya dejé su solicitud: una persona de nuestro equipo le escribe en cuanto abramos (mañana a las 9:00 a. m.).',
     );
   });
 
@@ -172,41 +173,41 @@ describe('S3 texts (usted), byte-identical with the placeholders filled', () => 
 
   it('rescheduled', () => {
     expect(rescheduledText(SLOT)).toBe(
-      'Listo, cambié su cita para mañana a las 9:30 a. m.',
+      '¡Listo! Cambié su cita para mañana a las 9:30 a. m. ¡Le esperamos!',
     );
   });
 
   it('cancelled', () => {
     expect(cancelledText()).toBe(
-      'Listo, cancelé su cita. Si necesita algo más, aquí sigo para ayudarle.',
+      'Listo, cancelé su cita. Si necesita algo más, aquí estoy para ayudarle.',
     );
   });
 
   it('what time', () => {
     expect(whatTimeText(SLOT)).toBe(
-      'Su cita es mañana a las 9:30 a. m. Una persona del equipo le escribe por aquí a esa hora.',
+      'Su cita quedó para mañana a las 9:30 a. m. A esa hora una persona de nuestro equipo le escribe por aquí. ¡Le esperamos!',
     );
   });
 
   it('reminder', () => {
-    expect(reminderText('9:30 a. m.')).toBe(
-      'Le recuerdo que a las 9:30 a. m. una persona del equipo le atiende por aquí.',
+    expect(reminderText('9:30 a. m.', 9)).toBe(
+      '¡Buenos días! Le recuerdo que hoy a las 9:30 a. m. una persona de nuestro equipo le atiende por aquí. ¡Le esperamos!',
     );
   });
 
   it('staff changed', () => {
     expect(staffChangedText(SLOT)).toBe(
-      'El equipo cambió su cita para mañana a las 9:30 a. m.',
+      'Le aviso que nuestro equipo cambió su cita para mañana a las 9:30 a. m. ¡Le esperamos!',
     );
   });
 
   it('uses the singular article only for one o’clock', () => {
     const one = { day: 'hoy', time: '1:00 p. m.' };
     expect(bookedText(one)).toContain(
-      'quedó agendado para hoy a la 1:00 p. m.',
+      'Quedó agendado para hoy a la 1:00 p. m.',
     );
-    expect(reminderText('1:00 p. m.')).toBe(
-      'Le recuerdo que a la 1:00 p. m. una persona del equipo le atiende por aquí.',
+    expect(reminderText('1:00 p. m.', 13)).toBe(
+      '¡Buenas tardes! Le recuerdo que hoy a la 1:00 p. m. una persona de nuestro equipo le atiende por aquí. ¡Le esperamos!',
     );
     expect(offerText('x', [one])).toContain('\n1. hoy a la 1:00 p. m.\n');
   });
@@ -217,7 +218,7 @@ describe('tú variants through the curated phrase pairs', () => {
     [
       'offer',
       () => offerText('hoy a las 4:00 p. m.', SLOTS),
-      'Ahorita nuestro equipo no está disponible (abrimos hoy a las 4:00 p. m.). ¿Quieres que una persona te atienda en alguno de estos horarios?\n' +
+      'En este momento nuestro equipo ya no está disponible (abrimos hoy a las 4:00 p. m.), pero con gusto te agendo para que una persona te atienda. ¿Qué horario te queda mejor?\n' +
         '1. hoy a las 4:00 p. m.\n' +
         '2. mañana a las 9:30 a. m.\n' +
         '3. el lunes 16 de noviembre a las 10:00 a. m.\n' +
@@ -226,7 +227,7 @@ describe('tú variants through the curated phrase pairs', () => {
     [
       'reschedule offer',
       () => rescheduleOfferText(SLOTS),
-      'Estos son los horarios disponibles para tu cita:\n' +
+      'Claro, estos son los horarios disponibles para tu cita:\n' +
         '1. hoy a las 4:00 p. m.\n' +
         '2. mañana a las 9:30 a. m.\n' +
         '3. el lunes 16 de noviembre a las 10:00 a. m.\n' +
@@ -235,7 +236,7 @@ describe('tú variants through the curated phrase pairs', () => {
     [
       'reschedule offer with 10 slots',
       () => rescheduleOfferText(slotsOf(10)),
-      'Estos son los horarios disponibles para tu cita:\n' +
+      'Claro, estos son los horarios disponibles para tu cita:\n' +
         slotsOf(10)
           .map(
             (slot, index) =>
@@ -247,22 +248,22 @@ describe('tú variants through the curated phrase pairs', () => {
     [
       'not understood',
       () => notUnderstoodText(),
-      'No entendí qué horario prefieres. Puedes tocar *Ver horarios* y elegir uno, o escribirme el día y la hora.',
+      'Perdón, no entendí qué horario prefieres. Puedes tocar *Ver horarios* y elegir uno, o escribirme el día y la hora.',
     ],
     [
       'booked',
       () => bookedText(SLOT),
-      'Listo, quedó agendado para mañana a las 9:30 a. m. A esa hora una persona del equipo te escribe por aquí.',
+      '¡Listo! Quedó agendado para mañana a las 9:30 a. m. A esa hora una persona de nuestro equipo te escribe por aquí. ¡Te esperamos!',
     ],
     [
       'booked out of window',
       () => bookedOutOfWindowText(SLOT),
-      'Listo, quedó agendado para mañana a las 9:30 a. m. A esa hora te escribimos; cuando te llegue el mensaje, respóndenos para continuar.',
+      '¡Listo! Quedó agendado para mañana a las 9:30 a. m. A esa hora te escribimos; cuando te llegue el mensaje, respóndenos para continuar.',
     ],
     [
       'slot taken',
       () => slotTakenText(SLOTS),
-      'Ese horario se acaba de ocupar. Estos siguen disponibles:\n' +
+      'Lo siento, ese horario se acaba de ocupar. Estos siguen disponibles:\n' +
         '1. hoy a las 4:00 p. m.\n' +
         '2. mañana a las 9:30 a. m.\n' +
         '3. el lunes 16 de noviembre a las 10:00 a. m.\n' +
@@ -271,7 +272,7 @@ describe('tú variants through the curated phrase pairs', () => {
     [
       'no slots',
       () => noSlotsText('mañana a las 9:00 a. m.'),
-      'Por ahora no tenemos horarios disponibles en los próximos días. Ya dejé tu solicitud y te escriben en cuanto abramos (mañana a las 9:00 a. m.).',
+      'Por ahora no tenemos horarios disponibles en los próximos días, pero ya dejé tu solicitud: una persona de nuestro equipo te escribe en cuanto abramos (mañana a las 9:00 a. m.).',
     ],
     [
       'already booked',
@@ -281,27 +282,37 @@ describe('tú variants through the curated phrase pairs', () => {
     [
       'rescheduled',
       () => rescheduledText(SLOT),
-      'Listo, cambié tu cita para mañana a las 9:30 a. m.',
+      '¡Listo! Cambié tu cita para mañana a las 9:30 a. m. ¡Te esperamos!',
     ],
     [
       'cancelled',
       () => cancelledText(),
-      'Listo, cancelé tu cita. Si necesitas algo más, aquí sigo para ayudarte.',
+      'Listo, cancelé tu cita. Si necesitas algo más, aquí estoy para ayudarte.',
     ],
     [
       'what time',
       () => whatTimeText(SLOT),
-      'Tu cita es mañana a las 9:30 a. m. Una persona del equipo te escribe por aquí a esa hora.',
+      'Tu cita quedó para mañana a las 9:30 a. m. A esa hora una persona de nuestro equipo te escribe por aquí. ¡Te esperamos!',
     ],
     [
       'reminder',
-      () => reminderText('9:30 a. m.'),
-      'Te recuerdo que a las 9:30 a. m. una persona del equipo te atiende por aquí.',
+      () => reminderText('9:30 a. m.', 9),
+      '¡Buenos días! Te recuerdo que hoy a las 9:30 a. m. una persona de nuestro equipo te atiende por aquí. ¡Te esperamos!',
+    ],
+    [
+      'stale slot tap',
+      () => staleSlotTapText(),
+      'Esos horarios ya no están disponibles. Si quieres que una persona de nuestro equipo te atienda, dime y con gusto te muestro los horarios de nuevo.',
+    ],
+    [
+      'reminder in the afternoon',
+      () => reminderText('1:00 p. m.', 13),
+      '¡Buenas tardes! Te recuerdo que hoy a la 1:00 p. m. una persona de nuestro equipo te atiende por aquí. ¡Te esperamos!',
     ],
     [
       'staff changed',
       () => staffChangedText(SLOT),
-      'El equipo cambió tu cita para mañana a las 9:30 a. m.',
+      'Te aviso que nuestro equipo cambió tu cita para mañana a las 9:30 a. m. ¡Te esperamos!',
     ],
   ];
 
@@ -311,7 +322,7 @@ describe('tú variants through the curated phrase pairs', () => {
 
   it.each(cases)('%s keeps no usted marker in tú', (_name, build) => {
     expect(applyCustomerStyle(build(), TU)).not.toMatch(
-      /\b(usted|su|sus|le|les|quiere|prefiere|tiene|responda|respóndanos|necesita|ayudarle)\b/i,
+      /(^|[^\p{L}])(usted|su|sus|le|les|quiere|prefiere|tiene|responda|respóndanos|necesita|ayudarle|dígame)(?![\p{L}])/iu,
     );
   });
 
@@ -325,8 +336,64 @@ describe('tú variants through the curated phrase pairs', () => {
   it('never rewrites the interpolated day/time pieces', () => {
     const slot = { day: 'el sábado 14 de noviembre', time: '1:00 p. m.' };
     expect(applyCustomerStyle(bookedText(slot), TU)).toBe(
-      'Listo, quedó agendado para el sábado 14 de noviembre a la 1:00 p. m. A esa hora una persona del equipo te escribe por aquí.',
+      '¡Listo! Quedó agendado para el sábado 14 de noviembre a la 1:00 p. m. A esa hora una persona de nuestro equipo te escribe por aquí. ¡Te esperamos!',
     );
+  });
+});
+
+describe('S14a reminder greeting by the appointment time', () => {
+  const body =
+    ' Le recuerdo que hoy a las {t} una persona de nuestro equipo le atiende por aquí. ¡Le esperamos!';
+  it.each([
+    ['12:00 a. m.', 0, 'Buenos días'],
+    ['9:00 a. m.', 9, 'Buenos días'],
+    ['11:59 a. m.', 11, 'Buenos días'],
+    ['12:00 p. m.', 12, 'Buenas tardes'],
+    ['6:59 p. m.', 18, 'Buenas tardes'],
+    ['7:00 p. m.', 19, 'Buenas noches'],
+    ['11:30 p. m.', 23, 'Buenas noches'],
+  ])('%s (hour %d) → «¡%s!»', (time, hour, greeting) => {
+    expect(reminderText(time, hour)).toBe(
+      `¡${greeting}!${body.replace('{t}', time)}`,
+    );
+  });
+
+  it('one o’clock in the afternoon reads «a la 1:00 p. m.» with «Buenas tardes»', () => {
+    expect(reminderText('1:00 p. m.', 13)).toBe(
+      '¡Buenas tardes! Le recuerdo que hoy a la 1:00 p. m. una persona de nuestro equipo le atiende por aquí. ¡Le esperamos!',
+    );
+  });
+
+  it.each([
+    ['12:00 a. m.', 'Buenos días'],
+    ['11:59 a. m.', 'Buenos días'],
+    ['12:00 p. m.', 'Buenas tardes'],
+    ['1:00 p. m.', 'Buenas tardes'],
+    ['6:59 p. m.', 'Buenas tardes'],
+    ['7:00 p. m.', 'Buenas noches'],
+  ])(
+    'without an explicit hour, it is read from the formatted {hora} %s → «¡%s!»',
+    (time, greeting) => {
+      expect(reminderText(time)).toBe(reminderText(time, hourOfClock(time)));
+      expect(reminderText(time).startsWith(`¡${greeting}! `)).toBe(true);
+    },
+  );
+
+  it('hourOfClock reads the 12 h {hora} back as 0-23 and rejects anything else', () => {
+    expect(hourOfClock('12:00 a. m.')).toBe(0);
+    expect(hourOfClock('11:59 a. m.')).toBe(11);
+    expect(hourOfClock('12:00 p. m.')).toBe(12);
+    expect(hourOfClock('1:00 p. m.')).toBe(13);
+    expect(hourOfClock('7:00 p. m.')).toBe(19);
+    expect(() => hourOfClock('19:00')).toThrow(RangeError);
+    expect(() => hourOfClock('13:00 p. m.')).toThrow(RangeError);
+    expect(() => hourOfClock('a las 9:00 a. m.')).toThrow(RangeError);
+  });
+
+  it('rejects an hour outside 0-23', () => {
+    expect(() => reminderText('9:00 a. m.', 24)).toThrow(RangeError);
+    expect(() => reminderText('9:00 a. m.', -1)).toThrow(RangeError);
+    expect(() => reminderText('9:00 a. m.', 9.5)).toThrow(RangeError);
   });
 });
 
@@ -386,10 +453,10 @@ describe('S9a slot list (interactive LIST next to every slot offer)', () => {
 describe('S9a: stale slot tap', () => {
   it('usted and tú', () => {
     expect(staleSlotTapText()).toBe(
-      'Esos horarios ya no están disponibles. Si quiere que una persona del equipo le atienda, dígame y le muestro los horarios de nuevo.',
+      'Esos horarios ya no están disponibles. Si quiere que una persona de nuestro equipo le atienda, dígame y con gusto le muestro los horarios de nuevo.',
     );
     expect(applyCustomerStyle(staleSlotTapText(), TU)).toBe(
-      'Esos horarios ya no están disponibles. Si quieres que una persona del equipo te atienda, dime y te muestro los horarios de nuevo.',
+      'Esos horarios ya no están disponibles. Si quieres que una persona de nuestro equipo te atienda, dime y con gusto te muestro los horarios de nuevo.',
     );
   });
 });

@@ -60,7 +60,7 @@ const slotTap = (id: string, rowId: string, title = 'Mañana') => ({
 });
 
 const OFFER =
-  'Ahorita nuestro equipo no está disponible (abrimos mañana a las 9:00 a. m.). ¿Quiere que una persona le atienda en alguno de estos horarios?\n1. mañana a las 9:00 a. m.\nPuede tocar *Ver horarios* y elegir uno, o escribirme el día y la hora que prefiere.';
+  'En este momento nuestro equipo ya no está disponible (abrimos mañana a las 9:00 a. m.), pero con gusto le agendo para que una persona le atienda. ¿Qué horario le queda mejor?\n1. mañana a las 9:00 a. m.\nPuede tocar *Ver horarios* y elegir uno, o escribirme el día y la hora que prefiere.';
 
 function setup(
   options: {
@@ -214,7 +214,7 @@ describe('WebhookDispatcherService scheduling (unit 14 T3)', () => {
         { text: string },
       ];
       expect(sent[0].text).toContain(
-        '¿Quieres que una persona te atienda en alguno de estos horarios?',
+        'pero con gusto te agendo para que una persona te atienda. ¿Qué horario te queda mejor?',
       );
       expect(sent[0].text).toContain(
         'Puedes tocar *Ver horarios* y elegir uno, o escribirme el día y la hora que prefieres.',
@@ -238,7 +238,7 @@ describe('WebhookDispatcherService scheduling (unit 14 T3)', () => {
       const h = setup({
         reply: {
           kind: 'reply',
-          text: 'Listo, quedó agendado para mañana a las 9:00 a. m. A esa hora una persona del equipo le escribe por aquí.',
+          text: '¡Listo! Quedó agendado para mañana a las 9:00 a. m. A esa hora una persona de nuestro equipo le escribe por aquí. ¡Le esperamos!',
         },
         style: { register: 'tu', emojis: false, tone: 'casual' },
       });
@@ -295,16 +295,16 @@ describe('WebhookDispatcherService scheduling (unit 14 T3)', () => {
     it('T4: the appointment replies (time, reschedule, cancel) are styled in tú and mode-checked before the send', async () => {
       const texts = [
         [
-          'Su cita es mañana a las 9:00 a. m. Una persona del equipo le escribe por aquí a esa hora.',
-          'Tu cita es mañana a las 9:00 a. m. Una persona del equipo te escribe por aquí a esa hora.',
+          'Su cita quedó para mañana a las 9:00 a. m. A esa hora una persona de nuestro equipo le escribe por aquí. ¡Le esperamos!',
+          'Tu cita quedó para mañana a las 9:00 a. m. A esa hora una persona de nuestro equipo te escribe por aquí. ¡Te esperamos!',
         ],
         [
-          'Listo, cambié su cita para mañana a las 9:30 a. m.',
-          'Listo, cambié tu cita para mañana a las 9:30 a. m.',
+          '¡Listo! Cambié su cita para mañana a las 9:30 a. m. ¡Le esperamos!',
+          '¡Listo! Cambié tu cita para mañana a las 9:30 a. m. ¡Te esperamos!',
         ],
         [
-          'Listo, cancelé su cita. Si necesita algo más, aquí sigo para ayudarle.',
-          'Listo, cancelé tu cita. Si necesitas algo más, aquí sigo para ayudarte.',
+          'Listo, cancelé su cita. Si necesita algo más, aquí estoy para ayudarle.',
+          'Listo, cancelé tu cita. Si necesitas algo más, aquí estoy para ayudarte.',
         ],
         [
           'Ya tiene una cita para mañana a las 9:00 a. m. ¿Quiere cambiarla?',
@@ -512,7 +512,7 @@ describe('WebhookDispatcherService scheduling (unit 14 T3)', () => {
         ],
       ];
       expect(sent.body).toContain(
-        '¿Quieres que una persona te atienda en alguno de estos horarios?',
+        'pero con gusto te agendo para que una persona te atienda. ¿Qué horario te queda mejor?',
       );
       expect(sent.body).toContain(
         'Puedes tocar *Ver horarios* y elegir uno, o escribirme el día y la hora que prefieres.',
@@ -526,14 +526,14 @@ describe('WebhookDispatcherService scheduling (unit 14 T3)', () => {
       const h = setup({
         reply: {
           kind: 'reply',
-          text: 'No entendí qué horario prefiere. Puede tocar *Ver horarios* y elegir uno, o escribirme el día y la hora.',
+          text: 'Perdón, no entendí qué horario prefiere. Puede tocar *Ver horarios* y elegir uno, o escribirme el día y la hora.',
           list: LIST,
         },
       });
       await h.service.dispatch(event([text('wamid.l3', 'mmm')]));
       expect(h.sender.sendInteractive).toHaveBeenCalledWith({
         to: SENDER,
-        body: 'No entendí qué horario prefiere. Puede tocar *Ver horarios* y elegir uno, o escribirme el día y la hora.',
+        body: 'Perdón, no entendí qué horario prefiere. Puede tocar *Ver horarios* y elegir uno, o escribirme el día y la hora.',
         interactive: {
           type: 'list',
           buttonText: 'Ver horarios',
@@ -583,7 +583,7 @@ describe('WebhookDispatcherService scheduling (unit 14 T3)', () => {
       const h = setup({
         reply: {
           kind: 'reply',
-          text: 'Listo, quedó agendado para mañana a las 9:30 a. m. A esa hora una persona del equipo le escribe por aquí.',
+          text: '¡Listo! Quedó agendado para mañana a las 9:30 a. m. A esa hora una persona de nuestro equipo le escribe por aquí. ¡Le esperamos!',
         },
       });
       await h.service.dispatch(event([slotTap('wamid.s1', 'slot_pick:2')]));
@@ -607,7 +607,7 @@ describe('WebhookDispatcherService scheduling (unit 14 T3)', () => {
       expect(h.sender.sendText).toHaveBeenCalledTimes(1);
       expect(h.sender.sendText).toHaveBeenCalledWith({
         to: SENDER,
-        text: 'Esos horarios ya no están disponibles. Si quiere que una persona del equipo le atienda, dígame y le muestro los horarios de nuevo.',
+        text: 'Esos horarios ya no están disponibles. Si quiere que una persona de nuestro equipo le atienda, dígame y con gusto le muestro los horarios de nuevo.',
       });
       expect(h.dedup.markSeen).toHaveBeenCalledWith('wamid.s2');
     });

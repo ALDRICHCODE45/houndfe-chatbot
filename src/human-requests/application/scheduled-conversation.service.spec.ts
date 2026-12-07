@@ -25,8 +25,9 @@ const NOW = new Date('2026-11-10T14:50:00.000Z');
 const TU: CustomerStyle = { register: 'tu', emojis: false, tone: 'casual' };
 
 const REMINDER_USTED =
-  'Le recuerdo que a las 9:00 a. m. una persona del equipo le atiende por aquí.';
-const CHANGED_USTED = 'El equipo cambió su cita para mañana a las 9:30 a. m.';
+  '¡Buenos días! Le recuerdo que hoy a las 9:00 a. m. una persona de nuestro equipo le atiende por aquí. ¡Le esperamos!';
+const CHANGED_USTED =
+  'Le aviso que nuestro equipo cambió su cita para mañana a las 9:30 a. m. ¡Le esperamos!';
 
 const harness = (
   options: {
@@ -194,7 +195,7 @@ describe('ScheduledConversationService through the delivery ledger (unit 14)', (
         payload: { ...item.payload, timeZone: 'America/Tijuana' },
       });
       expect(sent[0].text).toBe(
-        'Le recuerdo que a las 7:00 a. m. una persona del equipo le atiende por aquí.',
+        '¡Buenos días! Le recuerdo que hoy a las 7:00 a. m. una persona de nuestro equipo le atiende por aquí. ¡Le esperamos!',
       );
     });
 
@@ -206,8 +207,58 @@ describe('ScheduledConversationService through the delivery ledger (unit 14)', (
         payload: { ...item.payload, scheduledFor: '2026-11-10T19:00:00.000Z' },
       });
       expect(sent[0].text).toBe(
-        'Le recuerdo que a la 1:00 p. m. una persona del equipo le atiende por aquí.',
+        '¡Buenas tardes! Le recuerdo que hoy a la 1:00 p. m. una persona de nuestro equipo le atiende por aquí. ¡Le esperamos!',
       );
+    });
+
+    it.each([
+      // Mexico City is UTC-6 in November: the greeting follows the
+      // appointment's local hour in the branch zone, never the UTC one.
+      [
+        '2026-11-10T17:59:00.000Z',
+        '¡Buenos días! Le recuerdo que hoy a las 11:59 a. m.',
+      ],
+      [
+        '2026-11-10T18:00:00.000Z',
+        '¡Buenas tardes! Le recuerdo que hoy a las 12:00 p. m.',
+      ],
+      [
+        '2026-11-11T00:59:00.000Z',
+        '¡Buenas tardes! Le recuerdo que hoy a las 6:59 p. m.',
+      ],
+      [
+        '2026-11-11T01:00:00.000Z',
+        '¡Buenas noches! Le recuerdo que hoy a las 7:00 p. m.',
+      ],
+    ])(
+      'S14a greeting by the appointment time: %s',
+      async (scheduledFor, start) => {
+        const { service, sent } = harness();
+        const item = reminderItem(`g-${scheduledFor}`);
+        await service.accept({
+          ...item,
+          payload: { ...item.payload, scheduledFor },
+        });
+        expect(sent[0].text.startsWith(start)).toBe(true);
+      },
+    );
+
+    it('S14a greeting uses the branch zone (Tijuana 12:00 UTC-8 → «Buenas tardes»)', async () => {
+      const { service, sent } = harness();
+      const item = reminderItem('g-tij');
+      await service.accept({
+        ...item,
+        payload: {
+          ...item.payload,
+          scheduledFor: '2026-11-10T20:00:00.000Z',
+          timeZone: 'America/Tijuana',
+        },
+      });
+      expect(
+        sent[0].text.startsWith(
+          '¡Buenas tardes! Le recuerdo que hoy a las 12:00 p. m.',
+        ),
+      ).toBe(true);
     });
 
     it('no zone on the item: the stored appointment zone, else America/Mexico_City', async () => {
@@ -236,7 +287,7 @@ describe('ScheduledConversationService through the delivery ledger (unit 14)', (
       state.style = TU;
       await service.accept(reminderItem('r5'));
       expect(sent[0].text).toBe(
-        'Te recuerdo que a las 9:00 a. m. una persona del equipo te atiende por aquí.',
+        '¡Buenos días! Te recuerdo que hoy a las 9:00 a. m. una persona de nuestro equipo te atiende por aquí. ¡Te esperamos!',
       );
     });
 
@@ -484,7 +535,7 @@ describe('ScheduledConversationService through the delivery ledger (unit 14)', (
         payload: { ...item.payload, scheduledFor: '2026-11-12T22:00:00.000Z' },
       });
       expect(sent[0].text).toBe(
-        'El equipo cambió tu cita para el jueves 12 de noviembre a las 4:00 p. m.',
+        'Te aviso que nuestro equipo cambió tu cita para el jueves 12 de noviembre a las 4:00 p. m. ¡Te esperamos!',
       );
     });
 

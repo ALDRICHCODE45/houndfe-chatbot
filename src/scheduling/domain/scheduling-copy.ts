@@ -1,6 +1,7 @@
 /**
- * S3 approved customer texts for scheduled conversations (usted), as pure
- * builders over the already-formatted pieces (see `slot-time.ts`). The tú
+ * S3 customer texts for scheduled conversations (usted; S14a «Amable y
+ * breve» wording since T10), as pure builders over the already-formatted
+ * pieces (see `slot-time.ts`). The tú
  * variants are NOT here: the bot styles these through `styleFixedCopy` /
  * `applyCustomerStyle`, whose phrase-level pairs (`TU_PHRASES` in
  * `llm-agent/domain/customer-style.ts`) rewrite only the usted wording and
@@ -20,6 +21,9 @@ export const SLOT_LIST_BUTTON = 'Ver horarios';
 /** S9a: the call to action under every numbered slot offer. */
 const PICK_INVITE =
   'Puede tocar *Ver horarios* y elegir uno, o escribirme el día y la hora que prefiere.';
+
+/** S14a: the kind close of the confirmations and notices. */
+const SEE_YOU = '¡Le esperamos!';
 
 /** Meta list row limits (`INTERACTIVE_LIMITS`). */
 const ROW_TITLE_MAX = 24;
@@ -80,8 +84,8 @@ export function offerText(
   slots: readonly SlotLabel[],
 ): string {
   return (
-    `Ahorita nuestro equipo no está disponible (abrimos ${openWhen}). ` +
-    '¿Quiere que una persona le atienda en alguno de estos horarios?\n' +
+    `En este momento nuestro equipo ya no está disponible (abrimos ${openWhen}), ` +
+    'pero con gusto le agendo para que una persona le atienda. ¿Qué horario le queda mejor?\n' +
     `${numbered(slots)}\n` +
     PICK_INVITE
   );
@@ -93,33 +97,33 @@ export function offerText(
  */
 export function rescheduleOfferText(slots: readonly SlotLabel[]): string {
   return (
-    'Estos son los horarios disponibles para su cita:\n' +
+    'Claro, estos son los horarios disponibles para su cita:\n' +
     `${numbered(slots)}\n` +
     PICK_INVITE
   );
 }
 
 export function notUnderstoodText(): string {
-  return 'No entendí qué horario prefiere. Puede tocar *Ver horarios* y elegir uno, o escribirme el día y la hora.';
+  return 'Perdón, no entendí qué horario prefiere. Puede tocar *Ver horarios* y elegir uno, o escribirme el día y la hora.';
 }
 
 export function bookedText(slot: SlotLabel): string {
   return (
-    `Listo, quedó agendado para ${stop(at(slot))} ` +
-    'A esa hora una persona del equipo le escribe por aquí.'
+    `¡Listo! Quedó agendado para ${stop(at(slot))} ` +
+    `A esa hora una persona de nuestro equipo le escribe por aquí. ${SEE_YOU}`
   );
 }
 
 export function bookedOutOfWindowText(slot: SlotLabel): string {
   return (
-    `Listo, quedó agendado para ${stop(at(slot))} ` +
+    `¡Listo! Quedó agendado para ${stop(at(slot))} ` +
     'A esa hora le escribimos; cuando le llegue el mensaje, respóndanos para continuar.'
   );
 }
 
 export function slotTakenText(slots: readonly SlotLabel[]): string {
   return (
-    'Ese horario se acaba de ocupar. Estos siguen disponibles:\n' +
+    'Lo siento, ese horario se acaba de ocupar. Estos siguen disponibles:\n' +
     `${numbered(slots)}\n` +
     PICK_INVITE
   );
@@ -133,15 +137,15 @@ export function slotTakenText(slots: readonly SlotLabel[]): string {
 export function staleSlotTapText(): string {
   return (
     'Esos horarios ya no están disponibles. ' +
-    'Si quiere que una persona del equipo le atienda, dígame y le muestro los horarios de nuevo.'
+    'Si quiere que una persona de nuestro equipo le atienda, dígame y con gusto le muestro los horarios de nuevo.'
   );
 }
 
 /** `openWhen` is `{cuándo}`. */
 export function noSlotsText(openWhen: string): string {
   return (
-    'Por ahora no tenemos horarios disponibles en los próximos días. ' +
-    `Ya dejé su solicitud y le escriben en cuanto abramos (${openWhen}).`
+    'Por ahora no tenemos horarios disponibles en los próximos días, ' +
+    `pero ya dejé su solicitud: una persona de nuestro equipo le escribe en cuanto abramos (${openWhen}).`
   );
 }
 
@@ -150,25 +154,61 @@ export function alreadyBookedText(slot: SlotLabel): string {
 }
 
 export function rescheduledText(slot: SlotLabel): string {
-  return `Listo, cambié su cita para ${stop(at(slot))}`;
+  return `¡Listo! Cambié su cita para ${stop(at(slot))} ${SEE_YOU}`;
 }
 
 export function cancelledText(): string {
-  return 'Listo, cancelé su cita. Si necesita algo más, aquí sigo para ayudarle.';
+  return 'Listo, cancelé su cita. Si necesita algo más, aquí estoy para ayudarle.';
 }
 
 export function whatTimeText(slot: SlotLabel): string {
   return (
-    `Su cita es ${stop(at(slot))} ` +
-    'Una persona del equipo le escribe por aquí a esa hora.'
+    `Su cita quedó para ${stop(at(slot))} ` +
+    `A esa hora una persona de nuestro equipo le escribe por aquí. ${SEE_YOU}`
   );
 }
 
-/** `time` is `{hora}` ("9:30 a. m."). */
-export function reminderText(time: string): string {
-  return `Le recuerdo que ${atTime(time)} una persona del equipo le atiende por aquí.`;
+/**
+ * S14a: the reminder greeting by the APPOINTMENT's local hour (0-23, branch
+ * zone): before 12:00 «Buenos días», 12:00-18:59 «Buenas tardes», from
+ * 19:00 «Buenas noches».
+ */
+export function reminderGreeting(hour: number): string {
+  if (!Number.isInteger(hour) || hour < 0 || hour > 23) {
+    throw new RangeError(`Expected an hour 0-23, got ${hour}`);
+  }
+  if (hour < 12) return 'Buenos días';
+  if (hour < 19) return 'Buenas tardes';
+  return 'Buenas noches';
+}
+
+const CLOCK = /^(\d{1,2}):[0-5]\d ([ap])\. m\.$/;
+
+/** The local hour (0-23) of a `{hora}` written by `formatClock` ("7:00 p. m." → 19). */
+export function hourOfClock(time: string): number {
+  const match = CLOCK.exec(time);
+  const twelve = match === null ? NaN : Number(match[1]);
+  if (match === null || twelve < 1 || twelve > 12) {
+    throw new RangeError(`Not a 12 h clock time: ${time}`);
+  }
+  return (twelve % 12) + (match[2] === 'p' ? 12 : 0);
+}
+
+/**
+ * `time` is `{hora}` ("9:30 a. m.") and `hour` the same instant's local hour
+ * (0-23, from `zonedParts`). Callers that hold the instant pass the hour;
+ * without it, it is read back from `time` (`hourOfClock`).
+ */
+export function reminderText(
+  time: string,
+  hour: number = hourOfClock(time),
+): string {
+  return (
+    `¡${reminderGreeting(hour)}! Le recuerdo que hoy ${atTime(time)} ` +
+    `una persona de nuestro equipo le atiende por aquí. ${SEE_YOU}`
+  );
 }
 
 export function staffChangedText(slot: SlotLabel): string {
-  return `El equipo cambió su cita para ${stop(at(slot))}`;
+  return `Le aviso que nuestro equipo cambió su cita para ${stop(at(slot))} ${SEE_YOU}`;
 }
