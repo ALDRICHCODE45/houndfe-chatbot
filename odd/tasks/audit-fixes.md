@@ -48,7 +48,7 @@ Owner runs the manual audit on the Meta test number in production (chatbot eece7
 - T3 [S5,S6] Server handles the [Envío a domicilio] tap (continueToOrder / prepareConfirmation / single saved address) + broadened imitation guard. Route: gentle-ai-worker. Commit: 1329071
 - T8 [S12, S12a] Natural appointment questions answered from the booked appointment. Route: gentle-ai-worker. Commit: 9655393
 - T9 [S13] planAsk answers an upcoming appointment (alreadyBooked + change question) before offering. Route: parent inline. Commit: 6c28b85
-- T10 [S14, S14a] Scheduling copy in the «Amable y breve» tone. Route: gentle-ai-worker. Commit: —
+- T10 [S14, S14a] Scheduling copy in the «Amable y breve» tone. Route: gentle-ai-worker. Commit: 85dd0f9
 
 ## Log
 - L1 (2026-12-05, user): «Mira, regularmente no me gusta hacer eso, no me gusta leer y seguir las instrucciones de un papel, me gusta platicarlo contigo, tu me vas diciendo que hacer en la prueba, que esperar, etc.. la hago, te digo "siguiente" o te digo el problema que surgio y como lo arreglamos»
@@ -65,3 +65,4 @@ Owner runs the manual audit on the Meta test number in production (chatbot eece7
 - L12 (2026-12-06): T8 in 9655393: RED 49 failing → GREEN 355/355; related 454 passed; full suite 13376 passed; assess medium, review not due. Accepted risks: with an upcoming appointment, off-topic short questions with a topic stem («¿cuándo me escriben con la promoción?») get the appointment time; «¿cuándo me contactan?» without a local appointment costs one backend state read. Still open from S12: the prompt-mandated «Esa función aún no está disponible.» refusal in general (tied to S10).
 - L13 (2026-12-06): T9: RED 1/91 → GREEN; 4 pick-time race tests now make the offer before the appointment exists (withOffer hides the lookup once); related 125 + full suite green.
 - L14 (2026-12-07): N8 PASS live (reminder arrived 9:20 for the 9:30 appointment). N4 PASS with the production phrase after T8. Owner chose «Amable y breve» for the tone (S14).
+- L15 (2026-12-07): T10 in 85dd0f9: RED 68+7 → GREEN; related 4900 passed; full suite 13408 passed; assess medium, not due. reminderText(time, hour?) — hour optional only for scripts/e2e/human-requests-feed-e2e.ts; the service passes the branch-zone hour.
