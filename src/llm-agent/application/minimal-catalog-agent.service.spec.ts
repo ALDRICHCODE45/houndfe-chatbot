@@ -147,6 +147,10 @@ function build(
   };
 }
 
+/** T15 (S17b): the trace minus the searchCatalog `query="…"` field. */
+const withoutTraceQuery = (text: string) =>
+  text.replace(/ query="(?:[^"\\]|\\.)*"/g, '');
+
 function captureLogs(): string[] {
   const logs: string[] = [];
   jest.spyOn(Logger.prototype, 'log').mockImplementation((message: unknown) => {
@@ -1717,11 +1721,13 @@ describe('MinimalCatalogAgentService (minimal SDK route)', () => {
     const idOf = (line: string) => /trace=(\S+)/.exec(line)![1];
     const [first, second] = entries.map(idOf);
     expect(first).not.toBe(second);
+    // T15 (S17b): the result line carries the search query, JSON-quoted;
+    // nothing else of the customer's text reaches the trace.
     expect(logs).toContain(
-      `minimal_catalog tool searchCatalog result=ok searchResultCount=1 trace=${first}`,
+      `minimal_catalog tool searchCatalog result=ok searchResultCount=1 query="ibuprofeno" trace=${first}`,
     );
     expect(logs).toContain(
-      `minimal_catalog tool searchCatalog result=ok searchResultCount=1 trace=${second}`,
+      `minimal_catalog tool searchCatalog result=ok searchResultCount=1 query="ibuprofeno" trace=${second}`,
     );
     expect(logs).toContain(
       `minimal_catalog tool checkStock result=ok parentStockStatus=low_stock parentStockQuantity=2 trace=${second}`,
@@ -1730,7 +1736,7 @@ describe('MinimalCatalogAgentService (minimal SDK route)', () => {
       (line) => line.includes('tool searchCatalog') && line.includes(second),
     )!;
     expect(searchLine).not.toMatch(/Stock|Quantity|status/i);
-    const joined = logs.join('\n');
+    const joined = withoutTraceQuery(logs.join('\n'));
     for (const raw of [SENDER, PRODUCT, VARIANT, 'ibuprofeno', 'Ibuprofeno']) {
       expect(joined).not.toContain(raw);
     }
@@ -2607,7 +2613,7 @@ describe('MinimalCatalogAgentService (minimal SDK route)', () => {
       );
       expect(caps).toHaveLength(3);
       expect(kinds).toEqual(['disabled', 'unbound', 'available']);
-      const joined = logs.join('\n');
+      const joined = withoutTraceQuery(logs.join('\n'));
       for (const raw of [SENDER, OTHER, PRODUCT, VARIANT, 'ibuprofeno']) {
         expect(joined).not.toContain(raw);
       }

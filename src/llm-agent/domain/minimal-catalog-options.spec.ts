@@ -3,6 +3,7 @@ import {
   CATALOG_ADD_QUESTION,
   CATALOG_CHOOSE_QUESTION,
   CATALOG_NARROWING_QUESTION,
+  catalogPetLabel,
   classifyCatalogItem,
   contextSpeciesFromImageBlock,
   dropContextSpeciesContradictions,
@@ -591,7 +592,9 @@ describe('planCatalogOptions + renderCatalogOptions (S13)', () => {
       lata.productId,
       arena.productId,
     ]);
-    expect(out.text.match(/¿Cuál le gustaría llevar\?/g)).toHaveLength(1);
+    // T15 (S17c): two sections with options close in plural.
+    expect(out.text.match(/¿Cuáles le gustaría llevar\?/g)).toHaveLength(1);
+    expect(out.text).not.toContain('¿Cuál le gustaría llevar?');
     expect(out.text).toContain(
       'Encontré estas opciones:\n• *Arena para gato Cat Litter*',
     );
@@ -1324,5 +1327,285 @@ describe('context species from the customer image (photo of cat food)', () => {
         contextSpeciesFromImageBlock(block('croquetas para perro y gato')),
       ).toBeNull();
     });
+  });
+});
+
+/**
+ * odd/tasks/audit-fixes.md T15 (S17b): live E exploration 2026-12-07, «¿y
+ * para Luna?» (Luna chiquita) listed «…Raza Grande 18 kg» next to «…Raza
+ * Chica 18 kg». A breed size stated in the QUERY drops items whose name
+ * states only the other size; «todas las razas», no size and mediana stay.
+ */
+describe('S17b breed-size relevance', () => {
+  const croqueta = (n: number, name: string, priceCents: number) =>
+    item(700 + n, {
+      name,
+      brand: 'Naturales',
+      description: 'Croquetas naturales sin grano para perro.',
+      price: {
+        priceCents,
+        fromPriceCents: null,
+        promoPriceCents: null,
+        promotionEvaluationStatus: 'needs_human_review',
+      },
+    });
+  const grande = croqueta(
+    1,
+    '[PRUEBA] Croquetas Naturales Sin Grano de Salmón y Camote para Perros Adultos de Raza Grande 18 kg',
+    159900,
+  );
+  const chica = croqueta(
+    2,
+    '[PRUEBA] Croquetas Naturales Sin Grano de Salmón y Camote para Perros Adultos de Raza Chica 18 kg',
+    19900,
+  );
+  const todas = croqueta(
+    3,
+    'Croquetas Naturales para Perros Adultos de Todas las Razas 4 kg',
+    49900,
+  );
+  const sinTalla = croqueta(
+    4,
+    'Croquetas Naturales para Perro Adulto 2 kg',
+    29900,
+  );
+  const mediana = croqueta(
+    5,
+    'Croquetas Naturales para Perros Adultos de Raza Mediana 8 kg',
+    79900,
+  );
+  const all = [grande, chica, todas, sinTalla, mediana];
+  const names = (q: string) =>
+    planCatalogOptions(q, all)?.options.map((o) => o.item.productId) ?? [];
+  const classOf = (q: string, it: CatalogItemResponse) =>
+    classifyCatalogItem(q, it, all);
+
+  it('a small-breed query drops «Raza Grande» (chica/chico/pequeña/pequeño/mini/toy/small)', () => {
+    for (const q of [
+      'croquetas perro adulto raza chica',
+      'croquetas perro raza chico',
+      'croquetas perro pequeña',
+      'croquetas perro raza pequeño',
+      'croquetas perro mini',
+      'croquetas perro toy',
+      'croquetas perro small',
+      'croquetas perros razas chicas',
+    ]) {
+      expect([q, classOf(q, grande)]).toEqual([q, 'contradicts']);
+      expect([q, classOf(q, chica)]).not.toEqual([q, 'contradicts']);
+    }
+    expect(names('croquetas perro adulto raza chica')).not.toContain(
+      grande.productId,
+    );
+    expect(names('croquetas perro adulto raza chica')).toContain(
+      chica.productId,
+    );
+  });
+
+  it('a large-breed query drops «Raza Chica» (grande/large/gigante/giant/maxi)', () => {
+    for (const q of [
+      'croquetas perro adulto raza grande',
+      'croquetas perro large',
+      'croquetas perro raza gigante',
+      'croquetas perro giant',
+      'croquetas perro maxi',
+    ]) {
+      expect([q, classOf(q, chica)]).toEqual([q, 'contradicts']);
+      expect([q, classOf(q, grande)]).not.toEqual([q, 'contradicts']);
+    }
+    expect(names('croquetas perro adulto raza grande')).not.toContain(
+      chica.productId,
+    );
+  });
+
+  it('«todas las razas» and items with no size stay for either size', () => {
+    for (const q of ['croquetas perro raza chica', 'croquetas perro grande']) {
+      expect(classOf(q, todas)).not.toBe('contradicts');
+      expect(classOf(q, sinTalla)).not.toBe('contradicts');
+    }
+    const mixed = croqueta(
+      6,
+      'Croquetas Naturales Raza Chica y Grande 3 kg',
+      1,
+    );
+    expect(classOf('croquetas perro chica', mixed)).not.toBe('contradicts');
+  });
+
+  it('no size in the query keeps both; mediana is neutral both ways', () => {
+    expect(classOf('croquetas perro adulto', grande)).not.toBe('contradicts');
+    expect(classOf('croquetas perro adulto', chica)).not.toBe('contradicts');
+    expect(classOf('croquetas perro raza mediana', grande)).not.toBe(
+      'contradicts',
+    );
+    expect(classOf('croquetas perro raza mediana', chica)).not.toBe(
+      'contradicts',
+    );
+    expect(classOf('croquetas perro chica', mediana)).not.toBe('contradicts');
+    expect(classOf('croquetas perro grande', mediana)).not.toBe('contradicts');
+  });
+
+  it('the size is read from the query, not from the customer text', () => {
+    const plan = planCatalogOptions(
+      'croquetas perro adulto',
+      [grande, chica],
+      'Max es grande y Luna es chiquita',
+    );
+    expect(plan?.options.map((o) => o.item.productId)).toEqual([
+      grande.productId,
+      chica.productId,
+    ]);
+  });
+
+  it('a size word only in the description does not drop the item', () => {
+    const describedGrande = croqueta(7, 'Croquetas Naturales Salmón 2 kg', 1);
+    const withDescription = {
+      ...describedGrande,
+      description: 'Para perros adultos de raza grande.',
+    };
+    expect(
+      classifyCatalogItem('croquetas perro chica', withDescription, [
+        withDescription,
+      ]),
+    ).not.toBe('contradicts');
+  });
+});
+
+/**
+ * T15 (S17c): several named pets in one request. One search per pet with a
+ * pet label renders one bold «*Para {pet}:*» section each and closes with
+ * «¿Cuáles … gustaría llevar?»; a product valid for two pets appears under
+ * each heading.
+ */
+describe('S17c per-pet catalog sections', () => {
+  const croqueta = (n: number, name: string, variants = 0) =>
+    item(800 + n, {
+      name,
+      brand: 'Naturales',
+      variants: Array.from({ length: variants }, (_, i) => ({
+        variantId: vid(800 + n * 10 + i),
+        name: `${i + 1} kg`,
+        option: 'Peso',
+        value: `${i + 1} kg`,
+        priceCents: 10000 * (i + 1),
+        stock: available,
+      })),
+    });
+  const grande = croqueta(
+    1,
+    'Croquetas Naturales Perro Adulto Raza Grande 18 kg',
+  );
+  const chica = croqueta(
+    2,
+    'Croquetas Naturales Perro Adulto Raza Chica 18 kg',
+  );
+  const cachorro = croqueta(
+    3,
+    'Croquetas Naturales Perro Cachorro Raza Chica 2 kg',
+  );
+  const todas = croqueta(
+    4,
+    'Croquetas Naturales Perro Adulto Todas las Razas 4 kg',
+  );
+  const forPet = (q: string, items: CatalogItemResponse[], pet?: string) => {
+    const plan = planCatalogOptions(q, items);
+    if (plan === null) throw new Error('plan');
+    return pet === undefined ? plan : { ...plan, forPet: pet };
+  };
+
+  it('two labeled plans render two bold headings, each with its own product, and the plural closing (tú)', () => {
+    const out = renderCatalogOptions(
+      [
+        forPet('croquetas perro adulto raza grande', [grande, chica], 'Max'),
+        forPet(
+          'croquetas perro cachorro raza chica',
+          [grande, cachorro],
+          'Luna',
+        ),
+      ],
+      { restockAvailable: false, style: tu, cartAvailable: true },
+    );
+    expect(out.text).toBe(
+      [
+        '*Para Max:*\n• *Croquetas Naturales Perro Adulto Raza Grande 18 kg*: $100.00',
+        '*Para Luna:*\n• *Croquetas Naturales Perro Cachorro Raza Chica 2 kg*: $100.00',
+        '¿Cuáles te gustaría llevar?',
+      ].join('\n\n'),
+    );
+    expect(out.text).not.toContain('¿Te lo agrego al carrito?');
+    expect(out.shown.map((s) => s.productId)).toEqual([
+      grande.productId,
+      cachorro.productId,
+    ]);
+  });
+
+  it('usted closing is «¿Cuáles le gustaría llevar?»', () => {
+    const out = renderCatalogOptions(
+      [
+        forPet('croquetas perro adulto grande', [grande], 'Max'),
+        forPet('croquetas perro adulto chica', [chica], 'Luna'),
+      ],
+      { restockAvailable: false, style: usted, cartAvailable: true },
+    );
+    expect(out.text.endsWith('\n\n¿Cuáles le gustaría llevar?')).toBe(true);
+  });
+
+  it('the same product valid for two pets appears under each heading (shown once)', () => {
+    const out = renderCatalogOptions(
+      [
+        forPet('croquetas perro adulto', [todas], 'Max'),
+        forPet('croquetas perro adulto', [todas], 'Luna'),
+      ],
+      { restockAvailable: false, style: tu, cartAvailable: true },
+    );
+    expect(out.text.split(todas.name).length - 1).toBe(2);
+    expect(out.text).toContain('*Para Max:*');
+    expect(out.text).toContain('*Para Luna:*');
+    expect(out.text.endsWith('¿Cuáles te gustaría llevar?')).toBe(true);
+    expect(out.shown.map((s) => s.productId)).toEqual([todas.productId]);
+  });
+
+  it('unlabeled plans keep cross-section dedup and no headings', () => {
+    const out = renderCatalogOptions(
+      [
+        forPet('croquetas perro adulto', [todas]),
+        forPet('croquetas perro adulto', [todas]),
+      ],
+      { restockAvailable: false, style: tu, cartAvailable: true },
+    );
+    expect(out.text.split(todas.name).length - 1).toBe(1);
+    expect(out.text).not.toContain('*Para ');
+  });
+
+  it('a pet with several presentations still closes with the plural question', () => {
+    const multi = croqueta(5, 'Croquetas Naturales Perro Adulto Raza Chica', 3);
+    const out = renderCatalogOptions(
+      [
+        forPet('croquetas perro adulto grande', [grande], 'Max'),
+        forPet('croquetas perro adulto chica', [multi], 'Luna'),
+      ],
+      { restockAvailable: false, style: tu, cartAvailable: true },
+    );
+    expect(out.text).toContain(
+      '*Para Luna:*\n• *Croquetas Naturales Perro Adulto Raza Chica*:\n   ◦ 1 kg $100.00',
+    );
+    expect(out.text.endsWith('¿Cuáles te gustaría llevar?')).toBe(true);
+  });
+});
+
+describe('S17c catalogPetLabel (searchCatalog forPet validation)', () => {
+  const said = ['Hola, tengo dos perritos, Max y Luna.', 'luna tiene 10 meses'];
+  it('accepts a short name the customer used (case/accents folded)', () => {
+    expect(catalogPetLabel('Max', said)).toBe('Max');
+    expect(catalogPetLabel(' luna ', said)).toBe('Luna');
+    expect(catalogPetLabel('Ñoño', ['mi perro Ñoño'])).toBe('Ñoño');
+  });
+  it('rejects names the customer never said, long text and markup', () => {
+    expect(catalogPetLabel('Rocky', said)).toBeNull();
+    expect(catalogPetLabel('Ma', said)).toBeNull();
+    expect(catalogPetLabel('', said)).toBeNull();
+    expect(catalogPetLabel('*Max*', said)).toBeNull();
+    expect(catalogPetLabel('Max y Luna', said)).toBeNull();
+    expect(catalogPetLabel('a'.repeat(30), ['a'.repeat(30)])).toBeNull();
+    expect(catalogPetLabel(undefined, said)).toBeNull();
   });
 });

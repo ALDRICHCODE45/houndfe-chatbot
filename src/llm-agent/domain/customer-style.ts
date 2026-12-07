@@ -345,6 +345,7 @@ const TU_PHRASES: ReadonlyArray<readonly [string, string]> = [
   ],
   ['¿Qué producto busca?', '¿Qué producto buscas?'],
   // S13 code-rendered catalog options: closing and restock offer.
+  ['¿Cuáles le gustaría llevar?', '¿Cuáles te gustaría llevar?'],
   ['¿Cuál le gustaría llevar?', '¿Cuál te gustaría llevar?'],
   ['¿Se lo agrego al carrito?', '¿Te lo agrego al carrito?'],
   ['Y si la que busca es ', 'Y si la que buscas es '],

@@ -174,7 +174,9 @@ Cada pedido que confirmes crea una venta real CONFIRMED en el POS (`AGENTS.md`, 
 | E9 | (Opcional) «Brunito necesita croquetas» | «¿Brunito es Bruno o es otra mascota?» (`minimal-catalog-agent.service.ts:424`). No crea ni borra nada sin que confirmes |
 | E10 | Esperás más de 15 min después de un «¿Para quién es?» sin contestar y después tocás un botón | Se trata como un mensaje nuevo (S13). verificar qué contesta |
 
-**✅/❌ y notas:** E1 __ E2 __ E3 __ E4 __ E5 __ E6 __ E7 __ E8 __ E9 __
+**Dos mascotas en un mismo pedido (`odd/tasks/audit-fixes.md` T15, S17b/S17c):** con un cliente nuevo mandá «Hola, tengo dos perritos, Max y Luna. ¿Me ayudas a comprarles croquetas?» y después «Max es grande y Luna es chiquita». Esperado: el bot hace UNA pregunta corta para las dos antes de buscar, p. ej. «¡Perfecto! Para recomendarte bien: ¿Max y Luna son adultos o alguno es cachorro?» (texto del modelo). Contestás «los dos son adultos» (o «Luna tiene 10 meses»): llega un solo mensaje con una sección por mascota, «*Para Max:*» con solo croquetas de raza grande y «*Para Luna:*» con solo raza chica (o de cachorro), y cierra con «¿Cuáles te gustaría llevar?», nunca «¿Te lo agrego al carrito?». Un producto que sirve para las dos (p. ej. «todas las razas») aparece bajo cada nombre. En los logs, cada búsqueda deja `tool searchCatalog result=ok … query="croquetas perro adulto raza grande" forPet=ok` y `catalog_options rendered=application sections=2`. Si pedís «croquetas raza chica», no aparece ningún producto que diga «Raza Grande».
+
+**✅/❌ y notas:** E1 __ E2 __ E3 __ E4 __ E5 __ E6 __ E7 __ E8 __ E9 __ Dos mascotas __
 
 ---
 
