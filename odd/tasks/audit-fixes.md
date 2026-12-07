@@ -74,7 +74,7 @@ Owner runs the manual audit on the Meta test number in production (chatbot eece7
 - T13 [S16] The handoff farewell is recorded as the last bot message so the fixed closing applies. Route: gentle-ai-worker. Commit: 7185c93
 - T14 [S17, S17a] Pet capture from natural phrasings. Route: gentle-ai-worker. Commit: ae6f601, 0301a4c
 - T15 [S17, S17b, S17c] Size relevance, query trace, multi-pet question and per-pet sections. Route: gentle-ai-worker. Commit: 85a1aac, 0301a4c
-- T16 [S18, S18a-S18d] Size synonyms, stage alternative, empty-section wording, per-pet closing. Route: gentle-ai-worker. Commit: —
+- T16 [S18, S18a-S18d] Size synonyms, stage alternative, empty-section wording, per-pet closing. Route: gentle-ai-worker. Commit: 3b19cb8
 
 ## Log
 - L1 (2026-12-05, user): «Mira, regularmente no me gusta hacer eso, no me gusta leer y seguir las instrucciones de un papel, me gusta platicarlo contigo, tu me vas diciendo que hacer en la prueba, que esperar, etc.. la hago, te digo "siguiente" o te digo el problema que surgio y como lo arreglamos»
@@ -98,3 +98,4 @@ Owner runs the manual audit on the Meta test number in production (chatbot eece7
 - L19 (2026-12-07): T13 in 7185c93 (farewell recorded as a bot-only agent turn via a late-bound ASSISTANT_NOTICE_RECORDER_REF holder, only on an ACCEPTED send): RED 7 → GREEN 263; full suite 13633 passed; assess medium, not due. S17 recorded from the live E exploration.
 - L20 (2026-12-07): S17 explorer: capture regexes need «mi/se llama/es mi»; backend create needs name+species; `contradicts` checks stage and species, not breed size; searchCatalog q not logged; askWhichPet only with ≥2 stored pets; prompt allows one pet question per conversation. Owner chose «Pregunta primero, después recomienda» (S17c).
 - L21 (2026-12-07): T14 ae6f601 (morePets/knownSizes capture), T15 85a1aac (size filter, query in trace, forPet sections, «¿Cuáles … llevar?» whenever ≥2 sections have options — also for unrelated multi-search turns), follow-ups 0301a4c (diminutive size words, size-only sentences are not pet statements, per-name capture checks for every listed name). Full suite 13686 passed; assess medium, not due. Accepted: the model's search query (≤80 chars) is now logged; the multi-pet question is prompt-driven only.
+- L22 (2026-12-07): T16 in 3b19cb8: RED 11 → GREEN 100; full suite 13698 passed; assess medium, not due. Agent choices: stage alternatives only under pet headings; all pet sections empty → «¿Quiere que le pregunte al equipo si lo pueden conseguir, o le busco otra cosa?»; grande↔gigante synonym only.
