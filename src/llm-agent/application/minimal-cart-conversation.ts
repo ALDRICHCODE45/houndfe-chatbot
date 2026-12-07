@@ -799,10 +799,13 @@ export class MinimalCartConversation {
    * True for a statement about the customer's pet ("mi perrita Luna es una
    * labrador de 3 años") that asks for no cart action in words: its numbers
    * and "una" describe the pet, so a cart tool on it is a misplaced call.
+   * Sizes of already-known pets alone («Max es grande», `knownSizes`)
+   * describe no new pet and never make the message a pet statement.
    */
   isPetStatementOnly(): boolean {
+    const facts = extractPetFacts(this.text);
     return (
-      Object.keys(extractPetFacts(this.text)).length > 0 &&
+      Object.keys(facts).some((key) => key !== 'knownSizes') &&
       !requestsCartAction(this.text, this.dialogue.previousAssistantText)
     );
   }

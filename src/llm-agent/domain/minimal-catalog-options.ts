@@ -71,8 +71,31 @@ const STAGE_GROUPS: ReadonlyArray<
  * never drops an item).
  */
 const SIZE_GROUPS: readonly [ReadonlySet<string>, ReadonlySet<string>] = [
-  stemSet(['chica', 'chico', 'pequeña', 'pequeño', 'mini', 'toy', 'small']),
-  stemSet(['grande', 'large', 'gigante', 'giant', 'maxi']),
+  stemSet([
+    'chica',
+    'chico',
+    'pequeña',
+    'pequeño',
+    'mini',
+    'toy',
+    'small',
+    // Diminutives customers use («Luna es chiquita»).
+    'chiquita',
+    'chiquito',
+    'chiquitita',
+    'chiquitito',
+    'pequeñita',
+    'pequeñito',
+  ]),
+  stemSet([
+    'grande',
+    'large',
+    'gigante',
+    'giant',
+    'maxi',
+    'grandote',
+    'grandota',
+  ]),
 ];
 
 /** «todas las razas» / «todos los tamaños»: valid for every breed size. */

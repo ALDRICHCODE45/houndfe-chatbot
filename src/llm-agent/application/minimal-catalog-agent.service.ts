@@ -6240,28 +6240,57 @@ export class MinimalCatalogAgentService implements AssistantNoticeRecorder {
       // lookup, or one started here: the capture waits for it in the
       // background). T4c-2b-fix-2 M1: a failed lookup never drops the
       // capture: it goes ahead as before (logged); only a found base holds.
-      if (
-        !this.petRecentlyForgotten(input.senderId, facts.name) &&
-        this.petDiminutive(input.senderId, facts.name) === null
-      ) {
-        const check = this.needsArchivedCheck(input.senderId, facts.name)
-          ? this.archivedCheck(input.senderId, facts.name!)
+      // Audit S17a follow-up: the same checks apply to each listed pet
+      // (`morePets`) and each «<Nombre> es grande» (`knownSizes`); a name
+      // that fails is dropped alone, never the others.
+      const senderId = input.senderId;
+      const passes = (name: string | undefined) =>
+        !this.petRecentlyForgotten(senderId, name) &&
+        this.petDiminutive(senderId, name) === null;
+      const checkOf = (name: string | undefined) =>
+        this.needsArchivedCheck(senderId, name)
+          ? this.archivedCheck(senderId, name!)
           : null;
+      const { morePets = [], knownSizes = [], ...main } = facts;
+      const mainOk = passes(main.name);
+      const listed = morePets.filter((pet) => passes(pet.name));
+      const sized = knownSizes.filter((entry) => passes(entry.name));
+      if (mainOk || listed.length > 0 || sized.length > 0) {
+        const mainCheck = mainOk ? checkOf(main.name) : null;
+        const listedChecks = listed.map((pet) => checkOf(pet.name));
+        const sizedChecks = sized.map((entry) => checkOf(entry.name));
         void this.petsInBackground('capture', async () => {
-          const archived = check === null ? null : await check;
-          if (archived?.kind === 'base') {
-            // Found after the reply (lookup over the budget): no question
-            // can be asked any more and S10 forbids an unconfirmed write.
-            this.logger.warn(
-              'customer pets capture dropped: the name is a diminutive of an archived pet found after the reply',
-            );
+          // Found after the reply (lookup over the budget): no question
+          // can be asked any more and S10 forbids an unconfirmed write.
+          const keep = async (
+            check: Promise<ArchivedNameBase> | null,
+          ): Promise<boolean> => {
+            const archived = check === null ? null : await check;
+            if (archived?.kind === 'base') {
+              this.logger.warn(
+                'customer pets capture dropped: the name is a diminutive of an archived pet found after the reply',
+              );
+              return false;
+            }
+            if (archived?.kind === 'failed')
+              this.logger.warn(
+                'customer pets archived pet names unknown: the capture goes ahead',
+              );
+            return true;
+          };
+          const keepMain = mainOk && (await keep(mainCheck));
+          const keptListed: typeof listed = [];
+          for (const [i, pet] of listed.entries())
+            if (await keep(listedChecks[i])) keptListed.push(pet);
+          const keptSized: typeof sized = [];
+          for (const [i, entry] of sized.entries())
+            if (await keep(sizedChecks[i])) keptSized.push(entry);
+          if (!keepMain && keptListed.length === 0 && keptSized.length === 0)
             return;
-          }
-          if (archived?.kind === 'failed')
-            this.logger.warn(
-              'customer pets archived pet names unknown: the capture goes ahead',
-            );
-          await pets.capture(input.senderId, facts);
+          const kept: PetFacts = keepMain ? { ...main } : {};
+          if (keptListed.length > 0) kept.morePets = keptListed;
+          if (keptSized.length > 0) kept.knownSizes = keptSized;
+          await pets.capture(senderId, kept);
         });
       }
       if (

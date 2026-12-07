@@ -1418,6 +1418,32 @@ describe('S17b breed-size relevance', () => {
     );
   });
 
+  it('diminutives count as sizes (chiquita/chiquitita/pequeñita vs grandote)', () => {
+    expect(names('croquetas perro chiquita')).not.toContain(grande.productId);
+    expect(names('croquetas perro chiquita')).toContain(chica.productId);
+    for (const q of [
+      'croquetas perro chiquita',
+      'croquetas perros chiquitos',
+      'croquetas perro chiquitita',
+      'croquetas perros chiquititos',
+      'croquetas perro pequeñita',
+      'croquetas perros pequeñitos',
+    ]) {
+      expect([q, classOf(q, grande)]).toEqual([q, 'contradicts']);
+      expect([q, classOf(q, chica)]).not.toEqual([q, 'contradicts']);
+      expect([q, classOf(q, mediana)]).not.toEqual([q, 'contradicts']);
+    }
+    for (const q of [
+      'croquetas perro grandote',
+      'croquetas perros grandotes',
+      'croquetas perra grandota',
+    ]) {
+      expect([q, classOf(q, chica)]).toEqual([q, 'contradicts']);
+      expect([q, classOf(q, grande)]).not.toEqual([q, 'contradicts']);
+      expect([q, classOf(q, mediana)]).not.toEqual([q, 'contradicts']);
+    }
+  });
+
   it('«todas las razas» and items with no size stay for either size', () => {
     for (const q of ['croquetas perro raza chica', 'croquetas perro grande']) {
       expect(classOf(q, todas)).not.toBe('contradicts');

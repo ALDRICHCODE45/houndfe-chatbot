@@ -307,6 +307,38 @@ describe('S1 persistent customer memory', () => {
     },
   );
 
+  // T14/T15 follow-up: a size-only sentence about a known pet («Max es
+  // grande», `knownSizes` only) is not a pet statement; alone it is still
+  // no cart request.
+  it.each([
+    ['Agrégame las de raza grande, Max es grande', 1],
+    ['Max es grande', 0],
+  ])(
+    'with options pending, «%s» writes %d cart line(s)',
+    async (text, lines) => {
+      const h = harness(new InMemoryCustomerProfileStore());
+      await h.turn('¿tienes croquetas para perro?', [
+        [
+          call('searchCatalog', { q: 'croquetas para perro' }),
+          say('Tengo varias croquetas para perro. ¿Cuál te gustaría llevar?'),
+        ],
+      ]);
+      await h.turn(text, [
+        [
+          call('prepareCartItem', {
+            selectionRef: selectionRef(NUPEC),
+            operation: 'add',
+            quantity: 1,
+            quantityText: null,
+            continuation: false,
+          }),
+          say('¡Listo, agregado!'),
+        ],
+      ]);
+      expect(await h.cartItems()).toHaveLength(lines);
+    },
+  );
+
   it('has no "Cliente conocido" line for an unknown customer', async () => {
     const h = harness(new InMemoryCustomerProfileStore());
     await h.turn('hola');
@@ -1456,6 +1488,79 @@ describe('T4c-1: allergies, forget one pet, forget my data (S5, S7)', () => {
       expect(
         (pets.patchPet.mock.calls as unknown[][]).map((c) => c[1]),
       ).toEqual([MAX_ID]);
+    });
+
+    // T14/T15 follow-up: the per-name checks apply to every pet of a
+    // listing and every «<Nombre> es grande»; a failing name is dropped,
+    // never the others.
+    describe('several names in one message', () => {
+      const LUNA_ID = 'a0000000-0000-4000-8000-000000000051';
+      const luna = () => pet({ id: LUNA_ID, name: 'Luna', breed: null });
+      const forgetLuna = async (lookupPets: BackendPet[]) => {
+        const pets = client();
+        pets.listPets.mockResolvedValue({ kind: 'ok', pets: [] });
+        pets.archivePet.mockResolvedValue({
+          kind: 'ok',
+          pet: pet({
+            ...luna(),
+            status: 'ARCHIVED',
+            archivedReason: 'ya no está',
+            version: 4,
+          }),
+          warnings: [],
+        });
+        pets.createPet.mockImplementation(
+          (_customerId: string, body: { name: string }) =>
+            Promise.resolve({
+              kind: 'ok',
+              pet: maxPet({ name: body.name }),
+              warnings: [],
+            }),
+        );
+        pets.patchPet.mockResolvedValue({
+          kind: 'ok',
+          pet: maxPet({ version: 4 }),
+          warnings: [],
+        });
+        const h = harness(new InMemoryCustomerProfileStore(), {
+          lookup: customer(lookupPets),
+          client: pets,
+        });
+        await h.turn('Luna ya no está', [
+          [call('forgetPet', { name: 'Luna' }), say('Lo siento mucho.')],
+        ]);
+        await flush();
+        expect(pets.archivePet).toHaveBeenCalledTimes(1);
+        return { h, pets };
+      };
+      const createdNames = (pets: ReturnType<typeof client>) =>
+        (pets.createPet.mock.calls as unknown[][]).map(
+          (c) => (c[1] as { name: string }).name,
+        );
+
+      it('«tengo dos perritos, Max y Luna» after forgetting Luna creates only Max', async () => {
+        const { h, pets } = await forgetLuna([luna()]);
+        await h.turn('tengo dos perritos, Max y Luna', [[say('¡Qué bien!')]]);
+        await flush();
+        expect(createdNames(pets)).toEqual(['Max']);
+      });
+
+      it('a forgotten main name («Luna y Max») never blocks the other pet', async () => {
+        const { h, pets } = await forgetLuna([luna()]);
+        await h.turn('tengo dos perritos, Luna y Max', [[say('¡Qué bien!')]]);
+        await flush();
+        expect(createdNames(pets)).toEqual(['Max']);
+      });
+
+      it('«Max es grande y Luna es chiquita» after forgetting Luna patches only Max', async () => {
+        const { h, pets } = await forgetLuna([luna(), maxPet({ size: null })]);
+        await h.turn('Max es grande y Luna es chiquita', [[say('Anotado.')]]);
+        await flush();
+        expect(
+          (pets.patchPet.mock.calls as unknown[][]).map((c) => c[1]),
+        ).toEqual([MAX_ID]);
+        expect(pets.createPet).not.toHaveBeenCalled();
+      });
     });
 
     it('N2: in the forgetting message a diminutive of the forgotten name is not created either', async () => {
