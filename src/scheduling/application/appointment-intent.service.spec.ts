@@ -729,6 +729,7 @@ describe('AppointmentIntentService (T4)', () => {
           scheduledFor: SLOT_2,
           scheduleVersion: 2,
           rescheduleCount: 1,
+          noticeAt: NOW.toISOString(),
         },
         rescheduleCount: 1,
       });
@@ -1236,8 +1237,44 @@ describe('AppointmentIntentService (T4)', () => {
     const at = (offsetMin: number): SchedulingAppointment => ({
       ...APPOINTMENT,
       scheduledFor: new Date(NOW.getTime() + offsetMin * MIN).toISOString(),
+      // R3-001: the bot's last message was an appointment notice.
+      noticeAt: NOW.toISOString(),
     });
     const LIVE_ACK = 'Buenos dias, si, gracias, estoy al pendiente.';
+
+    describe('R3-001: ack/reschedule only right after an appointment notice', () => {
+      const shopping = (offset: number): SchedulingAppointment => {
+        const { noticeAt: _notice, ...rest } = at(offset);
+        void _notice;
+        return rest;
+      };
+
+      it.each(['sí', 'SÍ', 'ok', 'claro', 'no puedo', 'no voy a poder hoy'])(
+        '%j with no notice (the customer was shopping) reaches the agent',
+        async (text) => {
+          const h = setup({ appointment: shopping(60) });
+          await expect(h.handle(text)).resolves.toBeNull();
+        },
+      );
+
+      it('right after the reminder the live ack gets the case-1 reply', async () => {
+        const h = setup({ appointment: shopping(60) });
+        await h.ready;
+        await h.state.markNotice(SENDER, NOW.toISOString());
+        await expect(h.handle(LIVE_ACK)).resolves.toEqual({
+          kind: 'reply',
+          text: nearAckText(label(at(60).scheduledFor).time),
+        });
+      });
+
+      it('reminder → product question (passes, clears) → «sí» passes', async () => {
+        const h = setup({ appointment: at(60) });
+        await expect(h.handle('¿tienen croquetas?')).resolves.toBeNull();
+        const kept = (await h.state.read(SENDER)).appointment;
+        expect(kept?.noticeAt).toBeUndefined();
+        await expect(h.handle('sí')).resolves.toBeNull();
+      });
+    });
 
     describe('case 1: a short acknowledgement', () => {
       it('before the time: «¡Perfecto! A las {hora}…» (the live S15 message), no call, no write', async () => {
@@ -1514,10 +1551,7 @@ describe('AppointmentIntentService (T4)', () => {
         expect(
           (await h.state.read(SENDER)).appointment?.cancelAskedAt,
         ).toBeUndefined();
-        await expect(h.handle('sí')).resolves.toEqual({
-          kind: 'reply',
-          text: nearAckText(label(at(60).scheduledFor).time),
-        });
+        await expect(h.handle('sí')).resolves.toBeNull();
         expect(h.cancelHumanRequest).not.toHaveBeenCalled();
       });
 

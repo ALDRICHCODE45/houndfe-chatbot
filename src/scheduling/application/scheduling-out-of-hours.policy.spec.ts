@@ -644,6 +644,7 @@ describe('SchedulingOutOfHoursPolicy.handleReply (T3: the customer answers the o
       scheduleVersion: 4,
       timeZone: ZONE,
       rescheduleCount: 0,
+      noticeAt: expect.any(String) as unknown,
     });
     expect(h.recordOpenRequest).toHaveBeenCalledWith({
       requestId: 'req-77',

@@ -268,6 +268,19 @@ export class SchedulingStateService {
     );
   }
 
+  /** R3-001: an appointment notice was just sent (`at`), or `null`: the
+   *  customer moved on. Writes nothing when unchanged or with no appointment. */
+  async markNotice(senderId: string, at: string | null): Promise<void> {
+    await this.mutate(senderId, (state) => {
+      const current = state.appointment;
+      if (current === null || (current.noticeAt ?? null) === at) return null;
+      const { noticeAt: _notice, ...rest } = current;
+      void _notice;
+      const appointment = at === null ? rest : { ...rest, noticeAt: at };
+      return { ...state, appointment };
+    });
+  }
+
   /** Drops the pending question; writes nothing when there is none. */
   async clearChangeAsked(senderId: string): Promise<void> {
     await this.mutate(senderId, (state) =>
@@ -316,6 +329,8 @@ export class SchedulingStateService {
         scheduleVersion: newer ? update.scheduleVersion : base.scheduleVersion,
         timeZone: update.timeZone ?? base?.timeZone ?? null,
         rescheduleCount,
+        // R3-001: the customer is told the (new) time right after.
+        noticeAt: this.clock().toISOString(),
       };
       // The count lives at the conversation level too (F5): it survives
       // this appointment being cleared or replaced.

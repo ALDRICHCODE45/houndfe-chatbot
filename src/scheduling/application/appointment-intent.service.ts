@@ -65,6 +65,7 @@ export interface AppointmentIntentPorts {
     | 'markChangeAsked'
     | 'markCancelAsked'
     | 'clearCancelAsked'
+    | 'markNotice'
     | 'startReschedule'
     | 'storeOffer'
     | 'bumpUnclear'
@@ -143,6 +144,20 @@ export class AppointmentIntentService {
     context: ReplyContext,
     state: SchedulingState,
   ): Promise<ReplyOutcome | null> {
+    const outcome = await this.route(context, state);
+    // R3-001: a message that goes on to the normal turn ends the notice.
+    if (
+      (outcome === null || outcome.kind === 'pass') &&
+      state.appointment?.noticeAt !== undefined
+    )
+      await this.setNotice(context.senderId, null);
+    return outcome;
+  }
+
+  private async route(
+    context: ReplyContext,
+    state: SchedulingState,
+  ): Promise<ReplyOutcome | null> {
     const { senderId, text } = context;
     const now = this.clock();
     // S15a: a tapped appointment button is routed by its id, never by text.
@@ -161,10 +176,17 @@ export class AppointmentIntentService {
         CHANGE_QUESTION_TTL_MS;
     // S15a: a short near-appointment message, only when the stored
     // appointment is inside the window and no offer is being answered (the
-    // registry check comes later, only for a match).
-    const near: NearAppointmentReply | null =
+    // registry check comes later, only for a match). R3-001: an ack or a
+    // reschedule only answers an appointment notice (else it may be a «sí»
+    // to a cart or checkout question).
+    const parsed: NearAppointmentReply | null =
       appointment !== null && state.offer === null && isNear(appointment, now)
         ? parseNearAppointmentReply(text)
+        : null;
+    const near =
+      appointment?.noticeAt !== undefined ||
+      (parsed !== 'ack' && parsed !== 'reschedule')
+        ? parsed
         : null;
     const questionStored = appointment?.changeAskedAt !== undefined;
     const questionFresh =
@@ -266,6 +288,7 @@ export class AppointmentIntentService {
     const { appointment, started } = open;
     switch (kind) {
       case 'ack': {
+        await this.setNotice(senderId, now.toISOString());
         if (started) return { kind: 'reply', text: nearAckStartedText() };
         const label = await this.labelOf(context, appointment, now);
         return { kind: 'reply', text: nearAckText(label.time) };
@@ -391,6 +414,7 @@ export class AppointmentIntentService {
     const zone =
       appointment.timeZone ??
       (await this.resolveZone(context, appointment, now));
+    await this.setNotice(senderId, now.toISOString());
     return {
       kind: 'reply',
       text: whatTimeText(slotLabel(appointment.scheduledFor, zone, now)),
@@ -811,6 +835,15 @@ export class AppointmentIntentService {
       );
     } catch (error) {
       this.warn('change question not armed', senderId, error);
+    }
+  }
+
+  /** R3-001: best-effort notice mark (`null` clears it). */
+  private async setNotice(senderId: string, at: string | null): Promise<void> {
+    try {
+      await this.ports.state.markNotice(senderId, at);
+    } catch (error) {
+      this.warn('appointment notice not stored', senderId, error);
     }
   }
 

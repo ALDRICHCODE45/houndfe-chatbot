@@ -327,6 +327,7 @@ describe('SchedulingStateService (offer / appointment state)', () => {
           scheduleVersion: 2,
           timeZone: 'America/Mexico_City',
           rescheduleCount: 1,
+          noticeAt: NOW.toISOString(),
         },
         rescheduleCount: 1,
       });
@@ -388,6 +389,7 @@ describe('SchedulingStateService (offer / appointment state)', () => {
         scheduleVersion: 2,
         timeZone: 'America/Mexico_City',
         rescheduleCount: 1,
+        noticeAt: NOW.toISOString(),
       });
     });
 

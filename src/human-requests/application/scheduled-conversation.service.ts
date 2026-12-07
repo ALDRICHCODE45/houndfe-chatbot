@@ -67,6 +67,8 @@ export interface ScheduledAppointmentWriter {
     senderId: string,
     update: StaffRescheduleSync,
   ): Promise<void>;
+  /** R3-001: the reminder / staff notice is being sent (best-effort). */
+  markNotice?(senderId: string, at: string | null): Promise<void>;
 }
 
 /** Nest injection token for an optional `ScheduledAppointmentWriter`. */
@@ -201,8 +203,23 @@ export class ScheduledConversationService implements ScheduledConversationHandle
       // Right before the send (after the HUMAN hold): the window and the
       // schedule are read again, so a change after planning is never
       // announced.
-      guard: () => this.staleReason(senderId, item),
+      guard: async () => {
+        const stale = await this.staleReason(senderId, item);
+        if (stale === null) await this.markNotice(senderId);
+        return stale;
+      },
     };
+  }
+
+  /** R3-001: the reminder / staff notice is the bot's last message, so a
+   *  short «sí» answers it. Best-effort: never blocks the send. */
+  private async markNotice(senderId: string): Promise<void> {
+    try {
+      const at = this.clock().toISOString();
+      await this.ports.appointmentWriter?.markNotice?.(senderId, at);
+    } catch {
+      this.logger.warn('appointment notice not stored');
+    }
   }
 
   /** Why the item must not be said now, or `null` (send). Rejects when a

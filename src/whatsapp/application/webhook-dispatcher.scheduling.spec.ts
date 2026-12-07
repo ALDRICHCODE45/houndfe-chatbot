@@ -771,6 +771,7 @@ describe('WebhookDispatcherService scheduling (unit 14 T3)', () => {
           scheduleVersion: 1,
           timeZone: ZONE,
           rescheduleCount: 0,
+          noticeAt: NOW.toISOString(), // R3-001: right after the reminder
         });
         const listSlots = jest.fn();
         const appointments = new AppointmentIntentService(
