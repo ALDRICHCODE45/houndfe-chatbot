@@ -29,6 +29,7 @@ import {
 } from '../../llm-agent/domain/customer-style';
 import {
   interactiveReplyText,
+  parseAppointmentReplyId,
   parseSlotPickReplyId,
   type CustomerReply,
   type CustomerReplyLocation,
@@ -609,15 +610,23 @@ export class WebhookDispatcherService {
    * while an offer may be active. True when the message was handled. A
    * throwing policy never blocks the message (the normal turn runs). S9a: a
    * tapped slot list row (`slot_pick:<n>`) arrives as its number text, so it
-   * is answered exactly like typing that number; every other tap stays out.
+   * is answered exactly like typing that number. S15a: a tapped appointment
+   * button (`appt_<action>:<requestId>`) reaches the policy with its id
+   * (`replyId`); every other tap stays out.
    */
   private async trySchedulingReply(message: InboundMessage): Promise<boolean> {
     const policy = this.outOfHours;
+    const appointmentReplyId =
+      message.interactiveReplyId !== undefined &&
+      parseAppointmentReplyId(message.interactiveReplyId) !== null
+        ? message.interactiveReplyId
+        : undefined;
     if (
       policy?.handleReply === undefined ||
       message.media != null ||
       message.mirrorOnly !== undefined ||
       (message.interactiveReplyId !== undefined &&
+        appointmentReplyId === undefined &&
         parseSlotPickReplyId(message.interactiveReplyId) === null) ||
       message.text.trim() === ''
     )
@@ -631,6 +640,9 @@ export class WebhookDispatcherService {
           ? null
           : new Date(message.timestamp).toISOString(),
         messageId: message.messageId,
+        ...(appointmentReplyId === undefined
+          ? {}
+          : { replyId: appointmentReplyId }),
       });
     } catch (error) {
       this.logger.warn(
@@ -639,7 +651,8 @@ export class WebhookDispatcherService {
       return false;
     }
     if (outcome.kind === 'pass') {
-      // S9a: a stale slot tap never reaches the agent as a bare number.
+      // S9a: a stale slot tap never reaches the agent as a bare number; S15a:
+      // nor a stale appointment button (same fixed reply).
       if (message.interactiveReplyId === undefined) return false;
       return this.sendPolicyReply(
         message,
@@ -649,9 +662,11 @@ export class WebhookDispatcherService {
     }
     return this.sendPolicyReply(
       message,
-      outcome.list === undefined
-        ? { text: outcome.text }
-        : { text: outcome.text, list: outcome.list },
+      {
+        text: outcome.text,
+        ...(outcome.list === undefined ? {} : { list: outcome.list }),
+        ...(outcome.buttons === undefined ? {} : { buttons: outcome.buttons }),
+      },
       'scheduling',
     );
   }
@@ -679,6 +694,14 @@ export class WebhookDispatcherService {
     if (
       reply.list !== undefined &&
       (await this.sendPolicyList(message, text, reply, style))
+    ) {
+      await this.markSeenSafely(message.messageId);
+      return true;
+    }
+    if (
+      reply.list === undefined &&
+      reply.buttons !== undefined &&
+      (await this.sendPolicyButtons(message, text, reply, style))
     ) {
       await this.markSeenSafely(message.messageId);
       return true;
@@ -724,6 +747,50 @@ export class WebhookDispatcherService {
     } catch (error) {
       this.logger.warn(
         `slot list failed for ${maskConversationRef(message.senderId)}; sending the text only: ${describeError(error)}`,
+      );
+      return false;
+    }
+  }
+
+  /**
+   * S15a: a policy question with reply BUTTONS (e.g. [Cambiar horario]
+   * [Cancelar cita]) as ONE interactive message, body and titles styled.
+   * False when the sender has no interactive support or the send fails:
+   * the caller sends the same text.
+   */
+  private async sendPolicyButtons(
+    message: InboundMessage,
+    body: string,
+    reply: PolicyReply,
+    style: CustomerStyle,
+  ): Promise<boolean> {
+    const buttons = reply.buttons;
+    if (
+      buttons === undefined ||
+      this.whatsappSender.sendInteractive === undefined
+    )
+      return false;
+    try {
+      const sent = await this.whatsappSender.sendInteractive({
+        to: message.senderId,
+        body,
+        interactive: {
+          type: 'buttons',
+          buttons: buttons.buttons.map((button) => ({
+            id: button.id,
+            title: applyCustomerStyle(button.title, style),
+          })),
+        },
+      });
+      const ids =
+        sent.providerMessageIds.length > 0
+          ? sent.providerMessageIds
+          : [sent.providerMessageId];
+      for (const id of ids) this.recentOutbound.remember(id);
+      return true;
+    } catch (error) {
+      this.logger.warn(
+        `policy buttons failed for ${maskConversationRef(message.senderId)}; sending the text only: ${describeError(error)}`,
       );
       return false;
     }

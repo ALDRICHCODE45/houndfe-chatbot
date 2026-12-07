@@ -21,18 +21,33 @@ import type {
   ReplyOutcome,
 } from '../../whatsapp/domain/out-of-hours-policy';
 import {
+  parseAppointmentReplyId,
+  type AppointmentReplyAction,
+} from '../../llm-agent/domain/customer-reply';
+import {
   isChangeConfirmation,
   isLooseAppointmentQuestion,
   parseAppointmentIntent,
+  parseCancelAnswer,
+  parseNearAppointmentReply,
+  type NearAppointmentReply,
 } from '../domain/appointment-intent';
 import { lastCustomerMessageAtFor } from '../domain/scheduled-booking';
 import {
+  appointmentKeptText,
+  cancelConfirmButtons,
+  cancelConfirmText,
   cancelledText,
+  nearAckStartedText,
+  nearAckText,
   notUnderstoodText,
   rescheduleOfferText,
   rescheduledText,
   slotList,
+  rescheduleHintButtons,
+  rescheduleHintText,
   slotTakenText,
+  waitingText,
   whatTimeText,
 } from '../domain/scheduling-copy';
 import { parseSlotChoice } from '../domain/slot-choice';
@@ -47,6 +62,10 @@ export interface AppointmentIntentPorts {
     SchedulingStateService,
     | 'getAppointment'
     | 'clearChangeAsked'
+    | 'markChangeAsked'
+    | 'markCancelAsked'
+    | 'clearCancelAsked'
+    | 'markNotice'
     | 'startReschedule'
     | 'storeOffer'
     | 'bumpUnclear'
@@ -57,8 +76,11 @@ export interface AppointmentIntentPorts {
     | 'readBackendSchedule'
   >;
   /** The local open-request registry: a cancelled request is closed in it,
-   *  like the cancel outbox adapter does. */
-  registry: Pick<HumanRequestFeedStore, 'closeRequest'>;
+   *  like the cancel outbox adapter does. S15a: `getRequest` (when wired)
+   *  tells whether the near appointment is still OPEN, like the policy's
+   *  `openAppointment`. */
+  registry: Pick<HumanRequestFeedStore, 'closeRequest'> &
+    Partial<Pick<HumanRequestFeedStore, 'getRequest'>>;
 }
 
 export interface AppointmentIntentOptions {
@@ -75,6 +97,14 @@ export const CHANGE_QUESTION_TTL_MS = 10 * 60_000;
 const DEFAULT_ZONE = 'America/Mexico_City';
 /** A second unclear answer drops the offer. */
 const MAX_UNCLEAR = 2;
+/** S15a: "near" = from 3 h before to 3 h after the appointment's time. */
+export const NEAR_WINDOW_MS = 3 * 60 * 60_000;
+
+/** S15a: the appointment's time is within the near window of `now`. */
+function isNear(appointment: SchedulingAppointment, now: Date): boolean {
+  const at = Date.parse(appointment.scheduledFor);
+  return !Number.isNaN(at) && Math.abs(now.getTime() - at) <= NEAR_WINDOW_MS;
+}
 
 const PASS: ReplyOutcome = { kind: 'pass' };
 
@@ -114,10 +144,50 @@ export class AppointmentIntentService {
     context: ReplyContext,
     state: SchedulingState,
   ): Promise<ReplyOutcome | null> {
+    const outcome = await this.route(context, state);
+    // R3-001: a message that goes on to the normal turn ends the notice.
+    if (
+      (outcome === null || outcome.kind === 'pass') &&
+      state.appointment?.noticeAt !== undefined
+    )
+      await this.setNotice(context.senderId, null);
+    return outcome;
+  }
+
+  private async route(
+    context: ReplyContext,
+    state: SchedulingState,
+  ): Promise<ReplyOutcome | null> {
     const { senderId, text } = context;
     const now = this.clock();
+    // S15a: a tapped appointment button is routed by its id, never by text.
+    const tap =
+      context.replyId === undefined
+        ? null
+        : parseAppointmentReplyId(context.replyId);
+    if (tap !== null) return this.onButton(context, tap, now, state);
     const intent = parseAppointmentIntent(text);
     const appointment = state.appointment;
+    const cancelStored = appointment?.cancelAskedAt !== undefined;
+    const cancelFresh =
+      appointment !== null &&
+      cancelStored &&
+      now.getTime() - Date.parse(appointment.cancelAskedAt as string) <
+        CHANGE_QUESTION_TTL_MS;
+    // S15a: a short near-appointment message, only when the stored
+    // appointment is inside the window and no offer is being answered (the
+    // registry check comes later, only for a match). R3-001: an ack or a
+    // reschedule only answers an appointment notice (else it may be a «sí»
+    // to a cart or checkout question).
+    const parsed: NearAppointmentReply | null =
+      appointment !== null && state.offer === null && isNear(appointment, now)
+        ? parseNearAppointmentReply(text)
+        : null;
+    const near =
+      appointment?.noticeAt !== undefined ||
+      (parsed !== 'ack' && parsed !== 'reschedule')
+        ? parsed
+        : null;
     const questionStored = appointment?.changeAskedAt !== undefined;
     const questionFresh =
       appointment !== null &&
@@ -135,9 +205,35 @@ export class AppointmentIntentService {
       intent === null &&
       !looseQuestion &&
       !questionStored &&
+      !cancelStored &&
+      near === null &&
       rescheduleOffer === null
     )
       return null;
+
+    // S15a case 4: the typed answer to «¿Quiere que cancele su cita…?».
+    if (cancelStored) {
+      const answer = cancelFresh ? parseCancelAnswer(text) : null;
+      await this.dropCancelQuestion(senderId);
+      if (answer === 'yes') return (await this.cancel(context)) ?? PASS;
+      if (answer === 'no')
+        return { kind: 'reply', text: appointmentKeptText() };
+    }
+
+    // S15a case 2: after the time (within 3 h) a what-time question is a
+    // waiting customer: the apology, never a new request.
+    if (
+      (intent === 'what_time' || looseQuestion) &&
+      appointment !== null &&
+      isNear(appointment, now) &&
+      Date.parse(appointment.scheduledFor) <= now.getTime()
+    ) {
+      const open = await this.nearOpen(senderId, now);
+      if (open !== null && open.started) {
+        if (questionStored) await this.dropQuestion(senderId);
+        return { kind: 'reply', text: waitingText() };
+      }
+    }
 
     if (intent === 'cancel') return this.cancel(context);
     if (intent === 'change') return this.startChange(context, now, state);
@@ -155,9 +251,149 @@ export class AppointmentIntentService {
     if (questionFresh && isChangeConfirmation(text))
       return this.startChange(context, now, state);
     if (questionStored) await this.dropQuestion(senderId);
+    if (near !== null) {
+      const answer = await this.nearReply(context, near, now);
+      if (answer !== null) return answer;
+    }
     if (rescheduleOffer !== null)
       return this.chooseSlot(context, rescheduleOffer, appointment, now);
     return null;
+  }
+
+  // ----------------------------------------------- S15a: near the appointment
+
+  /** The OPEN appointment (stored, and not closed in the registry) when it
+   *  is inside the near window; `started` once its time has come. */
+  private async nearOpen(
+    senderId: string,
+    now: Date,
+  ): Promise<{ appointment: SchedulingAppointment; started: boolean } | null> {
+    const appointment = await this.openAppointment(senderId);
+    if (appointment === null || !isNear(appointment, now)) return null;
+    return {
+      appointment,
+      started: Date.parse(appointment.scheduledFor) <= now.getTime(),
+    };
+  }
+
+  /** Cases 1-5 for a matched short message; null = not for this path. */
+  private async nearReply(
+    context: ReplyContext,
+    kind: NearAppointmentReply,
+    now: Date,
+  ): Promise<ReplyOutcome | null> {
+    const { senderId } = context;
+    const open = await this.nearOpen(senderId, now);
+    if (open === null) return null;
+    const { appointment, started } = open;
+    switch (kind) {
+      case 'ack': {
+        await this.setNotice(senderId, now.toISOString());
+        if (started) return { kind: 'reply', text: nearAckStartedText() };
+        const label = await this.labelOf(context, appointment, now);
+        return { kind: 'reply', text: nearAckText(label.time) };
+      }
+      case 'greeting':
+      case 'waiting':
+        // Case 2 is only after the time; before it the normal turn runs.
+        return started ? { kind: 'reply', text: waitingText() } : null;
+      case 'reschedule':
+        await this.armChange(senderId, appointment.requestId, now);
+        return {
+          kind: 'reply',
+          text: rescheduleHintText(),
+          buttons: rescheduleHintButtons(appointment.requestId),
+        };
+      case 'not_needed':
+        return this.askCancel(context, appointment, now);
+    }
+  }
+
+  /** Case 4: «¿Quiere que cancele su cita de {día} a las {hora}?» + buttons;
+   *  the next typed «sí»/«no» answers it. */
+  private async askCancel(
+    context: ReplyContext,
+    appointment: SchedulingAppointment,
+    now: Date,
+  ): Promise<ReplyOutcome> {
+    const label = await this.labelOf(context, appointment, now);
+    try {
+      await this.ports.state.markCancelAsked(
+        context.senderId,
+        appointment.requestId,
+        now.toISOString(),
+      );
+    } catch (error) {
+      this.warn('cancel question not armed', context.senderId, error);
+    }
+    return {
+      kind: 'reply',
+      text: cancelConfirmText(label),
+      buttons: cancelConfirmButtons(appointment.requestId),
+    };
+  }
+
+  /** A tapped [Cambiar horario] / [Cancelar cita] / [Sí, cancelarla] /
+   *  [No, mantenerla]: only for the appointment it was asked about (else
+   *  `pass`: the caller answers a stale tap). */
+  private async onButton(
+    context: ReplyContext,
+    tap: { action: AppointmentReplyAction; requestId: string },
+    now: Date,
+    state: SchedulingState,
+  ): Promise<ReplyOutcome> {
+    const { senderId } = context;
+    const appointment = await this.openAppointment(senderId);
+    if (appointment === null || appointment.requestId !== tap.requestId)
+      return PASS;
+    switch (tap.action) {
+      case 'change':
+        return (await this.startChange(context, now, state)) ?? PASS;
+      case 'cancel':
+        return this.askCancel(context, appointment, now);
+      case 'cancel_yes':
+        await this.dropCancelQuestion(senderId);
+        return (await this.cancel(context)) ?? PASS;
+      case 'cancel_no':
+        await this.dropCancelQuestion(senderId);
+        return { kind: 'reply', text: appointmentKeptText() };
+    }
+  }
+
+  /** The stored appointment unless its registry row is closed (then it is
+   *  dropped), mirroring the policy's `openAppointment`. */
+  private async openAppointment(
+    senderId: string,
+  ): Promise<SchedulingAppointment | null> {
+    const appointment = await this.ports.state.getAppointment(senderId);
+    if (appointment === null || this.ports.registry.getRequest === undefined)
+      return appointment;
+    try {
+      const record = await this.ports.registry.getRequest(
+        appointment.requestId,
+      );
+      if (record === null || record.status === 'OPEN') return appointment;
+    } catch (error) {
+      this.warn('registry status not read', senderId, error);
+      return appointment;
+    }
+    try {
+      await this.ports.state.clearAppointment(senderId, appointment.requestId);
+    } catch (error) {
+      this.warn('stale appointment not dropped', senderId, error);
+    }
+    return null;
+  }
+
+  private async labelOf(
+    context: ReplyContext,
+    appointment: SchedulingAppointment,
+    now: Date,
+  ) {
+    const zone =
+      appointment.timeZone ??
+      (await this.resolveZone(context, appointment, now));
+    return slotLabel(appointment.scheduledFor, zone, now);
   }
 
   // ------------------------------------------------------------ what time
@@ -178,6 +414,7 @@ export class AppointmentIntentService {
     const zone =
       appointment.timeZone ??
       (await this.resolveZone(context, appointment, now));
+    await this.setNotice(senderId, now.toISOString());
     return {
       kind: 'reply',
       text: whatTimeText(slotLabel(appointment.scheduledFor, zone, now)),
@@ -582,6 +819,41 @@ export class AppointmentIntentService {
   }
 
   // -------------------------------------------------------------- helpers
+
+  /** Case 3/5: «¿Quiere que cambiemos su cita…?» was asked; a typed «sí»
+   *  starts the change flow like the «¿Quiere cambiarla?» answer. */
+  private async armChange(
+    senderId: string,
+    requestId: string,
+    now: Date,
+  ): Promise<void> {
+    try {
+      await this.ports.state.markChangeAsked(
+        senderId,
+        requestId,
+        now.toISOString(),
+      );
+    } catch (error) {
+      this.warn('change question not armed', senderId, error);
+    }
+  }
+
+  /** R3-001: best-effort notice mark (`null` clears it). */
+  private async setNotice(senderId: string, at: string | null): Promise<void> {
+    try {
+      await this.ports.state.markNotice(senderId, at);
+    } catch (error) {
+      this.warn('appointment notice not stored', senderId, error);
+    }
+  }
+
+  private async dropCancelQuestion(senderId: string): Promise<void> {
+    try {
+      await this.ports.state.clearCancelAsked(senderId);
+    } catch (error) {
+      this.warn('cancel question not dropped', senderId, error);
+    }
+  }
 
   private async dropQuestion(senderId: string): Promise<void> {
     try {

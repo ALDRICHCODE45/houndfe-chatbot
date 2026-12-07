@@ -36,6 +36,7 @@ import { GENERATE_TEXT } from './infrastructure/generate-text.provider';
 import { MINIMAL_CATALOG_SESSION_STORE } from './domain/minimal-catalog-session.store';
 import { InMemoryMinimalCatalogSessionStore } from './infrastructure/in-memory-minimal-catalog-session.store';
 import { AgentRunner } from './application/agent-runner.service';
+import { AppointmentContextReader } from './application/appointment-context.reader';
 import { CostGuardService } from './application/cost-guard.service';
 import { LLM_SPEND_STORE } from './domain/llm-spend';
 import { PostgresLlmSpendStore } from './infrastructure/postgres-llm-spend.store';
@@ -260,6 +261,10 @@ describe('LlmAgentModule integration', () => {
     expect((minimal as unknown as { team?: unknown }).team).toBeInstanceOf(
       HumanRequestCreateService,
     );
+    // S15b: the open-appointment context reader is injected too.
+    expect(
+      (minimal as unknown as { appointments?: unknown }).appointments,
+    ).toBeInstanceOf(AppointmentContextReader);
 
     // The config is also wired correctly (used by VercelAiLlmAgent ctor).
     const config = moduleRef.get(ConfigService);

@@ -38,6 +38,7 @@ const harness = (
   } = {},
 ) => {
   const writes: Array<{ senderId: string; update: unknown }> = [];
+  const notices: Array<string | null> = [];
   const withHandler = options.withHandler ?? true;
   const withReader = options.withReader ?? true;
   const store = new InMemoryHumanRequestFeedStore();
@@ -89,6 +90,10 @@ const harness = (
               return options.writerFails
                 ? Promise.reject(new Error('db down'))
                 : Promise.resolve();
+            },
+            markNotice: (_senderId: string, at: string | null) => {
+              notices.push(at);
+              return Promise.resolve();
             },
           },
         }
@@ -143,7 +148,7 @@ const harness = (
       },
     },
   );
-  return { store, acks, sent, state, calls, service, handler, writes };
+  return { store, acks, sent, state, calls, service, handler, writes, notices };
 };
 
 const ACK_ALLOWED = ['PROVIDER_ACCEPTED', 'DELIVERY_UNKNOWN', 'STALE'];
@@ -616,6 +621,16 @@ describe('ScheduledConversationService through the delivery ledger (unit 14)', (
       await service.accept(rescheduledItem('w1'));
       expect(sent).toHaveLength(1);
       expect(writes).toEqual([{ senderId: SENDER, update: UPDATE }]);
+    });
+
+    it('R3-001: a sent reminder or notice marks the appointment notice; a stale one does not', async () => {
+      const { service, notices, state } = harness({ withWriter: true });
+      await service.accept(reminderItem('n1'));
+      await service.accept(rescheduledItem('n2'));
+      expect(notices).toEqual([NOW.toISOString(), NOW.toISOString()]);
+      state.windowScript = [false];
+      await service.accept(reminderItem('n3'));
+      expect(notices).toHaveLength(2);
     });
 
     it('when the notice is STALE because the window is closed', async () => {

@@ -64,6 +64,13 @@ import {
 } from '../delivery-zones/application/delivery-zone-intake.service';
 import { HumanHandoffModule } from '../human-handoff/human-handoff.module';
 import { HumanRequestsServicesModule } from '../human-requests/human-requests.module';
+import {
+  HUMAN_REQUEST_FEED_STORE,
+  type HumanRequestFeedStore,
+} from '../human-requests/domain/human-request-feed';
+import { SchedulingStateService } from '../scheduling/application/scheduling-state.service';
+import { SchedulingStateModule } from '../scheduling/scheduling-state.module';
+import { AppointmentContextReader } from './application/appointment-context.reader';
 import { MinimalExpirationRequestService } from './application/minimal-expiration-request.service';
 import { MinimalRestockRequestService } from './application/minimal-restock-request.service';
 import { BackorderGates } from './application/gates/backorder.gates';
@@ -133,6 +140,8 @@ import { composeSaleFlowSystemPrompt } from '../sale-flow/domain/sale-flow-instr
     BackordersModule,
     // S6: askTeam → HumanRequestCreateService (services only, no consumer).
     HumanRequestsServicesModule,
+    // S15b: the open appointment (read-only) as agent turn context.
+    SchedulingStateModule,
   ],
   providers: [
     {
@@ -174,6 +183,16 @@ import { composeSaleFlowSystemPrompt } from '../sale-flow/domain/sale-flow-instr
       useClass: InMemoryMinimalCatalogSessionStore,
     },
     MinimalCatalogAgentService,
+    {
+      // S15b (audit): read-only view of the customer's OPEN appointment
+      // (local scheduling state + registry status) for every agent turn.
+      provide: AppointmentContextReader,
+      inject: [SchedulingStateService, HUMAN_REQUEST_FEED_STORE],
+      useFactory: (
+        state: SchedulingStateService,
+        registry: HumanRequestFeedStore,
+      ) => new AppointmentContextReader({ state, registry }),
+    },
     // Multi-pet T4b: backend pets / local prospect pets for the agent and
     // the post-checkout upload (S8).
     CustomerPetsService,

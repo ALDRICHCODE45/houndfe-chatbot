@@ -68,6 +68,19 @@ const withoutChangeAsked = (
   return rest;
 };
 
+const withoutCancelAsked = (
+  appointment: SchedulingAppointment,
+): SchedulingAppointment => {
+  const { cancelAskedAt: _asked, ...rest } = appointment;
+  void _asked;
+  return rest;
+};
+
+/** S15a: no pending question at all (one question at a time). */
+const withoutQuestions = (
+  appointment: SchedulingAppointment,
+): SchedulingAppointment => withoutCancelAsked(withoutChangeAsked(appointment));
+
 /** What the bot knows about an appointment the backend just named. */
 export interface KnownAppointment {
   requestId: string;
@@ -215,9 +228,57 @@ export class SchedulingStateService {
   ): Promise<void> {
     await this.mutate(senderId, (state) =>
       state.appointment?.requestId === requestId
-        ? { ...state, appointment: { ...state.appointment, changeAskedAt: at } }
+        ? {
+            ...state,
+            appointment: {
+              ...withoutCancelAsked(state.appointment),
+              changeAskedAt: at,
+            },
+          }
         : null,
     );
+  }
+
+  /** S15a case 4: «¿Quiere que cancele su cita…?» was just asked for
+   *  `requestId`'s appointment (replaces a pending change question). */
+  async markCancelAsked(
+    senderId: string,
+    requestId: string,
+    at: string,
+  ): Promise<void> {
+    await this.mutate(senderId, (state) =>
+      state.appointment?.requestId === requestId
+        ? {
+            ...state,
+            appointment: {
+              ...withoutChangeAsked(state.appointment),
+              cancelAskedAt: at,
+            },
+          }
+        : null,
+    );
+  }
+
+  /** Drops the pending cancel question; writes nothing when there is none. */
+  async clearCancelAsked(senderId: string): Promise<void> {
+    await this.mutate(senderId, (state) =>
+      state.appointment?.cancelAskedAt === undefined
+        ? null
+        : { ...state, appointment: withoutCancelAsked(state.appointment) },
+    );
+  }
+
+  /** R3-001: an appointment notice was just sent (`at`), or `null`: the
+   *  customer moved on. Writes nothing when unchanged or with no appointment. */
+  async markNotice(senderId: string, at: string | null): Promise<void> {
+    await this.mutate(senderId, (state) => {
+      const current = state.appointment;
+      if (current === null || (current.noticeAt ?? null) === at) return null;
+      const { noticeAt: _notice, ...rest } = current;
+      void _notice;
+      const appointment = at === null ? rest : { ...rest, noticeAt: at };
+      return { ...state, appointment };
+    });
   }
 
   /** Drops the pending question; writes nothing when there is none. */
@@ -238,9 +299,7 @@ export class SchedulingStateService {
       ...state,
       offer,
       appointment:
-        state.appointment === null
-          ? null
-          : withoutChangeAsked(state.appointment),
+        state.appointment === null ? null : withoutQuestions(state.appointment),
     }));
   }
 
@@ -270,6 +329,8 @@ export class SchedulingStateService {
         scheduleVersion: newer ? update.scheduleVersion : base.scheduleVersion,
         timeZone: update.timeZone ?? base?.timeZone ?? null,
         rescheduleCount,
+        // R3-001: the customer is told the (new) time right after.
+        noticeAt: this.clock().toISOString(),
       };
       // The count lives at the conversation level too (F5): it survives
       // this appointment being cleared or replaced.

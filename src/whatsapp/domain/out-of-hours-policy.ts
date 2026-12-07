@@ -87,11 +87,23 @@ export interface PolicyReplyList {
   rows: ReadonlyArray<{ id: string; title: string; description: string }>;
 }
 
+/**
+ * S15a: reply BUTTONS sent with a policy question (1-3, titles ≤ 20 chars,
+ * usted like `text`; the dispatcher styles them). Ids are the appointment
+ * reply ids (`appt_<action>:<requestId>`), routed back to `handleReply`
+ * with `replyId`. A failed send falls back to `text`. Never together with
+ * `list`.
+ */
+export interface PolicyReplyButtons {
+  buttons: ReadonlyArray<{ id: string; title: string }>;
+}
+
 /** A policy answer for the customer: usted text, plus the slot list when
- *  it offers slots. */
+ *  it offers slots, or reply buttons when it asks a question (S15a). */
 export interface PolicyReply {
   text: string;
   list?: PolicyReplyList;
+  buttons?: PolicyReplyButtons;
 }
 
 /** A plain customer text while the policy may hold an open offer. */
@@ -100,12 +112,20 @@ export interface ReplyContext {
   text: string;
   inboundAt: string | null;
   messageId: string;
+  /** S15a: the id of a tapped appointment reply button (`text` is then its
+   *  fixed wording). Absent for typed text and slot list taps. */
+  replyId?: string;
 }
 
 /** `pass`: not for the policy, run the normal turn. */
 export type ReplyOutcome =
   | { kind: 'pass' }
-  | { kind: 'reply'; text: string; list?: PolicyReplyList };
+  | {
+      kind: 'reply';
+      text: string;
+      list?: PolicyReplyList;
+      buttons?: PolicyReplyButtons;
+    };
 
 /**
  * The branch point for out-of-hours talk-to-human requests. `outOfHoursReply`

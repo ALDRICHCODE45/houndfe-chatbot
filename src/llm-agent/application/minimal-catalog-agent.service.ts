@@ -140,6 +140,7 @@ import {
   GENERATE_TEXT,
   type GenerateTextFn,
 } from '../infrastructure/generate-text.provider';
+import { AppointmentContextReader } from './appointment-context.reader';
 import { CostGuardService } from './cost-guard.service';
 import {
   budgetTeamSummary,
@@ -1683,6 +1684,15 @@ export class MinimalCatalogAgentService {
     // known, remembered or forgotten; the module always provides it).
     @Optional()
     private readonly pets?: CustomerPetsService,
+    // S15b (audit): the customer's open appointment as per-turn context;
+    // optional only as a test seam (without it the prompt is unchanged).
+    // Explicit token: a `Pick<>` type would emit `Object` as DI metadata.
+    @Optional()
+    @Inject(AppointmentContextReader)
+    private readonly appointments?: Pick<
+      AppointmentContextReader,
+      'contextFor'
+    >,
   ) {
     const llm = config.get<{
       model: string;
@@ -3702,6 +3712,10 @@ export class MinimalCatalogAgentService {
     // T2 H2: offered whenever the client can read the branch (T2-fix-2
     // K1: on every turn again).
     const storeInfoRun = this.storeInfoRunFor();
+    // S15b: '' without an open appointment or when the read fails (the
+    // reader never throws), so the prompt is then byte-identical.
+    const appointmentContext =
+      (await this.appointments?.contextFor(input.senderId)) ?? '';
     // T4c-2a P2: asked only with 2+ known pets, pets loaded this turn, and
     // no pet already chosen for this request.
     const petChoiceRun: PetChoiceRun | null =
@@ -3857,6 +3871,7 @@ export class MinimalCatalogAgentService {
         this.memoryInstructions(input.senderId) +
         (chosenPet === undefined ? '' : `\n${chosenPet}`) +
         restockOfferContext +
+        appointmentContext +
         '\n\n' +
         customerStyleDirective(style),
       messages: [

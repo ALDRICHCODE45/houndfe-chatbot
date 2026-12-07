@@ -284,6 +284,18 @@ const TU_PHRASES: ReadonlyArray<readonly [string, string]> = [
     'Ya dejé su solicitud y le escriben en cuanto abramos',
     'Ya dejé tu solicitud y te escriben en cuanto abramos',
   ],
+  // S15a: near-appointment replies (T11); «su cita», «le escribe por aquí»
+  // and «¡Le esperamos!» are the pairs around them.
+  [
+    'Su solicitud ya está con nuestro equipo',
+    'Tu solicitud ya está con nuestro equipo',
+  ],
+  [
+    'si busca algún producto, con gusto le ayudo.',
+    'si buscas algún producto, con gusto te ayudo.',
+  ],
+  ['¿Quiere que cambiemos', '¿Quieres que cambiemos'],
+  ['¿Quiere que cancele', '¿Quieres que cancele'],
   ['Ya tiene una cita', 'Ya tienes una cita'],
   ['¿Quiere cambiarla?', '¿Quieres cambiarla?'],
   [

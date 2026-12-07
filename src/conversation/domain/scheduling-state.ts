@@ -61,6 +61,12 @@ export interface SchedulingAppointment {
   /** Unit 14 T4: when «¿Quiere cambiarla?» was asked (the next "sí" is the
    *  answer, for a few minutes). */
   changeAskedAt?: string;
+  /** S15a case 4: when «¿Quiere que cancele su cita…?» was asked (the next
+   *  "sí"/"no" is the answer, for a few minutes). */
+  cancelAskedAt?: string;
+  /** R3-001: when the bot's last message was an appointment notice (the
+   *  reminder, booked, what time…); a short «sí»/«no puedo» answers it. */
+  noticeAt?: string;
 }
 
 export interface SchedulingState {
@@ -159,7 +165,8 @@ function readAppointment(raw: unknown): SchedulingAppointment | null {
     !isCount(raw.scheduleVersion) ||
     !(raw.timeZone === null || isText(raw.timeZone)) ||
     !isCount(raw.rescheduleCount) ||
-    (raw.changeAskedAt !== undefined && !isInstant(raw.changeAskedAt))
+    (raw.changeAskedAt !== undefined && !isInstant(raw.changeAskedAt)) ||
+    (raw.cancelAskedAt !== undefined && !isInstant(raw.cancelAskedAt))
   )
     return null;
   return {
@@ -172,6 +179,11 @@ function readAppointment(raw: unknown): SchedulingAppointment | null {
     ...(raw.changeAskedAt === undefined
       ? {}
       : { changeAskedAt: raw.changeAskedAt }),
+    ...(raw.cancelAskedAt === undefined
+      ? {}
+      : { cancelAskedAt: raw.cancelAskedAt }),
+    // Lenient: a malformed notice reads as none (never drops the half).
+    ...(isInstant(raw.noticeAt) ? { noticeAt: raw.noticeAt } : {}),
   };
 }
 

@@ -382,6 +382,7 @@ export class SchedulingOutOfHoursPolicy implements OutOfHoursPolicy {
         scheduleVersion: response.scheduleVersion,
         timeZone: offer.timeZone,
         rescheduleCount: 0,
+        noticeAt: this.clock().toISOString(), // R3-001: «¡Listo! Quedó…»
       });
     } catch (error) {
       this.warn(
