@@ -245,9 +245,55 @@ function ageText(
   return undefined;
 }
 
+/**
+ * Audit S17a: what one statement says about pets. The `CustomerPet` part is
+ * the main pet (as before); `morePets` are the other pets of a listing
+ * («tengo dos perritos, Max y Luna»); `knownSizes` are «<Nombre> es grande»
+ * clauses, applied by the pet store ONLY to a pet it already knows by that
+ * name (never a new pet).
+ */
+export interface ExtractedPetFacts extends CustomerPet {
+  morePets?: CustomerPet[];
+  knownSizes?: Array<{ name: string; size: PetSize }>;
+}
+
 /** Pet facts from a first-person statement; `{}` when there is none. */
-export function extractPetFacts(text: string): CustomerPet {
+export function extractPetFacts(text: string): ExtractedPetFacts {
   const own = customerOwnText(text);
+  const single = singlePetFacts(own);
+  const listed = listedPets(own);
+  let facts: ExtractedPetFacts = single;
+  if (listed !== null) {
+    const pets = listed.names.map((name): CustomerPet => {
+      // The statement's own facts (breed, age…) belong to one pet only.
+      if (single.name !== undefined && foldName(single.name) === foldName(name))
+        return { ...single, ...speciesFact(listed.species) };
+      if (listed.names.length === 1)
+        return statementFacts(own, listed.petWord, name);
+      return {
+        name,
+        ...speciesFact(listed.species),
+        ...(/^cachorr/.test(fold(listed.petWord))
+          ? { ageText: 'cachorro' }
+          : {}),
+      };
+    });
+    const [first, ...rest] = pets;
+    facts = rest.length === 0 ? first : { ...first, morePets: rest };
+  }
+  const sizes = knownPetSizes(own);
+  if (sizes.length > 0) facts = { ...facts, knownSizes: sizes };
+  return facts;
+}
+
+const foldName = (name: string): string => fold(name).trim();
+
+const speciesFact = (
+  species: 'perro' | 'gato' | undefined,
+): Pick<CustomerPet, 'species'> => (species === undefined ? {} : { species });
+
+/** The pre-S17a single-pet statement («mi perrita Luna…», «se llama…»). */
+function singlePetFacts(own: string): CustomerPet {
   const owned = OWNED.exec(own);
   const anyPet = ANY_PET.exec(own);
   const called = anyPet !== null && CALLED.test(own);
@@ -256,13 +302,21 @@ export function extractPetFacts(text: string): CustomerPet {
   if (trigger === null && (isMine === null || !acceptableName(isMine[1])))
     return {};
   const petWord = owned?.[2] ?? anyPet?.[1];
-  const facts: CustomerPet = {};
   // "mis perros": several pets, so only the species is safe.
   if (owned !== null && fold(owned[1]) === 'mis') {
     const species = speciesOf(owned[2]);
     return species === undefined ? {} : { species };
   }
-  const name = petName(own, anyPet !== null);
+  return statementFacts(own, petWord, petName(own, anyPet !== null));
+}
+
+/** One pet's facts from the whole statement (breed, size, age). */
+function statementFacts(
+  own: string,
+  petWord: string | undefined,
+  name: string | undefined,
+): CustomerPet {
+  const facts: CustomerPet = {};
   if (name !== undefined) facts.name = name;
   const folded = fold(own);
   const breed = BREEDS.find((entry) => entry.pattern.test(folded));
@@ -279,6 +333,150 @@ export function extractPetFacts(text: string): CustomerPet {
   const age = ageText(folded, petWord);
   if (age !== undefined) facts.ageText = age;
   return facts;
+}
+
+/* ------------------------------------------------ S17a: listed pets */
+
+const COUNT_WORD = '(?:un|una|dos|tres|cuatro|cinco|seis|\\d{1,2})';
+/** «tengo (dos) perritos, …» / «tengo un gato llamado …»; never «no tengo». */
+const PET_LIST = new RegExp(
+  `(?<!(?:^|[^\\p{L}])no\\s+)(?<!\\p{L})tengo\\s+(?:(${COUNT_WORD})\\s+)?(${PET_WORD})(?!\\p{L})(\\s*[,:]\\s*|\\s+(?:que\\s+se\\s+llaman?|llamad[oa]s?)\\s+|\\s+)`,
+  'iu',
+);
+const NAME_AT = new RegExp(`^(${NAME})(?!\\p{L})`, 'u');
+const NAME_SEPARATOR = /^(?:\s*,\s*(?:y\s+)?|\s+y\s+)/iu;
+/** A lowercase name counts only when the listing goes on or ends there. */
+const LOWERCASE_NAME_END = /^(?:\s*[,.;:!¡?¿]|\s*$|\s+y\s)/u;
+/** Listing words that are never a name («uno grande y uno chico»). */
+const LIST_STOP = new Set([
+  'uno',
+  'otro',
+  'otra',
+  'otros',
+  'otras',
+  'ambos',
+  'ambas',
+  'pero',
+  'pues',
+  'bueno',
+  'como',
+  'cual',
+  'quiero',
+  'quisiera',
+  'necesito',
+  'busco',
+  'tambien',
+  'solo',
+  'nomas',
+  'entonces',
+  'ellos',
+  'ellas',
+  'eso',
+  'esto',
+]);
+
+const isCapitalized = (word: string): boolean =>
+  word.charAt(0) !== word.charAt(0).toLocaleLowerCase('es-MX');
+
+function listName(word: string, rest: string): boolean {
+  if (
+    !acceptableName(word) ||
+    // «tengo un gato, Michi»: after the pet word, «Michi» is the name.
+    (PET_WORD_ONLY.test(word) && !/^michi$/i.test(fold(word))) ||
+    LIST_STOP.has(fold(word)) ||
+    sizeFromWord(word) !== undefined ||
+    ageText(fold(word), undefined) !== undefined
+  )
+    return false;
+  return isCapitalized(word) || LOWERCASE_NAME_END.test(rest);
+}
+
+/**
+ * «tengo dos perritos, Max y Luna», «tengo tres gatos: Michi, Tom y
+ * Pelusa», «tengo un gato, Michi», «tengo un perro llamado Rocky»: the
+ * listed names (a pet word is required), or `null`. More names than the
+ * stated count is no listing.
+ */
+function listedPets(own: string): {
+  names: string[];
+  petWord: string;
+  species: 'perro' | 'gato' | undefined;
+} | null {
+  const match = PET_LIST.exec(own);
+  if (match === null) return null;
+  const [, count, petWord, separator] = match;
+  let rest = own.slice(match.index + match[0].length);
+  const names: string[] = [];
+  for (;;) {
+    const name = NAME_AT.exec(rest);
+    if (name === null) break;
+    const after = rest.slice(name[0].length);
+    if (!listName(name[1], after)) break;
+    // «tengo dos perritos Max y Luna» (no comma): only a capitalized name.
+    if (
+      names.length === 0 &&
+      separator.trim() === '' &&
+      !isCapitalized(name[1])
+    )
+      break;
+    names.push(capitalize(name[1]));
+    const joiner = NAME_SEPARATOR.exec(after);
+    if (joiner === null) break;
+    rest = after.slice(joiner[0].length);
+  }
+  if (names.length === 0) return null;
+  if (count !== undefined) {
+    const stated = NUMBER_WORDS[fold(count)] ?? Number(count);
+    if (names.length > stated) return null;
+  }
+  return { names, petWord, species: speciesOf(petWord) };
+}
+
+/* ---------------------------------------- S17a: «Max es grande» sizes */
+
+const SIZE_CLAUSE = new RegExp(
+  `(?<!\\p{L})(${NAME})\\s+es\\s+(?:muy\\s+|bien\\s+)?(?:de\\s+(?:raza\\s+|tama(?:ñ|n)o\\s+)?)?(\\p{L}+)(?!\\p{L})`,
+  'giu',
+);
+const SIZE_WORD_ONLY =
+  /^(?:(?:chiquit|chic|pequenit|pequen|median)[oa]s?|mini|grandes?|gigantes?)$/;
+
+/**
+ * «Max es grande y Luna es chiquita»: capitalized names with a stated size,
+ * outside a question; never a person («mi hijo Max es grande»). The pet
+ * store applies them only to known pets with that name.
+ */
+function knownPetSizes(own: string): Array<{ name: string; size: PetSize }> {
+  const out = new Map<string, { name: string; size: PetSize }>();
+  for (const match of own.matchAll(SIZE_CLAUSE)) {
+    const [, word, sizeWord] = match;
+    if (!SIZE_WORD_ONLY.test(fold(sizeWord))) continue;
+    const size = sizeFromWord(sizeWord);
+    if (size === undefined) continue;
+    if (
+      !isCapitalized(word) ||
+      !acceptableName(word) ||
+      (PET_WORD_ONLY.test(word) && !/^michi$/i.test(fold(word))) ||
+      LIST_STOP.has(fold(word))
+    )
+      continue;
+    const index = match.index ?? 0;
+    const before = own.slice(0, index);
+    if (PERSON_BEFORE.test(fold(before))) continue;
+    const sentence = before.slice(
+      Math.max(
+        ...['.', '!', '?', '\n'].map((mark) => before.lastIndexOf(mark)),
+      ) + 1,
+    );
+    if (sentence.includes('¿')) continue;
+    const tail = own.slice(index + match[0].length);
+    const clauseEnd = tail.search(/[.!\n]/);
+    if ((clauseEnd === -1 ? tail : tail.slice(0, clauseEnd)).includes('?'))
+      continue;
+    const name = capitalize(word);
+    out.set(foldName(name), { name, size });
+  }
+  return [...out.values()];
 }
 
 /** G1 (T4c-1): longest allergy text taken from one statement. */

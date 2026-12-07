@@ -25,6 +25,9 @@ import type { GenerateTextFn } from '../infrastructure/generate-text.provider';
 const styledFor = (customerText: string, reply: string) =>
   applyCustomerStyle(reply, detectCustomerStyle([customerText]));
 
+/** T15 (S17b): the trace minus the searchCatalog `query="…"` field. */
+const withoutTraceQuery = (text: string) =>
+  text.replace(/ query="(?:[^"\\]|\\.)*"/g, '');
 const ID = '11111111-1111-4111-8111-111111111111';
 const SENDER = '5215550001111';
 const step = (content: unknown[], finish: string) => ({
@@ -943,7 +946,7 @@ describe('Minimal cart through the public SDK route', () => {
         'svc_private-customer-text',
         'svc_private-logger-secret',
       ])
-        expect(messages.join('\n')).not.toContain(secret);
+        expect(withoutTraceQuery(messages.join('\n'))).not.toContain(secret);
       expect(commit).not.toHaveBeenCalled();
       f.api.searchCatalog.mockResolvedValue(products(false) as never);
       f.api.getStock.mockImplementation(
@@ -1043,7 +1046,8 @@ describe('Minimal cart through the public SDK route', () => {
           ),
         ),
       ]);
-      const allLogs = logs.mock.calls.flat().join('\n');
+      // T15 (S17b): only the searchCatalog query field may carry its q.
+      const allLogs = withoutTraceQuery(logs.mock.calls.flat().join('\n'));
       for (const secret of [
         SENDER,
         ID,

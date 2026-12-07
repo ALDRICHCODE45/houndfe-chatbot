@@ -103,3 +103,56 @@ describe('MinimalCartConversation.focusedPresentationQuestion (T1 S3)', () => {
     expect(conversation('hola', null).focusedPresentationQuestion()).toBeNull();
   });
 });
+
+/**
+ * odd/tasks/audit-fixes.md T14/T15 follow-up: «<Nombre> es grande» only
+ * yields `knownSizes` (sizes of pets already known); on its own it is not a
+ * pet statement that turns a cart request into a misplaced call.
+ */
+describe('MinimalCartConversation.isPetStatementOnly — size-only sentences', () => {
+  const GRANDE = 'a0000000-0000-4000-8000-000000000701';
+  const CHICA = 'a0000000-0000-4000-8000-000000000702';
+  const GRANDE_NAME =
+    '[PRUEBA] Croquetas Naturales Sin Grano para Perros Adultos de Raza Grande 18 kg';
+  const CHICA_NAME =
+    '[PRUEBA] Croquetas Naturales Sin Grano para Perros Adultos de Raza Chica 18 kg';
+  const SIZE_OPTIONS = `Encontré estas opciones:\n• *${CHICA_NAME}*: $199.00\n• *${GRANDE_NAME}*: $1,599.00\n¿Cuál te gustaría llevar?`;
+  const sized = (text: string) => {
+    const selections = new MinimalCartSelections(SENDER);
+    selections.register({ productId: CHICA, productName: CHICA_NAME });
+    selections.register({ productId: GRANDE, productName: GRANDE_NAME });
+    return new MinimalCartConversation(selections, text, null, {
+      previousAssistantText: SIZE_OPTIONS,
+      recentCustomerTexts: [],
+    });
+  };
+
+  it('«Agrégame las de raza grande, Max es grande» with options pending is a cart request', () => {
+    const turn = sized('Agrégame las de raza grande, Max es grande');
+    expect(turn.isPetStatementOnly()).toBe(false);
+    expect(turn.hasCartRequest()).toBe(true);
+  });
+
+  it('a size-only sentence is not a pet statement («Max es grande», «Max es grande y Luna es chiquita»)', () => {
+    expect(sized('Max es grande').isPetStatementOnly()).toBe(false);
+    expect(sized('Max es grande y Luna es chiquita').isPetStatementOnly()).toBe(
+      false,
+    );
+  });
+
+  it('«Max es grande» alone still asks for no cart change', () => {
+    expect(sized('Max es grande').hasCartRequest()).toBe(false);
+    expect(sized('Max es grande y Luna es chiquita').hasCartRequest()).toBe(
+      false,
+    );
+  });
+
+  it('a new pet (main or listed) still counts as a pet statement', () => {
+    expect(sized('tengo dos perritos, Max y Luna').isPetStatementOnly()).toBe(
+      true,
+    );
+    expect(
+      sized('mi perrita Luna es una labrador de 3 años').isPetStatementOnly(),
+    ).toBe(true);
+  });
+});

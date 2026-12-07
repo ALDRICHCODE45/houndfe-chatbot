@@ -249,3 +249,90 @@ describe('extractPetAllergy (T4c-1 G1)', () => {
     expect(allergy?.allergies.length).toBeLessThanOrEqual(120);
   });
 });
+
+describe('extractPetFacts natural phrasings (audit S17a)', () => {
+  it.each<[string, Record<string, unknown>]>([
+    [
+      'Hola, tengo dos perritos, Max y Luna. ¿Me ayudas a comprarles croquetas?',
+      {
+        name: 'Max',
+        species: 'perro',
+        morePets: [{ name: 'Luna', species: 'perro' }],
+      },
+    ],
+    [
+      'tengo tres gatos: Michi, Tom y Pelusa',
+      {
+        name: 'Michi',
+        species: 'gato',
+        morePets: [
+          { name: 'Tom', species: 'gato' },
+          { name: 'Pelusa', species: 'gato' },
+        ],
+      },
+    ],
+    [
+      'tengo dos perritas, luna y canela',
+      {
+        name: 'Luna',
+        species: 'perro',
+        morePets: [{ name: 'Canela', species: 'perro' }],
+      },
+    ],
+    [
+      'tengo dos gatos que se llaman Michi y Tom',
+      {
+        name: 'Michi',
+        species: 'gato',
+        morePets: [{ name: 'Tom', species: 'gato' }],
+      },
+    ],
+    ['tengo un gato, Michi', { name: 'Michi', species: 'gato' }],
+    [
+      'tengo un gato, Michi, tiene 3 años',
+      { name: 'Michi', species: 'gato', ageText: '3 años' },
+    ],
+    ['tengo una perrita que se llama Luna', { name: 'Luna', species: 'perro' }],
+    ['tengo un perro llamado Rocky', { name: 'Rocky', species: 'perro' }],
+  ])('%s', (text, expected) => {
+    expect(extractPetFacts(text)).toEqual(expected);
+  });
+
+  it('collects «X es <tamaño> y Y es <tamaño>» as sizes for known pets only', () => {
+    expect(
+      extractPetFacts(
+        'No tengo marca, las que me recomiendes. Max es grande y Luna es chiquita',
+      ),
+    ).toEqual({
+      knownSizes: [
+        { name: 'Max', size: 'grande' },
+        { name: 'Luna', size: 'pequeño' },
+      ],
+    });
+    expect(extractPetFacts('Rocky es mediano')).toEqual({
+      knownSizes: [{ name: 'Rocky', size: 'mediano' }],
+    });
+    expect(extractPetFacts('Michi es muy chiquito')).toEqual({
+      knownSizes: [{ name: 'Michi', size: 'pequeño' }],
+    });
+  });
+
+  it.each([
+    'tengo dos hijos, Ana y Luis',
+    'tengo dos bultos, uno grande y uno chico',
+    'tengo dos perritos, uno grande y uno chico',
+    'tengo un gato, pero no come',
+    'no tengo perro, Max',
+    '¿Max es grande?',
+    'mi hijo Max es grande',
+    'Este es grande',
+    'la bolsa es grande',
+    'tengo un perro, quiero croquetas',
+  ])('captures nothing from «%s»', (text) => {
+    expect(extractPetFacts(text)).toEqual({});
+  });
+
+  it('a stated count lower than the names is not a list', () => {
+    expect(extractPetFacts('tengo un perro, Max y Luna')).toEqual({});
+  });
+});

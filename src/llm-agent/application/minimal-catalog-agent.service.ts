@@ -258,6 +258,7 @@ import {
 import { limitCatalogOptions } from '../domain/minimal-catalog-relevance';
 import {
   contextSpeciesFromImageBlock,
+  catalogPetLabel,
   dropContextSpeciesContradictions,
   planCatalogOptions,
   renderCatalogOptions,
@@ -313,6 +314,15 @@ const CATALOG_OPTIONS_INSTRUCTION =
 const CATALOG_PRESENTED_NOTE =
   'La aplicación envía al cliente estas opciones con su propio mensaje (lista, etiquetas, agotados y cierre). No las repitas ni escribas el cierre.';
 
+/**
+ * T15 (S17c, owner chose «Pregunta primero, después recomienda»): several
+ * named pets in one request → one short question when age/size is missing,
+ * then one labeled search per pet (the application renders the sections).
+ */
+export const MULTI_PET_CATALOG_INSTRUCTION =
+  'Varias mascotas: si el cliente pide un mismo tipo de producto para dos o más mascotas que nombra (por ejemplo «tengo dos perritos, Max y Luna») y falta la edad (cachorro o adulto) o el tamaño que necesitas para recomendar, antes de buscar haz UNA sola pregunta corta que las cubra a todas, por ejemplo «¡Perfecto! Para recomendarte bien: ¿Max y Luna son adultos o alguno es cachorro?» (en el registro del cliente); esta pregunta se permite aunque limites las preguntas sobre la mascota. ' +
+  'Cuando ya tengas esos datos, llama searchCatalog una vez por mascota, con los atributos de esa mascota en q (especie, etapa y tamaño de raza, por ejemplo «croquetas perro adulto raza grande») y forPet con el nombre que el cliente le dio; la aplicación envía una sección por mascota y el cierre.';
+
 const INSTRUCTIONS =
   'Ruta experimental de solo lectura: usa searchCatalog para localizar productos por nombre; ' +
   'la búsqueda no prueba por sí sola que un producto esté disponible. Cuando el cliente confirme un producto ya ' +
@@ -329,6 +339,7 @@ const INSTRUCTIONS =
   'Si el cliente menciona o pide un producto, llama searchCatalog ANTES de responder; nunca digas "Encontré" ni des datos del catálogo sin una lectura de este chat. ' +
   'Relevancia: ofrece como opciones SOLO productos que cumplan TODOS los atributos que el cliente dijo: etapa de vida (cachorro, adulto, senior), especie (perro, gato), marca, tamaño de raza (pequeña, mediana, grande), sabor o tipo. Compara cada producto del resultado (nombre, marca y description) con el query y con lo dicho en el chat; el buscador puede traer productos que solo coinciden con una palabra suelta. Un producto que contradice un atributo pedido (por ejemplo para adulto o raza grande cuando pidió cachorro) nunca lo presentes como coincidencia; como mucho menciónalo UNA sola vez, aparte y como alternativa distinta ("también tengo uno para adulto, por si le sirve"). Si ningún resultado cumple lo pedido, di claro que no hay lo que pidió y ofrece la alternativa más cercana diciendo que es una alternativa, no lo solicitado. Si el resultado marca match "partial" en un producto, es alternativa, nunca coincidencia. ' +
   `${CATALOG_OPTIONS_INSTRUCTION} ` +
+  `${MULTI_PET_CATALOG_INSTRUCTION} ` +
   'Si el resultado trae more_results, hay más productos que no se muestran: no los menciones ni los listes. Nunca ofrezcas más de 3 opciones en una respuesta. ' +
   'Si searchCatalog no devuelve resultados, no concluyas que no existe: la aplicación ya reintenta sola con las palabras clave. Si aun así queda vacío, haz UNA sola búsqueda más amplia con el nombre principal (marca o producto, sin dosis, presentación ni palabras genéricas) y nunca repitas la misma consulta; si sigue vacío, di que no lo encontraste y pregunta qué producto busca. ' +
   'Si el resultado trae broadened_search, los productos vienen de una búsqueda ampliada y NO son exactamente lo pedido: nunca afirmes que son lo solicitado. Un error de lectura no es "sin resultados". ' +
@@ -378,7 +389,7 @@ export const PET_PREPARE_BUDGET_MS = 1500;
 // forgetPet and the tact instruction; T4c-2a: the chosen pet's line).
 const PET_MEMORY_INSTRUCTIONS =
   'Memoria del cliente: si el cliente cuenta datos de su mascota (nombre, especie, raza, tamaño, edad, alergias), llame rememberPetDetails solo con lo que él dijo; nunca invente ni deduzca datos. ' +
-  'Haga como máximo una sola pregunta sobre la mascota por conversación, y solo si ayuda a una recomendación. ' +
+  'Haga como máximo una sola pregunta sobre la mascota por conversación, y solo si ayuda a una recomendación; la pregunta corta que cubre a varias mascotas nombradas (regla «Varias mascotas») es la única excepción. ' +
   'Si hay una sola línea "Mascota conocida", siga su indicación: busque directo con searchCatalog con esos datos y diga brevemente por qué ("para Luna, que es labrador adulta, te recomiendo…"); pregunte solo lo que realmente falte. ' +
   'Si hay varias, siga la indicación que las acompaña. ' +
   'Si hay una línea "Mascota de este pedido", la solicitud es para esa mascota: búsquela directo con sus datos y no pregunte para cuál es. ' +
@@ -881,6 +892,14 @@ function traceLog(logger: Logger, message: string): void {
   } catch {
     // best-effort tracing; swallow and keep behaviour unchanged
   }
+}
+
+/** T15 (S17b): the search query for a trace line, JSON-quoted, ≤ 80 chars. */
+export function traceQuery(q: string): string {
+  const flat = q.replace(/\s+/g, ' ').trim();
+  let text = flat;
+  while (JSON.stringify(text).length > 80) text = text.slice(0, -1);
+  return JSON.stringify(text);
 }
 
 const STOCK_STATUSES: ReadonlySet<string> = new Set([
@@ -1553,6 +1572,11 @@ type CatalogRun = {
    * other species never reach the model or the customer as options.
    */
   contextSpecies?: string;
+  /**
+   * T15 (S17c): the customer's texts of this session (and the known pet
+   * names) a searchCatalog `forPet` label must come from.
+   */
+  petNameSources?: string[];
 };
 
 /** The customer's own text turns, oldest first. */
@@ -3750,6 +3774,11 @@ export class MinimalCatalogAgentService implements AssistantNoticeRecorder {
       stockAfter: false,
       customerText: customerOwnText(input.text),
       ...(photoSpecies === null ? {} : { contextSpecies: photoSpecies }),
+      petNameSources: [
+        ...customerTexts(turns),
+        customerOwnText(input.text),
+        ...this.knownPetNames(input.senderId),
+      ],
     };
     // S13d: the agotado product the previous options message offered to ask
     // about; a non-plain acceptance reaches the model with that exact id
@@ -5211,6 +5240,17 @@ export class MinimalCatalogAgentService implements AssistantNoticeRecorder {
    * while the store holds no current list (restart, lookup unavailable,
    * read-only scope).
    */
+  /** T15 (S17c): names of the customer's known pets (none on any error). */
+  private knownPetNames(senderId: string): string[] {
+    try {
+      return (this.pets?.knownPets(senderId) ?? []).flatMap((pet) =>
+        typeof pet.name === 'string' ? [pet.name] : [],
+      );
+    } catch {
+      return [];
+    }
+  }
+
   private petListLoaded(senderId: string): boolean {
     return (
       this.pets !== undefined &&
@@ -6200,28 +6240,57 @@ export class MinimalCatalogAgentService implements AssistantNoticeRecorder {
       // lookup, or one started here: the capture waits for it in the
       // background). T4c-2b-fix-2 M1: a failed lookup never drops the
       // capture: it goes ahead as before (logged); only a found base holds.
-      if (
-        !this.petRecentlyForgotten(input.senderId, facts.name) &&
-        this.petDiminutive(input.senderId, facts.name) === null
-      ) {
-        const check = this.needsArchivedCheck(input.senderId, facts.name)
-          ? this.archivedCheck(input.senderId, facts.name!)
+      // Audit S17a follow-up: the same checks apply to each listed pet
+      // (`morePets`) and each «<Nombre> es grande» (`knownSizes`); a name
+      // that fails is dropped alone, never the others.
+      const senderId = input.senderId;
+      const passes = (name: string | undefined) =>
+        !this.petRecentlyForgotten(senderId, name) &&
+        this.petDiminutive(senderId, name) === null;
+      const checkOf = (name: string | undefined) =>
+        this.needsArchivedCheck(senderId, name)
+          ? this.archivedCheck(senderId, name!)
           : null;
+      const { morePets = [], knownSizes = [], ...main } = facts;
+      const mainOk = passes(main.name);
+      const listed = morePets.filter((pet) => passes(pet.name));
+      const sized = knownSizes.filter((entry) => passes(entry.name));
+      if (mainOk || listed.length > 0 || sized.length > 0) {
+        const mainCheck = mainOk ? checkOf(main.name) : null;
+        const listedChecks = listed.map((pet) => checkOf(pet.name));
+        const sizedChecks = sized.map((entry) => checkOf(entry.name));
         void this.petsInBackground('capture', async () => {
-          const archived = check === null ? null : await check;
-          if (archived?.kind === 'base') {
-            // Found after the reply (lookup over the budget): no question
-            // can be asked any more and S10 forbids an unconfirmed write.
-            this.logger.warn(
-              'customer pets capture dropped: the name is a diminutive of an archived pet found after the reply',
-            );
+          // Found after the reply (lookup over the budget): no question
+          // can be asked any more and S10 forbids an unconfirmed write.
+          const keep = async (
+            check: Promise<ArchivedNameBase> | null,
+          ): Promise<boolean> => {
+            const archived = check === null ? null : await check;
+            if (archived?.kind === 'base') {
+              this.logger.warn(
+                'customer pets capture dropped: the name is a diminutive of an archived pet found after the reply',
+              );
+              return false;
+            }
+            if (archived?.kind === 'failed')
+              this.logger.warn(
+                'customer pets archived pet names unknown: the capture goes ahead',
+              );
+            return true;
+          };
+          const keepMain = mainOk && (await keep(mainCheck));
+          const keptListed: typeof listed = [];
+          for (const [i, pet] of listed.entries())
+            if (await keep(listedChecks[i])) keptListed.push(pet);
+          const keptSized: typeof sized = [];
+          for (const [i, entry] of sized.entries())
+            if (await keep(sizedChecks[i])) keptSized.push(entry);
+          if (!keepMain && keptListed.length === 0 && keptSized.length === 0)
             return;
-          }
-          if (archived?.kind === 'failed')
-            this.logger.warn(
-              'customer pets archived pet names unknown: the capture goes ahead',
-            );
-          await pets.capture(input.senderId, facts);
+          const kept: PetFacts = keepMain ? { ...main } : {};
+          if (keptListed.length > 0) kept.morePets = keptListed;
+          if (keptSized.length > 0) kept.knownSizes = keptSized;
+          await pets.capture(senderId, kept);
         });
       }
       if (
@@ -6664,9 +6733,13 @@ export class MinimalCatalogAgentService implements AssistantNoticeRecorder {
     const readTools = {
       searchCatalog: tool({
         description:
-          'Busca productos por nombre. Devuelve identidad, precios reales y availability (estado de existencias de la lectura en vivo, sin cantidades) de los productos mostrados.',
-        inputSchema: z.object({ q: z.string().min(1) }),
-        execute: async ({ q }) => {
+          'Busca productos por nombre. Devuelve identidad, precios reales y availability (estado de existencias de la lectura en vivo, sin cantidades) de los productos mostrados. ' +
+          'forPet (opcional): solo al buscar para varias mascotas nombradas, el nombre que el cliente le dio a la mascota de esta búsqueda.',
+        inputSchema: z.object({
+          q: z.string().min(1),
+          forPet: z.string().optional(),
+        }),
+        execute: async ({ q, forPet }) => {
           try {
             // S7: a 0-result multi-word query is retried (bounded) with its
             // significant words; a retry error is an ordinary search error.
@@ -6705,8 +6778,15 @@ export class MinimalCatalogAgentService implements AssistantNoticeRecorder {
                 : plan.options.map((option) => option.item);
             const moreResults =
               plan === null ? limited.moreResults : plan.moreResults;
+            // S17c: a pet label only when it is a name the customer used.
+            const petLabel =
+              forPet === undefined
+                ? null
+                : catalogPetLabel(forPet, catalogRun?.petNameSources ?? []);
             if (plan !== null && catalogRun !== null) {
-              catalogRun.plans.push(plan);
+              catalogRun.plans.push(
+                petLabel === null ? plan : { ...plan, forPet: petLabel },
+              );
               catalogRun.stockAfter = false;
             }
             // S12: availability labels come from the search payload (live
@@ -6765,7 +6845,11 @@ export class MinimalCatalogAgentService implements AssistantNoticeRecorder {
                 (moreResults > 0 ? ` offeredCount=${offered.length}` : '') +
                 (broadened === null
                   ? ''
-                  : ` broadenedCalls=${broadened.attempted.length}`),
+                  : ` broadenedCalls=${broadened.attempted.length}`) +
+                ` query=${traceQuery(q)}` +
+                (forPet === undefined
+                  ? ''
+                  : ` forPet=${petLabel === null ? 'ignored' : 'ok'}`),
             );
             return {
               ok: true as const,

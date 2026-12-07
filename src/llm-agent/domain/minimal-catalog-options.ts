@@ -65,6 +65,43 @@ const STAGE_GROUPS: ReadonlyArray<
 ];
 
 /**
+ * T15 (S17b): opposing breed-size groups (folded singular stems); mediana is
+ * neutral. Read from the QUERY and the item NAME only («raza grande» in a
+ * description, or a size the customer said that the query does not carry,
+ * never drops an item).
+ */
+const SIZE_GROUPS: readonly [ReadonlySet<string>, ReadonlySet<string>] = [
+  stemSet([
+    'chica',
+    'chico',
+    'pequeña',
+    'pequeño',
+    'mini',
+    'toy',
+    'small',
+    // Diminutives customers use («Luna es chiquita»).
+    'chiquita',
+    'chiquito',
+    'chiquitita',
+    'chiquitito',
+    'pequeñita',
+    'pequeñito',
+  ]),
+  stemSet([
+    'grande',
+    'large',
+    'gigante',
+    'giant',
+    'maxi',
+    'grandote',
+    'grandota',
+  ]),
+];
+
+/** «todas las razas» / «todos los tamaños»: valid for every breed size. */
+const ALL_SIZES = /\btod[ao]s\s+(?:las\s+razas|los\s+tama[nñ]os)\b/iu;
+
+/**
  * L33: species groups (folded singular stems). An item naming only species
  * of other groups contradicts the requested one. gatito/kitten and puppy
  * also name their species ("Para gatitos" is cat food).
@@ -292,6 +329,7 @@ function contradicts(
     ),
   );
   if (stage) return true;
+  if (sizeContradicts(query, item)) return true;
   const asked = speciesGroups(query);
   const named = speciesGroups(text);
   return (
@@ -299,6 +337,51 @@ function contradicts(
     named.length > 0 &&
     !named.some((group) => asked.includes(group))
   );
+}
+
+/**
+ * S17b: the query states one breed size (not both) and the item NAME states
+ * only the other one; «todas las razas» never contradicts.
+ */
+function sizeContradicts(
+  query: ReadonlySet<string>,
+  item: Partial<CatalogItemResponse>,
+): boolean {
+  const name = typeof item.name === 'string' ? item.name : '';
+  if (ALL_SIZES.test(fold(name))) return false;
+  const named = stems(name);
+  const [small, large] = SIZE_GROUPS;
+  return [
+    [small, large],
+    [large, small],
+  ].some(
+    ([asked, opposing]) =>
+      hasAny(query, asked) &&
+      !hasAny(query, opposing) &&
+      hasAny(named, opposing) &&
+      !hasAny(named, asked),
+  );
+}
+
+/**
+ * T15 (S17c): the searchCatalog `forPet` label, accepted only as a short
+ * name (one word, letters, 3–20 chars) the customer wrote in this
+ * conversation; returned with the first letter upper-cased. Anything else
+ * → null (the search renders without a heading).
+ */
+export function catalogPetLabel(
+  forPet: unknown,
+  customerTexts: readonly string[],
+): string | null {
+  if (typeof forPet !== 'string') return null;
+  const name = forPet.trim();
+  if (!/^[\p{L}]{3,20}$/u.test(name)) return null;
+  const wanted = fold(name);
+  const said = customerTexts.some((text) =>
+    [...text.matchAll(/[\p{L}\p{N}]+/gu)].some((m) => fold(m[0]) === wanted),
+  );
+  if (!said) return null;
+  return name.charAt(0).toLocaleUpperCase('es-MX') + name.slice(1);
 }
 
 /**
@@ -339,6 +422,8 @@ export const CATALOG_NOTHING_TAIL =
 export const CATALOG_ALTERNATIVES_OPENING =
   ' no tengo, pero tengo estas opciones:';
 export const CATALOG_CHOOSE_QUESTION = '¿Cuál le gustaría llevar?';
+/** T15 (S17c): two or more sections (one per pet) close with this. */
+export const CATALOG_CHOOSE_SEVERAL_QUESTION = '¿Cuáles le gustaría llevar?';
 /**
  * One available option and a cart: the existing cart offer copy, so a bare
  * "sí" keeps adding it (cart grounding reads an add verb in the question).
@@ -487,6 +572,12 @@ export interface CatalogOptionsPlan {
    * is the «{lo pedido} no tengo por ahora…» dead end (no false match).
    */
   contradicted: boolean;
+  /**
+   * T15 (S17c): the pet this search is for (a validated name the customer
+   * used). Labeled sections get a bold «*Para {pet}:*» heading when two or
+   * more pets are shown, and products are deduped only within a pet.
+   */
+  forPet?: string;
 }
 
 /**
@@ -741,13 +832,16 @@ export function renderCatalogOptions(
   },
 ): RenderedCatalogOptions {
   const { style } = opts;
+  // S17c: products are deduped within one pet label (unlabeled plans share
+  // one namespace), so a product valid for two pets is listed under each.
   const seen = new Set<string>();
   const sections = plans
     .map((plan) => ({
       plan,
       options: plan.options.filter((option) => {
-        if (seen.has(option.item.productId)) return false;
-        seen.add(option.item.productId);
+        const key = `${plan.forPet ?? ''}\u0000${option.item.productId}`;
+        if (seen.has(key)) return false;
+        seen.add(key);
         return true;
       }),
     }))
@@ -756,6 +850,12 @@ export function renderCatalogOptions(
         section.options.length > 0 || section.plan.options.length === 0,
     );
   const all = sections.flatMap((section) => section.options);
+  const pets = new Set(
+    sections.flatMap((section) =>
+      section.plan.forPet === undefined ? [] : [section.plan.forPet],
+    ),
+  );
+  const headed = pets.size >= 2;
   const anyAvailable = all.some((option) => !option.agotado);
   const target = opts.restockAvailable
     ? (all
@@ -767,16 +867,22 @@ export function renderCatalogOptions(
     (section) => section.plan.options.length === 0,
   );
   const blocks: string[] = [];
+  let previousPet: string | undefined;
   for (const { plan, options } of sections) {
+    // S17c: one bold heading per pet (only with two or more pets shown).
+    const heading =
+      headed && plan.forPet !== undefined && plan.forPet !== previousPet
+        ? `*Para ${plan.forPet}:*`
+        : null;
+    previousPet = plan.forPet;
     if (plan.options.length === 0) {
       // Only contradicting items: say so, list none of them. When nothing at
       // all is offerable the reply keeps the customer in the conversation
       // (owner 2026-11-17): ask the team, or search something else.
-      blocks.push(
-        nothingOffered
-          ? `${plan.requested}${style(CATALOG_NOTHING_TAIL)}`
-          : `${plan.requested} no tengo.`,
-      );
+      const nothing = nothingOffered
+        ? `${plan.requested}${style(CATALOG_NOTHING_TAIL)}`
+        : `${plan.requested} no tengo.`;
+      blocks.push(heading === null ? nothing : `${heading}\n${nothing}`);
       continue;
     }
     const exact = options.some((option) => option.cls === 'exact');
@@ -788,11 +894,11 @@ export function renderCatalogOptions(
       // offers in the requested type; anything else is what was asked.
       const brandMissing =
         plan.brandRequested && !available.some((option) => option.brandMatch);
-      lines.push(
-        brandMissing
-          ? `${plan.requested}${style(CATALOG_ALTERNATIVES_OPENING)}`
-          : style(CATALOG_EXACT_OPENING),
-      );
+      // S17c: under a pet heading the generic opening is dropped.
+      if (heading !== null) lines.push(heading);
+      if (brandMissing)
+        lines.push(`${plan.requested}${style(CATALOG_ALTERNATIVES_OPENING)}`);
+      else if (heading === null) lines.push(style(CATALOG_EXACT_OPENING));
       lines.push(...available.map(optionLine));
       lines.push(
         ...agotado.map(
@@ -801,6 +907,7 @@ export function renderCatalogOptions(
         ),
       );
     } else {
+      if (heading !== null) lines.push(heading);
       if (!exact) lines.push(`${plan.requested} no tengo.`);
       lines.push(
         ...agotado
@@ -813,15 +920,24 @@ export function renderCatalogOptions(
   let closing: string | null;
   let addOffer = false;
   if (anyAvailable) {
-    const narrowing = sections.some((section) => section.plan.moreResults > 0);
+    // S17c: two or more sections with something to pick close in plural,
+    // never with the single add offer or the narrowing question.
+    const several =
+      sections.filter((section) =>
+        section.options.some((option) => !option.agotado),
+      ).length >= 2;
+    const narrowing =
+      !several && sections.some((section) => section.plan.moreResults > 0);
     const availableOptions = all.filter((option) => !option.agotado);
     addOffer =
+      !several &&
       !narrowing &&
       opts.cartAvailable === true &&
       availableOptions.length === 1 &&
       (availableOptions[0].item.variants?.length ?? 0) <= 1;
     let question = CATALOG_CHOOSE_QUESTION;
-    if (narrowing) question = CATALOG_NARROWING_QUESTION;
+    if (several) question = CATALOG_CHOOSE_SEVERAL_QUESTION;
+    else if (narrowing) question = CATALOG_NARROWING_QUESTION;
     else if (addOffer) question = CATALOG_ADD_QUESTION;
     closing = style(question);
     if (target !== null)
@@ -841,6 +957,9 @@ export function renderCatalogOptions(
         : text,
     restockOffer: target?.subject ?? null,
     restockAcceptsYes: target !== null && !addOffer,
-    shown: all.map((option) => option.item),
+    // One entry per product (S17c may list a product under two pets).
+    shown: [
+      ...new Map(all.map((option) => [option.item.productId, option.item])),
+    ].map(([, shownItem]) => shownItem),
   };
 }
