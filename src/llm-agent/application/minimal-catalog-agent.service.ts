@@ -259,6 +259,7 @@ import { limitCatalogOptions } from '../domain/minimal-catalog-relevance';
 import {
   contextSpeciesFromImageBlock,
   catalogPetLabel,
+  catalogPlanForPet,
   dropContextSpeciesContradictions,
   planCatalogOptions,
   renderCatalogOptions,
@@ -6743,9 +6744,19 @@ export class MinimalCatalogAgentService implements AssistantNoticeRecorder {
           try {
             // S7: a 0-result multi-word query is retried (bounded) with its
             // significant words; a retry error is an ordinary search error.
+            // T16 (S18a): with nothing to offer and a breed size in q, one
+            // extra search with the size synonym («raza pequeña» → «raza
+            // chica»).
             const { items, broadened } = await searchWithBroadening(
               (query) => chatbotApi.searchCatalog(query),
               q,
+              (found) =>
+                (planCatalogOptions(
+                  q,
+                  found,
+                  catalogRun?.customerText,
+                  catalogRun?.contextSpecies,
+                )?.options.length ?? 0) > 0,
             );
             // S10b/S10d: only the capped, flag-ordered options reach the model
             // and the registries (checkStock, cart refs, photos), so nothing
@@ -6766,27 +6777,30 @@ export class MinimalCatalogAgentService implements AssistantNoticeRecorder {
             // S13b: when the items are classifiable the application picks
             // (available first, exact → same type → brand only, ≤ 3) and
             // renders the options; otherwise the model answers as before.
-            const plan = planCatalogOptions(
+            // S17c: a pet label only when it is a name the customer used.
+            const petLabel =
+              forPet === undefined
+                ? null
+                : catalogPetLabel(forPet, catalogRun?.petNameSources ?? []);
+            // T16 (S18c): a pet plan shows the stage alternative as options.
+            const basePlan = planCatalogOptions(
               q,
               items,
               catalogRun?.customerText,
               catalogRun?.contextSpecies,
             );
+            const plan =
+              basePlan === null || petLabel === null
+                ? basePlan
+                : catalogPlanForPet(basePlan, petLabel);
             const offered =
               plan === null
                 ? limited.offered
                 : plan.options.map((option) => option.item);
             const moreResults =
               plan === null ? limited.moreResults : plan.moreResults;
-            // S17c: a pet label only when it is a name the customer used.
-            const petLabel =
-              forPet === undefined
-                ? null
-                : catalogPetLabel(forPet, catalogRun?.petNameSources ?? []);
             if (plan !== null && catalogRun !== null) {
-              catalogRun.plans.push(
-                petLabel === null ? plan : { ...plan, forPet: petLabel },
-              );
+              catalogRun.plans.push(plan);
               catalogRun.stockAfter = false;
             }
             // S12: availability labels come from the search payload (live

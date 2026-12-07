@@ -316,7 +316,24 @@ function contradicts(
   item: Partial<CatalogItemResponse>,
 ): boolean {
   const text = itemTextStems(item);
-  const stage = STAGE_GROUPS.some(([a, b]) =>
+  if (stageContradicts(query, item)) return true;
+  if (sizeContradicts(query, item)) return true;
+  const asked = speciesGroups(query);
+  const named = speciesGroups(text);
+  return (
+    asked.length > 0 &&
+    named.length > 0 &&
+    !named.some((group) => asked.includes(group))
+  );
+}
+
+/** The item names only the opposing side of the life stage the query asked. */
+function stageContradicts(
+  query: ReadonlySet<string>,
+  item: Partial<CatalogItemResponse>,
+): boolean {
+  const text = itemTextStems(item);
+  return STAGE_GROUPS.some(([a, b]) =>
     [
       [a, b],
       [b, a],
@@ -327,15 +344,6 @@ function contradicts(
         hasAny(text, opposing) &&
         !hasAny(text, asked),
     ),
-  );
-  if (stage) return true;
-  if (sizeContradicts(query, item)) return true;
-  const asked = speciesGroups(query);
-  const named = speciesGroups(text);
-  return (
-    asked.length > 0 &&
-    named.length > 0 &&
-    !named.some((group) => asked.includes(group))
   );
 }
 
@@ -417,8 +425,9 @@ function speciesTypeCheck(
 /** S13c/d: fixed copy (usted; tú via customer-style phrase pairs). */
 export const CATALOG_EXACT_OPENING = 'Encontré estas opciones:';
 /** Owner 2026-11-17: nothing offerable (all results contradict the request). */
-export const CATALOG_NOTHING_TAIL =
-  ' no tengo por ahora. ¿Quiere que le pregunte al equipo si lo pueden conseguir, o le busco otra cosa?';
+export const CATALOG_NOTHING_QUESTION =
+  '¿Quiere que le pregunte al equipo si lo pueden conseguir, o le busco otra cosa?';
+export const CATALOG_NOTHING_TAIL = ` no tengo por ahora. ${CATALOG_NOTHING_QUESTION}`;
 export const CATALOG_ALTERNATIVES_OPENING =
   ' no tengo, pero tengo estas opciones:';
 export const CATALOG_CHOOSE_QUESTION = '¿Cuál le gustaría llevar?';
@@ -429,6 +438,8 @@ export const CATALOG_CHOOSE_SEVERAL_QUESTION = '¿Cuáles le gustaría llevar?';
  * "sí" keeps adding it (cart grounding reads an add verb in the question).
  */
 export const CATALOG_ADD_QUESTION = '¿Se lo agrego al carrito?';
+/** T16 (S18d): the add offer under pet sections says for whom. */
+export const CATALOG_ADD_FOR_PET_LEAD = '¿Se lo agrego al carrito para ';
 export const CATALOG_RESTOCK_LEAD = 'Y si la que busca es ';
 export const CATALOG_RESTOCK_TAIL =
   ', con gusto le averiguo cuándo nos vuelve a llegar.';
@@ -578,6 +589,156 @@ export interface CatalogOptionsPlan {
    * more pets are shown, and products are deduped only within a pet.
    */
   forPet?: string;
+  /**
+   * T16 (S18b): the product type of the query and the stage / breed size it
+   * stated, for the per-pet copy (never the raw query).
+   */
+  wanted?: WantedTraits;
+  /**
+   * T16 (S18c): with no option, the items excluded ONLY by the stated life
+   * stage (same type and size), and the stage they are for. Shown only for a
+   * pet plan, through {@link catalogPlanForPet}.
+   */
+  stageAlternatives?: { stage: string; options: CatalogOption[] };
+  /** T16 (S18c): set by catalogPlanForPet: `options` are the alternative. */
+  alternativeStage?: string;
+}
+
+/** T16 (S18b): what a request asked for, in customer words. */
+export interface WantedTraits {
+  /** «croquetas»; «ese producto» when the query names no product type. */
+  product: string;
+  /** «cachorro», «gatito», «adulto», «senior» — only when the query says it. */
+  stage: string | null;
+  /** «chica», «grande», «mediana» — only when the query says it. */
+  size: string | null;
+}
+
+/** Stems that describe the pet, never the product type (S18b). */
+const PET_TRAIT_STEMS: ReadonlySet<string> = stemSet([
+  'raza',
+  'razas',
+  'tamaño',
+  'tamano',
+  'etapa',
+  'edad',
+  'mediana',
+  'mediano',
+  'mes',
+  'meses',
+  'año',
+  'años',
+]);
+const SIZE_STEMS: ReadonlySet<string> = new Set([
+  ...SIZE_GROUPS[0],
+  ...SIZE_GROUPS[1],
+]);
+const CAT_GROUP = 1;
+
+function wantedTraits(
+  q: string,
+  attributes: ReadonlySet<string>,
+  items: readonly Partial<CatalogItemResponse>[],
+): WantedTraits {
+  const [young, old] = STAGE_GROUPS[0];
+  const saysYoung = hasAny(attributes, young);
+  const saysOld = hasAny(attributes, old);
+  let stage: string | null = null;
+  if (saysYoung && !saysOld)
+    stage =
+      attributes.has('gatito') || attributes.has('kitten')
+        ? 'gatito'
+        : 'cachorro';
+  else if (saysOld && !saysYoung)
+    stage =
+      attributes.has('adulto') || attributes.has('adult') ? 'adulto' : 'senior';
+  const [small, large] = SIZE_GROUPS;
+  const saysSmall = hasAny(attributes, small);
+  const saysLarge = hasAny(attributes, large);
+  let size: string | null = null;
+  if (saysSmall && !saysLarge) size = 'chica';
+  else if (saysLarge && !saysSmall) size = 'grande';
+  else if (
+    !saysSmall &&
+    (attributes.has('mediana') || attributes.has('mediano'))
+  )
+    size = 'mediana';
+  const brandCase = new Map<string, string>();
+  for (const item of items)
+    for (const match of (item.brand ?? '').matchAll(/[\p{L}\p{N}]+/gu))
+      brandCase.set(stem(match[0]), match[0]);
+  const product = significantQueryWords(q)
+    .map((w) => w.word)
+    .filter((word) => {
+      const s = stem(word);
+      return (
+        !SPECIES_STEMS.has(s) &&
+        !STAGE_STEMS.has(s) &&
+        !SIZE_STEMS.has(s) &&
+        !PET_TRAIT_STEMS.has(s) &&
+        !/^\p{N}/u.test(word)
+      );
+    })
+    .map((word) => brandCase.get(stem(word)) ?? word.toLocaleLowerCase('es-MX'))
+    .join(' ');
+  return {
+    product: product.length > 0 ? product : 'ese producto',
+    stage,
+    size,
+  };
+}
+
+/** « de cachorro de raza chica» (only the stated parts). */
+function traitsPhrase(stage: string | null, size: string | null): string {
+  return `${stage === null ? '' : ` de ${stage}`}${size === null ? '' : ` de raza ${size}`}`;
+}
+
+/** The opposing stage label for an alternative (S18c). */
+function opposingStage(stage: string, attributes: ReadonlySet<string>): string {
+  if (stage === 'cachorro' || stage === 'gatito') return 'adulto';
+  return hasAny(attributes, SPECIES_GROUPS[CAT_GROUP]) ? 'gatito' : 'cachorro';
+}
+
+/**
+ * T16 (S18c): the request with the life stage removed (gatito/kitten/puppy
+ * keep their species), to find the items only the stage excluded.
+ */
+function withoutStage(tokens: QueryTokens): QueryTokens {
+  const species = [...tokens.attributes].flatMap((s) => {
+    if (s === 'gatito' || s === 'kitten') return ['gato'];
+    if (s === 'puppy') return ['perro'];
+    return [];
+  });
+  const keep = (s: string) => !STAGE_STEMS.has(s);
+  return {
+    brand: tokens.brand,
+    type: [...new Set([...tokens.type.filter(keep), ...species])],
+    attributes: new Set([...[...tokens.attributes].filter(keep), ...species]),
+  };
+}
+
+/**
+ * T16 (S17c/S18c): labels a plan with its pet. A pet plan with no option but
+ * items excluded only by the stage presents them as the alternative.
+ */
+export function catalogPlanForPet(
+  plan: CatalogOptionsPlan,
+  pet: string,
+): CatalogOptionsPlan {
+  const alternative = plan.stageAlternatives;
+  if (
+    plan.options.length > 0 ||
+    alternative === undefined ||
+    alternative.options.length === 0
+  )
+    return { ...plan, forPet: pet };
+  return {
+    ...plan,
+    forPet: pet,
+    options: alternative.options.slice(0, MAX_CATALOG_OPTIONS),
+    moreResults: 0,
+    alternativeStage: alternative.stage,
+  };
 }
 
 /**
@@ -646,25 +807,7 @@ export function planCatalogOptions(
     if (cls === 'contradicts' || cls === 'mismatch') contradicted = true;
     if (cls === 'other' || cls === 'contradicts' || cls === 'mismatch')
       continue;
-    const availability = deriveAvailability(item);
-    const itemBrand = stems(item.brand);
-    const hasBrand = tokens.brand.some((t) => itemBrand.has(t));
-    const itemText = new Set([
-      ...stems(item.name),
-      ...stems(item.description),
-      ...stems(categoryName(item)),
-    ]);
-    const hasType =
-      tokens.type.length === 0 || tokens.type.some((t) => itemText.has(t));
-    relevant.push({
-      item,
-      cls,
-      availability,
-      agotado: availability.status === 'out_of_stock',
-      otherBrand: tokens.brand.length > 0 && !hasBrand,
-      brandMatch:
-        tokens.brand.length > 0 && (cls === 'exact' || (hasBrand && hasType)),
-    });
+    relevant.push(toOption(item, cls, tokens));
   }
   const asked = requestedPhrase(q, items, customerText);
   const requested =
@@ -672,17 +815,80 @@ export function planCatalogOptions(
       ? `${asked} para ${contextSpecies}`
       : asked;
   const brandRequested = tokens.brand.length > 0;
-  if (relevant.length === 0)
-    return contradicted
-      ? {
-          requested,
-          brandRequested,
-          options: [],
-          moreResults: 0,
-          contradicted,
-        }
-      : null;
-  const ordered = relevant
+  const wanted = wantedTraits(q, tokens.attributes, items);
+  if (relevant.length === 0) {
+    if (!contradicted) return null;
+    // T16 (S18c): items excluded only by the stage (same type and size).
+    const loose = withoutStage(tokens);
+    const alternatives =
+      wanted.stage === null
+        ? []
+        : items.flatMap((item) => {
+            if (!stageContradicts(tokens.attributes, item)) return [];
+            const cls = classify(loose, item);
+            return cls === 'other' ||
+              cls === 'contradicts' ||
+              cls === 'mismatch'
+              ? []
+              : [toOption(item, cls, loose)];
+          });
+    return {
+      requested,
+      brandRequested,
+      options: [],
+      moreResults: 0,
+      contradicted,
+      wanted,
+      ...(alternatives.length === 0 || wanted.stage === null
+        ? {}
+        : {
+            stageAlternatives: {
+              stage: opposingStage(wanted.stage, tokens.attributes),
+              options: orderOptions(alternatives),
+            },
+          }),
+    };
+  }
+  const ordered = orderOptions(relevant);
+  return {
+    requested,
+    brandRequested,
+    options: ordered.slice(0, MAX_CATALOG_OPTIONS),
+    moreResults: Math.max(0, ordered.length - MAX_CATALOG_OPTIONS),
+    contradicted,
+    wanted,
+  };
+}
+
+function toOption(
+  item: CatalogItemResponse,
+  cls: OfferedClass,
+  tokens: QueryTokens,
+): CatalogOption {
+  const availability = deriveAvailability(item);
+  const itemBrand = stems(item.brand);
+  const hasBrand = tokens.brand.some((t) => itemBrand.has(t));
+  const itemText = new Set([
+    ...stems(item.name),
+    ...stems(item.description),
+    ...stems(categoryName(item)),
+  ]);
+  const hasType =
+    tokens.type.length === 0 || tokens.type.some((t) => itemText.has(t));
+  return {
+    item,
+    cls,
+    availability,
+    agotado: availability.status === 'out_of_stock',
+    otherBrand: tokens.brand.length > 0 && !hasBrand,
+    brandMatch:
+      tokens.brand.length > 0 && (cls === 'exact' || (hasBrand && hasType)),
+  };
+}
+
+/** Available before agotado, then exact → same_type → brand_only, stable. */
+function orderOptions(options: readonly CatalogOption[]): CatalogOption[] {
+  return options
     .map((option, index) => ({ option, index }))
     .sort(
       (a, b) =>
@@ -691,13 +897,6 @@ export function planCatalogOptions(
         a.index - b.index,
     )
     .map(({ option }) => option);
-  return {
-    requested,
-    brandRequested,
-    options: ordered.slice(0, MAX_CATALOG_OPTIONS),
-    moreResults: Math.max(0, ordered.length - MAX_CATALOG_OPTIONS),
-    contradicted,
-  };
 }
 
 const isCents = (value: unknown): value is number =>
@@ -777,6 +976,30 @@ function agotadoName(option: CatalogOption): string {
   if (names.length < 2) return option.item.name;
   const list = `${names.slice(0, -1).join(', ')} y ${names[names.length - 1]}`;
   return `${option.item.name} (${list})`;
+}
+
+/** T16 (S18b): «Por ahora no tengo croquetas de cachorro de raza chica para Luna.» */
+function petNothingLine(plan: CatalogOptionsPlan, pet: string): string {
+  const wanted = plan.wanted ?? {
+    product: 'ese producto',
+    stage: null,
+    size: null,
+  };
+  return `Por ahora no tengo ${wanted.product}${traitsPhrase(wanted.stage, wanted.size)} para ${pet}.`;
+}
+
+/**
+ * T16 (S18b/S18c): «No tengo croquetas de cachorro de raza chica. La más
+ * cercana es para adulto de raza chica:».
+ */
+function stageAlternativeLine(plan: CatalogOptionsPlan, stage: string): string {
+  const wanted = plan.wanted ?? {
+    product: 'ese producto',
+    stage: null,
+    size: null,
+  };
+  const size = wanted.size === null ? '' : ` de raza ${wanted.size}`;
+  return `No tengo ${wanted.product}${traitsPhrase(wanted.stage, wanted.size)}. La más cercana es para ${stage}${size}:`;
 }
 
 export interface CatalogRestockOffer {
@@ -879,9 +1102,13 @@ export function renderCatalogOptions(
       // Only contradicting items: say so, list none of them. When nothing at
       // all is offerable the reply keeps the customer in the conversation
       // (owner 2026-11-17): ask the team, or search something else.
-      const nothing = nothingOffered
-        ? `${plan.requested}${style(CATALOG_NOTHING_TAIL)}`
-        : `${plan.requested} no tengo.`;
+      // T16 (S18b): a pet section never echoes the model query.
+      let nothing: string;
+      if (plan.forPet !== undefined)
+        nothing = petNothingLine(plan, plan.forPet);
+      else if (nothingOffered)
+        nothing = `${plan.requested}${style(CATALOG_NOTHING_TAIL)}`;
+      else nothing = `${plan.requested} no tengo.`;
       blocks.push(heading === null ? nothing : `${heading}\n${nothing}`);
       continue;
     }
@@ -896,7 +1123,10 @@ export function renderCatalogOptions(
         plan.brandRequested && !available.some((option) => option.brandMatch);
       // S17c: under a pet heading the generic opening is dropped.
       if (heading !== null) lines.push(heading);
-      if (brandMissing)
+      // T16 (S18b/S18c): the stage alternative is announced, never silent.
+      if (plan.alternativeStage !== undefined)
+        lines.push(stageAlternativeLine(plan, plan.alternativeStage));
+      else if (brandMissing)
         lines.push(`${plan.requested}${style(CATALOG_ALTERNATIVES_OPENING)}`);
       else if (heading === null) lines.push(style(CATALOG_EXACT_OPENING));
       lines.push(...available.map(optionLine));
@@ -908,7 +1138,9 @@ export function renderCatalogOptions(
       );
     } else {
       if (heading !== null) lines.push(heading);
-      if (!exact) lines.push(`${plan.requested} no tengo.`);
+      if (plan.alternativeStage !== undefined)
+        lines.push(stageAlternativeLine(plan, plan.alternativeStage));
+      else if (!exact) lines.push(`${plan.requested} no tengo.`);
       lines.push(
         ...agotado
           .filter((option) => option !== target?.option)
@@ -922,13 +1154,15 @@ export function renderCatalogOptions(
   if (anyAvailable) {
     // S17c: two or more sections with something to pick close in plural,
     // never with the single add offer or the narrowing question.
-    const several =
-      sections.filter((section) =>
-        section.options.some((option) => !option.agotado),
-      ).length >= 2;
+    // T16 (S18d): under pet headings, two or more items shown overall.
+    const availableOptions = all.filter((option) => !option.agotado);
+    const several = headed
+      ? availableOptions.length >= 2
+      : sections.filter((section) =>
+          section.options.some((option) => !option.agotado),
+        ).length >= 2;
     const narrowing =
       !several && sections.some((section) => section.plan.moreResults > 0);
-    const availableOptions = all.filter((option) => !option.agotado);
     addOffer =
       !several &&
       !narrowing &&
@@ -938,15 +1172,29 @@ export function renderCatalogOptions(
     let question = CATALOG_CHOOSE_QUESTION;
     if (several) question = CATALOG_CHOOSE_SEVERAL_QUESTION;
     else if (narrowing) question = CATALOG_NARROWING_QUESTION;
-    else if (addOffer) question = CATALOG_ADD_QUESTION;
+    else if (addOffer && headed) {
+      // T16 (S18d): the one item's pet («¿Se lo agrego al carrito para Max?»).
+      const pet = sections.find((section) =>
+        section.options.includes(availableOptions[0]),
+      )?.plan.forPet;
+      question =
+        pet === undefined
+          ? CATALOG_ADD_QUESTION
+          : `${CATALOG_ADD_FOR_PET_LEAD}${pet}?`;
+    } else if (addOffer) question = CATALOG_ADD_QUESTION;
     closing = style(question);
     if (target !== null)
       closing += ` ${style(CATALOG_RESTOCK_LEAD)}${target.option.item.name}${style(CATALOG_RESTOCK_TAIL)}`;
+  } else if (target !== null) {
+    closing = `${agotadoName(target.option)} está agotado. ${style(CATALOG_RESTOCK_QUESTION)}`;
   } else {
+    // T16 (S18b): pet sections with nothing keep the customer talking once.
     closing =
-      target === null
-        ? null
-        : `${agotadoName(target.option)} está agotado. ${style(CATALOG_RESTOCK_QUESTION)}`;
+      nothingOffered &&
+      sections.length > 0 &&
+      sections.every((section) => section.plan.forPet !== undefined)
+        ? style(CATALOG_NOTHING_QUESTION)
+        : null;
   }
   if (closing !== null) blocks.push(closing);
   const text = blocks.join('\n\n');

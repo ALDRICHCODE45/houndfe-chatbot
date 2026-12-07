@@ -348,6 +348,8 @@ const TU_PHRASES: ReadonlyArray<readonly [string, string]> = [
   ['¿Cuáles le gustaría llevar?', '¿Cuáles te gustaría llevar?'],
   ['¿Cuál le gustaría llevar?', '¿Cuál te gustaría llevar?'],
   ['¿Se lo agrego al carrito?', '¿Te lo agrego al carrito?'],
+  // T16 (S18d): the add offer under pet sections says for whom.
+  ['¿Se lo agrego al carrito para ', '¿Te lo agrego al carrito para '],
   ['Y si la que busca es ', 'Y si la que buscas es '],
   [', con gusto le averiguo cuándo', ', con gusto te averiguo cuándo'],
   // L26 dead end: longer pair first, so its «te busco» wins over the short one.

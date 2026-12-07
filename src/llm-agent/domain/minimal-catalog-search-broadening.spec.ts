@@ -2,6 +2,7 @@ import {
   MAX_BROADEN_CALLS,
   broadenedQueries,
   searchWithBroadening,
+  sizeSynonymQuery,
 } from './minimal-catalog-search-broadening';
 
 const item = (productId: string) => ({ productId });
@@ -125,5 +126,102 @@ describe('searchWithBroadening', () => {
       .mockResolvedValueOnce([item('a'), item('a'), item('b')]);
     const out = await searchWithBroadening(search, 'croquetas pedigree');
     expect(out.items).toEqual([item('a'), item('b')]);
+  });
+});
+
+/**
+ * T16 (S18a): «raza pequeña» must also find «Raza Chica» (live retest
+ * 2026-12-07) with ONE extra search, only when nothing relevant came back.
+ */
+describe('S18a size synonyms', () => {
+  it('maps a breed-size word to its catalog synonym (raza kept)', () => {
+    expect(sizeSynonymQuery('croquetas perro cachorro raza pequeña')).toBe(
+      'raza chica',
+    );
+    expect(sizeSynonymQuery('croquetas raza chica')).toBe('raza pequeña');
+    expect(sizeSynonymQuery('croquetas perro mini')).toBe('chica');
+    expect(sizeSynonymQuery('croquetas perro adulto raza grande')).toBe(
+      'raza gigante',
+    );
+    expect(sizeSynonymQuery('croquetas razas maxi')).toBe('razas grandes');
+    expect(sizeSynonymQuery('croquetas perro adulto')).toBeNull();
+    expect(sizeSynonymQuery('croquetas raza mediana')).toBeNull();
+  });
+
+  const NAMES = [
+    { productId: 'grande', name: 'Croquetas Perros Adultos de Raza Grande' },
+    { productId: 'chica', name: 'Croquetas Perros Adultos de Raza Chica' },
+  ];
+  // Substring backend: every query word must be in the name.
+  const substring = jest.fn(async (q: string) =>
+    NAMES.filter((n) =>
+      q
+        .toLowerCase()
+        .split(' ')
+        .every((w) => n.name.toLowerCase().includes(w)),
+    ),
+  );
+  beforeEach(() => substring.mockClear());
+
+  it('«raza pequeña» finds «Raza Chica» with one extra search after the broadening', async () => {
+    const out = await searchWithBroadening(
+      substring,
+      'croquetas perro cachorro raza pequeña',
+      (items) => items.length > 0,
+    );
+    expect(substring.mock.calls.map((c) => c[0])).toEqual([
+      'croquetas perro cachorro raza pequeña',
+      'perro cachorro raza pequeña',
+      'cachorro',
+      'pequeña',
+      'raza chica',
+    ]);
+    expect(out.items.map((i) => i.productId)).toEqual(['chica']);
+    expect(out.broadened).toEqual({
+      originalQuery: 'croquetas perro cachorro raza pequeña',
+      attempted: [
+        'perro cachorro raza pequeña',
+        'cachorro',
+        'pequeña',
+        'raza chica',
+      ],
+      matchedQuery: 'raza chica',
+    });
+  });
+
+  it('results that are not relevant also get the one synonym search (merged, deduped)', async () => {
+    const search = jest
+      .fn()
+      .mockResolvedValueOnce([NAMES[0]])
+      .mockResolvedValueOnce([NAMES[0], NAMES[1]]);
+    const out = await searchWithBroadening(
+      search,
+      'croquetas raza pequeña',
+      (items) => items.some((i) => i.productId === 'chica'),
+    );
+    expect(search.mock.calls.map((c: [string]) => c[0])).toEqual([
+      'croquetas raza pequeña',
+      'raza chica',
+    ]);
+    expect(out.items.map((i) => i.productId)).toEqual(['grande', 'chica']);
+  });
+
+  it('no extra search when the result is relevant, when no predicate is given, or without a size word', async () => {
+    const found = jest.fn().mockResolvedValue([NAMES[1]]);
+    await searchWithBroadening(found, 'croquetas raza pequeña', () => true);
+    expect(found).toHaveBeenCalledTimes(1);
+    const empty = jest.fn().mockResolvedValue([]);
+    await searchWithBroadening(empty, 'raza pequeña');
+    expect(empty.mock.calls.map((c: [string]) => c[0])).toEqual([
+      'raza pequeña',
+      'pequeña',
+      'raza',
+    ]);
+    const noSize = jest.fn().mockResolvedValue([]);
+    await searchWithBroadening(noSize, 'croquetas perro', () => false);
+    expect(noSize.mock.calls.map((c: [string]) => c[0])).toEqual([
+      'croquetas perro',
+      'perro',
+    ]);
   });
 });
