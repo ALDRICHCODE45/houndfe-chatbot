@@ -14,7 +14,11 @@ import { InMemoryConversationStore } from '../../conversation/infrastructure/in-
 import { AppointmentIntentService } from '../../scheduling/application/appointment-intent.service';
 import { SchedulingOutOfHoursPolicy } from '../../scheduling/application/scheduling-out-of-hours.policy';
 import { SchedulingStateService } from '../../scheduling/application/scheduling-state.service';
-import { whatTimeText } from '../../scheduling/domain/scheduling-copy';
+import {
+  nearAckText,
+  waitingText,
+  whatTimeText,
+} from '../../scheduling/domain/scheduling-copy';
 import { slotLabel } from '../../scheduling/domain/slot-time';
 import { WebhookDispatcherService } from './webhook-dispatcher.service';
 
@@ -628,6 +632,247 @@ describe('WebhookDispatcherService scheduling (unit 14 T3)', () => {
       await h.service.dispatch(event([slotTap('wamid.s5', 'slot_pick:1')]));
       expect(h.handleReply).not.toHaveBeenCalled();
       expect(h.sender.sendText).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('S15a: near-appointment replies and their buttons', () => {
+    const BUTTONS = {
+      buttons: [
+        { id: 'appt_change:req-77', title: 'Cambiar horario' },
+        { id: 'appt_cancel:req-77', title: 'Cancelar cita' },
+      ],
+    };
+    const HINT = '¿Quiere que cambiemos su cita a otro horario?';
+    const buttonTap = (id: string, buttonId: string, title = 'x') => ({
+      id,
+      from: SENDER,
+      timestamp: '1731427200',
+      type: 'interactive',
+      interactive: {
+        type: 'button_reply',
+        button_reply: { id: buttonId, title },
+      },
+    });
+
+    it('a reply with buttons is sent as ONE reply-buttons message', async () => {
+      const h = setup({
+        reply: { kind: 'reply', text: HINT, buttons: BUTTONS },
+      });
+      await h.service.dispatch(event([text('wamid.b1', 'se me complicó')]));
+      expect(h.sender.sendInteractive).toHaveBeenCalledTimes(1);
+      expect(h.sender.sendInteractive).toHaveBeenCalledWith({
+        to: SENDER,
+        body: HINT,
+        interactive: { type: 'buttons', buttons: BUTTONS.buttons },
+      });
+      expect(h.sender.sendText).not.toHaveBeenCalled();
+      expect(h.recentOutbound.remember).toHaveBeenCalledWith('wamid.list');
+      expect(h.dedup.markSeen).toHaveBeenCalledWith('wamid.b1');
+      expect(h.agent.tryHandle).not.toHaveBeenCalled();
+    });
+
+    it('a tú customer gets the body in tú (no usted leak), titles unchanged', async () => {
+      const h = setup({
+        reply: { kind: 'reply', text: HINT, buttons: BUTTONS },
+        style: { register: 'tu', emojis: false, tone: 'casual' },
+      });
+      await h.service.dispatch(event([text('wamid.b2', 'se me complicó')]));
+      expect(h.sender.sendInteractive).toHaveBeenCalledWith({
+        to: SENDER,
+        body: '¿Quieres que cambiemos tu cita a otro horario?',
+        interactive: { type: 'buttons', buttons: BUTTONS.buttons },
+      });
+    });
+
+    it('a failed buttons send falls back to the same text', async () => {
+      const h = setup({
+        reply: { kind: 'reply', text: HINT, buttons: BUTTONS },
+        interactiveFails: true,
+      });
+      await h.service.dispatch(event([text('wamid.b3', 'se me complicó')]));
+      expect(h.sender.sendText).toHaveBeenCalledWith({
+        to: SENDER,
+        text: HINT,
+      });
+    });
+
+    it.each([
+      ['appt_change:req-77', 'Cambiar horario'],
+      ['appt_cancel:req-77', 'Cancelar cita'],
+      ['appt_cancel_yes:req-77', 'Sí, cancelarla'],
+      ['appt_cancel_no:req-77', 'No, mantenerla'],
+    ])(
+      'a tapped %s reaches the policy with its id (BEFORE the LLM turn)',
+      async (buttonId, textOfTap) => {
+        const h = setup({ reply: { kind: 'reply', text: 'ok' } });
+        await h.service.dispatch(event([buttonTap('wamid.b4', buttonId)]));
+        expect(h.handleReply).toHaveBeenCalledWith({
+          senderId: SENDER,
+          text: textOfTap,
+          inboundAt: '2024-11-12T16:00:00.000Z',
+          messageId: 'wamid.b4',
+          replyId: buttonId,
+        });
+        expect(h.agent.tryHandle).not.toHaveBeenCalled();
+        expect(h.sender.sendText).toHaveBeenCalledWith({
+          to: SENDER,
+          text: 'ok',
+        });
+      },
+    );
+
+    it('an appointment tap the policy passes on never reaches the LLM turn (fixed stale reply)', async () => {
+      const h = setup({ reply: { kind: 'pass' } });
+      await h.service.dispatch(
+        event([buttonTap('wamid.b5', 'appt_cancel_yes:req-OLD')]),
+      );
+      expect(h.agent.tryHandle).not.toHaveBeenCalled();
+      expect(h.sender.sendText).toHaveBeenCalledTimes(1);
+    });
+
+    it('HUMAN mode: an appointment tap is not even shown to the policy', async () => {
+      const h = setup({ human: true, reply: { kind: 'reply', text: 'x' } });
+      await h.service.dispatch(
+        event([buttonTap('wamid.b6', 'appt_cancel:req-77')]),
+      );
+      expect(h.handleReply).not.toHaveBeenCalled();
+    });
+
+    describe('with the real policy (live S15)', () => {
+      const NOW = new Date('2026-11-12T20:00:00.000Z');
+      const ZONE = 'America/Mexico_City';
+
+      async function realPolicy(scheduledFor: string) {
+        const store = new InMemoryConversationStore();
+        const clock = () => NOW;
+        const state = new SchedulingStateService(
+          {
+            store,
+            live: {
+              getConversationState: jest.fn(() =>
+                Promise.resolve({
+                  kind: 'ok' as const,
+                  mode: 'BOT' as const,
+                  handoffEpoch: 0,
+                  sessionState: null,
+                  requestId: null,
+                  assigneeFirstName: null,
+                  scheduledRequest: null,
+                }),
+              ),
+            },
+          },
+          { clock },
+        );
+        await state.bookAppointment(SENDER, {
+          requestId: 'req-77',
+          subtype: 'TALK_TO_HUMAN',
+          scheduledFor,
+          scheduleVersion: 1,
+          timeZone: ZONE,
+          rescheduleCount: 0,
+        });
+        const listSlots = jest.fn();
+        const appointments = new AppointmentIntentService(
+          {
+            scheduling: { listSlots, rescheduleRequest: jest.fn() },
+            requests: { cancelHumanRequest: jest.fn() },
+            state,
+            registry: {
+              closeRequest: jest.fn(),
+              getRequest: jest.fn(() => Promise.resolve(null)),
+            },
+          },
+          { clock },
+        );
+        return new SchedulingOutOfHoursPolicy(
+          {
+            scheduling: { listSlots },
+            requests: { createHumanRequest: jest.fn() },
+            state,
+            team: { requestTalkToHuman: jest.fn() },
+            registry: {
+              recordOpenRequest: jest.fn(),
+              getRequest: jest.fn(() => Promise.resolve(null)),
+            },
+            appointments,
+          },
+          { clock },
+        );
+      }
+
+      it('«Buenos dias, si, gracias, estoy al pendiente.» before the time: the short confirmation in tú, no agent', async () => {
+        const at = '2026-11-12T20:30:00.000Z';
+        const h = setup({
+          policy: await realPolicy(at),
+          style: { register: 'tu', emojis: false, tone: 'neutral' },
+        });
+        await h.service.dispatch(
+          event([
+            text('wamid.r1', 'Buenos dias, si, gracias, estoy al pendiente.'),
+          ]),
+        );
+        expect(h.agent.tryHandle).not.toHaveBeenCalled();
+        expect(h.sender.sendText).toHaveBeenCalledWith({
+          to: SENDER,
+          text: '¡Perfecto! A las 2:30 p. m. una persona de nuestro equipo te escribe por aquí. ¡Te esperamos!',
+        });
+        expect(nearAckText(slotLabel(at, ZONE, NOW).time)).toContain(
+          '2:30 p. m.',
+        );
+      });
+
+      it('«¿ya me van a atender?» after the time: the apology, no talk-to-human request, no agent', async () => {
+        const h = setup({
+          policy: await realPolicy('2026-11-12T19:30:00.000Z'),
+        });
+        await h.service.dispatch(
+          event([text('wamid.r2', '¿ya me van a atender?')]),
+        );
+        expect(h.requestTalkToHuman).not.toHaveBeenCalled();
+        expect(h.agent.tryHandle).not.toHaveBeenCalled();
+        expect(h.sender.sendText).toHaveBeenCalledWith({
+          to: SENDER,
+          text: waitingText(),
+        });
+      });
+
+      it.each([
+        ['sigo esperando', 'waiting'],
+        ['nadie me ha escrito', 'waiting'],
+        ['¿hay alguien ahí?', 'waiting'],
+        ['¿hola?', 'waiting'],
+        ['¿a qué hora me atienden?', 'waiting'],
+        ['¿me pueden escribir a las 10?', 'buttons'],
+        ['se me complicó', 'buttons'],
+        ['ya no lo necesito', 'buttons'],
+      ])(
+        '%j after the time is answered by the scheduling path (never a talk-to-human ask, never the agent)',
+        async (message, kind) => {
+          const h = setup({
+            policy: await realPolicy('2026-11-12T19:30:00.000Z'),
+          });
+          await h.service.dispatch(event([text('wamid.r4', message)]));
+          expect(h.requestTalkToHuman).not.toHaveBeenCalled();
+          expect(h.agent.tryHandle).not.toHaveBeenCalled();
+          if (kind === 'waiting')
+            expect(h.sender.sendText).toHaveBeenCalledWith({
+              to: SENDER,
+              text: waitingText(),
+            });
+          else expect(h.sender.sendInteractive).toHaveBeenCalledTimes(1);
+        },
+      );
+
+      it('a product question while near runs the normal agent turn', async () => {
+        const h = setup({
+          policy: await realPolicy('2026-11-12T20:30:00.000Z'),
+        });
+        await h.service.dispatch(
+          event([text('wamid.r3', '¿tienen croquetas para gato?')]),
+        );
+        expect(h.agent.tryHandle).toHaveBeenCalledTimes(1);
+      });
     });
   });
 });

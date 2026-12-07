@@ -238,6 +238,43 @@ describe('SchedulingStateService (offer / appointment state)', () => {
       );
     });
 
+    it('S15a: markCancelAsked / clearCancelAsked set and drop the cancel question (one pending question at a time)', async () => {
+      const h = setup();
+      await h.service.bookAppointment(SENDER, {
+        ...APPOINTMENT,
+        changeAskedAt: NOW.toISOString(),
+      });
+      await h.service.markCancelAsked(
+        SENDER,
+        APPOINTMENT.requestId,
+        NOW.toISOString(),
+      );
+      expect((await h.service.read(SENDER)).appointment).toEqual({
+        ...APPOINTMENT,
+        cancelAskedAt: NOW.toISOString(),
+      });
+      await h.service.markChangeAsked(
+        SENDER,
+        APPOINTMENT.requestId,
+        NOW.toISOString(),
+      );
+      expect((await h.service.read(SENDER)).appointment).toEqual({
+        ...APPOINTMENT,
+        changeAskedAt: NOW.toISOString(),
+      });
+      await h.service.markCancelAsked(
+        SENDER,
+        APPOINTMENT.requestId,
+        NOW.toISOString(),
+      );
+      await h.service.clearCancelAsked(SENDER);
+      expect((await h.service.read(SENDER)).appointment).toEqual(APPOINTMENT);
+      const commit = jest.spyOn(h.store, 'commitScheduling');
+      await h.service.markCancelAsked(SENDER, 'other', NOW.toISOString());
+      await h.service.clearCancelAsked(SENDER);
+      expect(commit).not.toHaveBeenCalled();
+    });
+
     it('markChangeAsked ignores another request; clearChangeAsked without the flag writes nothing', async () => {
       const h = setup();
       await h.service.bookAppointment(SENDER, APPOINTMENT);

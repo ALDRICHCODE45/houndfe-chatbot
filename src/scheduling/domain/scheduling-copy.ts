@@ -11,8 +11,14 @@
  * {hora}" becomes "a la 1:00 p. m." for one o'clock (`atTime`).
  */
 import { MAX_OFFERED_SLOTS } from '../../conversation/domain/scheduling-state';
-import { slotPickReplyId } from '../../llm-agent/domain/customer-reply';
-import type { PolicyReplyList } from '../../whatsapp/domain/out-of-hours-policy';
+import {
+  appointmentReplyId,
+  slotPickReplyId,
+} from '../../llm-agent/domain/customer-reply';
+import type {
+  PolicyReplyButtons,
+  PolicyReplyList,
+} from '../../whatsapp/domain/out-of-hours-policy';
 import { atTime, type SlotLabel } from './slot-time';
 
 /** S9a: the button that opens the slot list (Meta: at most 20 chars). */
@@ -211,4 +217,72 @@ export function reminderText(
 
 export function staffChangedText(slot: SlotLabel): string {
   return `Le aviso que nuestro equipo cambió su cita para ${stop(at(slot))} ${SEE_YOU}`;
+}
+
+// ------------------------------------------------- S15a: near the appointment
+
+/** «a las 9:30 a. m.» at the start of a sentence. */
+const capitalized = (text: string): string =>
+  text.charAt(0).toLocaleUpperCase('es') + text.slice(1);
+
+/** Case 1, before the time: `time` is `{hora}` ("9:30 a. m."). */
+export function nearAckText(time: string): string {
+  return (
+    `¡Perfecto! ${capitalized(atTime(time))} ` +
+    `una persona de nuestro equipo le escribe por aquí. ${SEE_YOU}`
+  );
+}
+
+/** Case 1, at or after the time. */
+export function nearAckStartedText(): string {
+  return '¡Perfecto! En unos minutos una persona de nuestro equipo le escribe por aquí.';
+}
+
+/** Case 2: after the time, the customer asks or waits. */
+export function waitingText(): string {
+  return (
+    'Una disculpa por la espera. Su solicitud ya está con nuestro equipo y en breve una persona le escribe por aquí. ' +
+    'Mientras tanto, si busca algún producto, con gusto le ayudo.'
+  );
+}
+
+/** Case 3/5: the customer cannot make it. */
+export function rescheduleHintText(): string {
+  return '¿Quiere que cambiemos su cita a otro horario?';
+}
+
+/** [Cambiar horario] [Cancelar cita], bound to the appointment's request. */
+export function rescheduleHintButtons(requestId: string): PolicyReplyButtons {
+  return {
+    buttons: [
+      { id: appointmentReplyId('change', requestId), title: 'Cambiar horario' },
+      { id: appointmentReplyId('cancel', requestId), title: 'Cancelar cita' },
+    ],
+  };
+}
+
+/** Case 4: the confirmation before cancelling. */
+export function cancelConfirmText(slot: SlotLabel): string {
+  return `¿Quiere que cancele su cita de ${at(slot)}?`;
+}
+
+/** [Sí, cancelarla] [No, mantenerla], bound to the appointment's request. */
+export function cancelConfirmButtons(requestId: string): PolicyReplyButtons {
+  return {
+    buttons: [
+      {
+        id: appointmentReplyId('cancel_yes', requestId),
+        title: 'Sí, cancelarla',
+      },
+      {
+        id: appointmentReplyId('cancel_no', requestId),
+        title: 'No, mantenerla',
+      },
+    ],
+  };
+}
+
+/** Case 4, «no»: the appointment stays. */
+export function appointmentKeptText(): string {
+  return `Perfecto, su cita sigue en pie. ${SEE_YOU}`;
 }

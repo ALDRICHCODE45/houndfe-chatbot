@@ -1,5 +1,7 @@
 import {
+  appointmentReplyId,
   interactiveReplyText,
+  parseAppointmentReplyId,
   parseInteractiveReplyId,
   parseSlotPickReplyId,
   slotPickReplyId,
@@ -52,5 +54,68 @@ describe('slot_pick reply ids (S9a)', () => {
 
   it('is not a cart/checkout intent: the agent tap router sees null', () => {
     expect(parseInteractiveReplyId('slot_pick:2')).toBeNull();
+  });
+});
+
+/**
+ * S15a: the near-appointment buttons ([Cambiar horario] [Cancelar cita] and
+ * [Sí, cancelarla] [No, mantenerla]) carry the appointment's request id, so
+ * a tap on an old question never acts on another appointment.
+ */
+describe('appointment reply ids (S15a)', () => {
+  it.each([
+    ['change', 'appt_change:req-77'],
+    ['cancel', 'appt_cancel:req-77'],
+    ['cancel_yes', 'appt_cancel_yes:req-77'],
+    ['cancel_no', 'appt_cancel_no:req-77'],
+  ] as const)('%s builds %s and parses back', (action, id) => {
+    expect(appointmentReplyId(action, 'req-77')).toBe(id);
+    expect(parseAppointmentReplyId(id)).toEqual({
+      action,
+      requestId: 'req-77',
+    });
+  });
+
+  it('parses a UUID request id', () => {
+    const id = 'appt_cancel_yes:3f2b6c1e-8a4d-4c2b-9f1e-0a1b2c3d4e5f';
+    expect(parseAppointmentReplyId(id)).toEqual({
+      action: 'cancel_yes',
+      requestId: '3f2b6c1e-8a4d-4c2b-9f1e-0a1b2c3d4e5f',
+    });
+  });
+
+  it.each([
+    'appt_change',
+    'appt_change:',
+    'appt_other:req-77',
+    'appt_cancel:req 77',
+    'appt_cancel:req-77:x',
+    `appt_cancel:${'a'.repeat(65)}`,
+    'slot_pick:2',
+    '',
+    undefined,
+    7,
+  ])('%p is not an appointment reply', (id) => {
+    expect(parseAppointmentReplyId(id)).toBeNull();
+  });
+
+  it('the inbound text of a tap is the fixed button wording, whatever the title', () => {
+    expect(interactiveReplyText('appt_change:req-77', 'x')).toBe(
+      'Cambiar horario',
+    );
+    expect(interactiveReplyText('appt_cancel:req-77', 'x')).toBe(
+      'Cancelar cita',
+    );
+    expect(interactiveReplyText('appt_cancel_yes:req-77', 'x')).toBe(
+      'Sí, cancelarla',
+    );
+    expect(interactiveReplyText('appt_cancel_no:req-77', undefined)).toBe(
+      'No, mantenerla',
+    );
+  });
+
+  it('is not a cart/checkout intent nor a slot pick', () => {
+    expect(parseInteractiveReplyId('appt_cancel:req-77')).toBeNull();
+    expect(parseSlotPickReplyId('appt_cancel:req-77')).toBeNull();
   });
 });

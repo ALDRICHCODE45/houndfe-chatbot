@@ -478,6 +478,35 @@ describe('applyCustomerStyle: scheduled-conversation phrases (unit 14, S14a)', (
       'Le aviso que nuestro equipo cambió su cita para el jueves 12 de noviembre a las 4:00 p. m. ¡Le esperamos!',
       'Te aviso que nuestro equipo cambió tu cita para el jueves 12 de noviembre a las 4:00 p. m. ¡Te esperamos!',
     ],
+    // S15a: near-appointment replies (T11).
+    [
+      '¡Perfecto! A las 9:30 a. m. una persona de nuestro equipo le escribe por aquí. ¡Le esperamos!',
+      '¡Perfecto! A las 9:30 a. m. una persona de nuestro equipo te escribe por aquí. ¡Te esperamos!',
+    ],
+    [
+      '¡Perfecto! En unos minutos una persona de nuestro equipo le escribe por aquí.',
+      '¡Perfecto! En unos minutos una persona de nuestro equipo te escribe por aquí.',
+    ],
+    [
+      'Una disculpa por la espera. Su solicitud ya está con nuestro equipo y en breve una persona le escribe por aquí. Mientras tanto, si busca algún producto, con gusto le ayudo.',
+      'Una disculpa por la espera. Tu solicitud ya está con nuestro equipo y en breve una persona te escribe por aquí. Mientras tanto, si buscas algún producto, con gusto te ayudo.',
+    ],
+    [
+      '¿Quiere que cambiemos su cita a otro horario?',
+      '¿Quieres que cambiemos tu cita a otro horario?',
+    ],
+    [
+      '¿Quiere que cancele su cita de hoy a las 9:30 a. m.?',
+      '¿Quieres que cancele tu cita de hoy a las 9:30 a. m.?',
+    ],
+    [
+      'Perfecto, su cita sigue en pie. ¡Le esperamos!',
+      'Perfecto, tu cita sigue en pie. ¡Te esperamos!',
+    ],
+    ['Cambiar horario', 'Cambiar horario'],
+    ['Cancelar cita', 'Cancelar cita'],
+    ['Sí, cancelarla', 'Sí, cancelarla'],
+    ['No, mantenerla', 'No, mantenerla'],
   ])('%s', (usted, expected) => {
     expect(applyCustomerStyle(usted, tu)).toBe(expected);
     expect(applyCustomerStyle(usted, style())).toBe(usted);

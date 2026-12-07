@@ -2,6 +2,8 @@ import {
   isChangeConfirmation,
   isLooseAppointmentQuestion,
   parseAppointmentIntent,
+  parseCancelAnswer,
+  parseNearAppointmentReply,
 } from './appointment-intent';
 
 describe('parseAppointmentIntent (unit 14 T4: conservative, anchored)', () => {
@@ -219,4 +221,128 @@ describe('isChangeConfirmation (the "sí" after «¿Quiere cambiarla?»)', () =>
   ])('%j is not', (text) => {
     expect(isChangeConfirmation(text)).toBe(false);
   });
+});
+
+describe('S15a: near-appointment replies (parseNearAppointmentReply)', () => {
+  describe('case 1: a short acknowledgement', () => {
+    it.each([
+      'sí',
+      'Si',
+      'gracias',
+      'ok',
+      'Ok 👍',
+      'perfecto',
+      'aquí estoy',
+      'estoy al pendiente',
+      'de acuerdo',
+      '👍',
+      '👍🏻',
+      'buenos días',
+      'Buenos dias, si, gracias, estoy al pendiente.',
+      'Buenas tardes, perfecto, muchas gracias',
+      'ok gracias',
+      'Sí, aquí estoy 🙏',
+      'gracias👍',
+      'listo, quedo al pendiente',
+    ])('%j is an ack', (text) => {
+      const expected = /^(?:buenos d[ií]as)$/i.test(text) ? 'greeting' : 'ack';
+      expect(parseNearAppointmentReply(text)).toBe(expected);
+    });
+  });
+
+  describe('a bare greeting', () => {
+    it.each(['hola', '¿hola?', 'Buenas tardes', 'hola, buenos días'])(
+      '%j is a greeting',
+      (text) => {
+        expect(parseNearAppointmentReply(text)).toBe('greeting');
+      },
+    );
+  });
+
+  describe('case 2: waiting', () => {
+    it.each([
+      '¿ya me van a atender?',
+      'sigo esperando',
+      'nadie me ha escrito',
+      '¿a qué hora me atienden?',
+      'ya es la hora',
+      'Hola, sigo esperando',
+      'buenos días, ¿ya me van a atender?',
+      'no me han escrito',
+      '¿hay alguien ahí?',
+    ])('%j is waiting', (text) => {
+      expect(parseNearAppointmentReply(text)).toBe('waiting');
+    });
+  });
+
+  describe('case 3/5: cannot make it (no «cita»)', () => {
+    it.each([
+      'no voy a poder',
+      'Ya no voy a poder',
+      'mejor otro día',
+      'se me complicó',
+      'voy a llegar tarde',
+      '¿me pueden escribir más tarde?',
+      '¿me pueden escribir a las 10?',
+      'me pueden escribir a las 10:30 a. m.',
+      'lo siento, se me complicó',
+      'disculpe, no voy a poder',
+    ])('%j is reschedule', (text) => {
+      expect(parseNearAppointmentReply(text)).toBe('reschedule');
+    });
+  });
+
+  describe('case 4: not needed anymore', () => {
+    it.each([
+      'ya no lo necesito',
+      'ya lo resolví',
+      'ya no hace falta',
+      'Ya no lo necesito, gracias',
+      'ya no es necesario',
+    ])('%j is not_needed', (text) => {
+      expect(parseNearAppointmentReply(text)).toBe('not_needed');
+    });
+  });
+
+  describe('everything else is null (the normal flow runs)', () => {
+    it.each([
+      '',
+      '¿tienen croquetas para gato?',
+      'sí, quiero croquetas de pollo',
+      'gracias, ¿cuánto cuesta el Churu?',
+      'no',
+      'no gracias',
+      'quiero cancelar mi cita',
+      'no voy a poder ir a mi cita',
+      'quiero cambiar mi cita',
+      '¿a qué hora es mi cita?',
+      '¿a qué hora abren?',
+      'no puedo pagar con tarjeta',
+      'ok, agrega 2 por favor',
+      '1',
+    ])('%j', (text) => {
+      expect(parseNearAppointmentReply(text)).toBeNull();
+    });
+  });
+});
+
+describe('S15a case 4: the answer to «¿Quiere que cancele su cita…?»', () => {
+  it.each(['sí', 'Si', 'sí, por favor', 'sí, cancélala', 'SÍ', 'claro', 'ok'])(
+    '%j is yes',
+    (text) => {
+      expect(parseCancelAnswer(text)).toBe('yes');
+    },
+  );
+  it.each(['no', 'No, gracias', 'no, mantenla', 'mejor no', 'No'])(
+    '%j is no',
+    (text) => {
+      expect(parseCancelAnswer(text)).toBe('no');
+    },
+  );
+  it.each(['', 'sí pero no', '¿tienen croquetas?', 'quizá', 'sí no'])(
+    '%j is neither',
+    (text) => {
+      expect(parseCancelAnswer(text)).toBeNull();
+    },
+  );
 });

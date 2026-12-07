@@ -138,6 +138,53 @@ export function parseSlotPickReplyId(id: unknown): number | null {
   return SLOT_PICK_INDEX.test(tail) ? Number(tail) : null;
 }
 
+/**
+ * S15a: the near-appointment reply buttons ([Cambiar horario] [Cancelar cita]
+ * under «¿Quiere que cambiemos su cita…?», [Sí, cancelarla] [No, mantenerla]
+ * under «¿Quiere que cancele su cita…?»), `appt_<action>:<requestId>`. Like
+ * `slot_pick`, not an `InteractiveReplyIntent`: only the scheduling policy
+ * reads them (by id). The request id binds a tap to the appointment it was
+ * asked about, so a tap on an old question never acts on another one.
+ */
+export type AppointmentReplyAction =
+  | 'change'
+  | 'cancel'
+  | 'cancel_yes'
+  | 'cancel_no';
+const APPOINTMENT_REPLY =
+  /^appt_(change|cancel|cancel_yes|cancel_no):([A-Za-z0-9_-]{1,64})$/;
+/** What a tap stands for as customer text (history, style), whatever the
+ *  rendered title. */
+const APPOINTMENT_REPLY_TEXT: Readonly<Record<AppointmentReplyAction, string>> =
+  Object.freeze({
+    change: 'Cambiar horario',
+    cancel: 'Cancelar cita',
+    cancel_yes: 'Sí, cancelarla',
+    cancel_no: 'No, mantenerla',
+  });
+
+/** The reply button id of an appointment action. */
+export function appointmentReplyId(
+  action: AppointmentReplyAction,
+  requestId: string,
+): string {
+  return `appt_${action}:${requestId}`;
+}
+
+/** The action and request of an appointment button id; anything else null. */
+export function parseAppointmentReplyId(
+  id: unknown,
+): { action: AppointmentReplyAction; requestId: string } | null {
+  if (typeof id !== 'string') return null;
+  const match = APPOINTMENT_REPLY.exec(id);
+  return match === null
+    ? null
+    : {
+        action: match[1] as AppointmentReplyAction,
+        requestId: match[2],
+      };
+}
+
 /** Customer text a confirm button stands for (the gates' affirmative). */
 export const INTERACTIVE_CONFIRM_TEXT = 'SÍ';
 /** Restock backorder S1: what the «No, gracias» button stands for. */
@@ -324,11 +371,14 @@ export function parseInteractiveReplyId(
 /**
  * Inbound text for a tapped reply: a confirm is "SÍ", a change is a change
  * intent, a list pick or an unknown id is the row/button title. S9a: a
- * scheduling slot row (`slot_pick:<n>`) is its number, as if typed.
+ * scheduling slot row (`slot_pick:<n>`) is its number, as if typed. S15a:
+ * an appointment button is its fixed wording (routed by id, not by text).
  */
 export function interactiveReplyText(id: unknown, title: unknown): string {
   const slot = parseSlotPickReplyId(id);
   if (slot !== null) return String(slot);
+  const appointment = parseAppointmentReplyId(id);
+  if (appointment !== null) return APPOINTMENT_REPLY_TEXT[appointment.action];
   const intent = parseInteractiveReplyId(id);
   const fallback = typeof title === 'string' ? title : '';
   switch (intent?.kind) {

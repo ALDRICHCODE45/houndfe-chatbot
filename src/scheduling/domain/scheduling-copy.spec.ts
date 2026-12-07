@@ -5,6 +5,14 @@ import {
 } from '../../llm-agent/domain/customer-style';
 import {
   alreadyBookedText,
+  appointmentKeptText,
+  cancelConfirmButtons,
+  cancelConfirmText,
+  nearAckStartedText,
+  nearAckText,
+  rescheduleHintButtons,
+  rescheduleHintText,
+  waitingText,
   bookedOutOfWindowText,
   bookedText,
   cancelledText,
@@ -458,5 +466,84 @@ describe('S9a: stale slot tap', () => {
     expect(applyCustomerStyle(staleSlotTapText(), TU)).toBe(
       'Esos horarios ya no están disponibles. Si quieres que una persona de nuestro equipo te atienda, dime y con gusto te muestro los horarios de nuevo.',
     );
+  });
+});
+
+describe('S15a: near-appointment copy (usted base, tú via customer-style)', () => {
+  it.each([
+    [
+      'case 1 before the time',
+      () => nearAckText('9:30 a. m.'),
+      '¡Perfecto! A las 9:30 a. m. una persona de nuestro equipo le escribe por aquí. ¡Le esperamos!',
+      '¡Perfecto! A las 9:30 a. m. una persona de nuestro equipo te escribe por aquí. ¡Te esperamos!',
+    ],
+    [
+      'case 1 at one o’clock',
+      () => nearAckText('1:00 p. m.'),
+      '¡Perfecto! A la 1:00 p. m. una persona de nuestro equipo le escribe por aquí. ¡Le esperamos!',
+      '¡Perfecto! A la 1:00 p. m. una persona de nuestro equipo te escribe por aquí. ¡Te esperamos!',
+    ],
+    [
+      'case 1 at or after the time',
+      () => nearAckStartedText(),
+      '¡Perfecto! En unos minutos una persona de nuestro equipo le escribe por aquí.',
+      '¡Perfecto! En unos minutos una persona de nuestro equipo te escribe por aquí.',
+    ],
+    [
+      'case 2',
+      () => waitingText(),
+      'Una disculpa por la espera. Su solicitud ya está con nuestro equipo y en breve una persona le escribe por aquí. Mientras tanto, si busca algún producto, con gusto le ayudo.',
+      'Una disculpa por la espera. Tu solicitud ya está con nuestro equipo y en breve una persona te escribe por aquí. Mientras tanto, si buscas algún producto, con gusto te ayudo.',
+    ],
+    [
+      'case 3/5',
+      () => rescheduleHintText(),
+      '¿Quiere que cambiemos su cita a otro horario?',
+      '¿Quieres que cambiemos tu cita a otro horario?',
+    ],
+    [
+      'case 4 question',
+      () => cancelConfirmText({ day: 'hoy', time: '9:30 a. m.' }),
+      '¿Quiere que cancele su cita de hoy a las 9:30 a. m.?',
+      '¿Quieres que cancele tu cita de hoy a las 9:30 a. m.?',
+    ],
+    [
+      'case 4 no',
+      () => appointmentKeptText(),
+      'Perfecto, su cita sigue en pie. ¡Le esperamos!',
+      'Perfecto, tu cita sigue en pie. ¡Te esperamos!',
+    ],
+  ])('%s', (_name, build, usted, tu) => {
+    expect(build()).toBe(usted);
+    expect(applyCustomerStyle(build(), USTED)).toBe(usted);
+    expect(applyCustomerStyle(build(), TU)).toBe(tu);
+  });
+
+  it('case 3/5 buttons: [Cambiar horario] [Cancelar cita], ids bound to the request', () => {
+    expect(rescheduleHintButtons('req-77')).toEqual({
+      buttons: [
+        { id: 'appt_change:req-77', title: 'Cambiar horario' },
+        { id: 'appt_cancel:req-77', title: 'Cancelar cita' },
+      ],
+    });
+  });
+
+  it('case 4 buttons: [Sí, cancelarla] [No, mantenerla]', () => {
+    expect(cancelConfirmButtons('req-77')).toEqual({
+      buttons: [
+        { id: 'appt_cancel_yes:req-77', title: 'Sí, cancelarla' },
+        { id: 'appt_cancel_no:req-77', title: 'No, mantenerla' },
+      ],
+    });
+  });
+
+  it('button titles fit Meta’s 20 chars and read the same in tú', () => {
+    for (const { title } of [
+      ...rescheduleHintButtons('r').buttons,
+      ...cancelConfirmButtons('r').buttons,
+    ]) {
+      expect(title.length).toBeLessThanOrEqual(20);
+      expect(applyCustomerStyle(title, TU)).toBe(title);
+    }
   });
 });

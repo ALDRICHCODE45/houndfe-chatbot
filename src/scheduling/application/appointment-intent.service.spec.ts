@@ -22,6 +22,14 @@ import {
   slotList,
   slotTakenText,
   whatTimeText,
+  appointmentKeptText,
+  cancelConfirmButtons,
+  cancelConfirmText,
+  nearAckStartedText,
+  nearAckText,
+  rescheduleHintButtons,
+  rescheduleHintText,
+  waitingText,
 } from '../domain/scheduling-copy';
 import { formatWhen, slotLabel } from '../domain/slot-time';
 import {
@@ -136,6 +144,7 @@ function setup(
     reschedule?: (RescheduleRequestResult | Error)[];
     cancel?: (CancelHumanRequestResult | Error)[];
     closeFails?: boolean;
+    registryStatus?: 'OPEN' | 'CANCELLED' | 'RESOLVED';
   } = {},
 ) {
   const store = new InMemoryConversationStore();
@@ -168,13 +177,28 @@ function setup(
       ? Promise.reject(new Error('registry down'))
       : Promise.resolve(true),
   );
+  const getRequest = jest.fn((requestId: string) =>
+    Promise.resolve(
+      options.registryStatus === undefined
+        ? null
+        : ({
+            requestId,
+            conversationRef: 'ref',
+            subtype: 'TALK_TO_HUMAN',
+            legacyId: null,
+            status: options.registryStatus,
+            createdAt: NOW,
+            updatedAt: NOW,
+          } as const),
+    ),
+  );
   let seq = 0;
   const service = new AppointmentIntentService(
     {
       scheduling: { listSlots, rescheduleRequest },
       requests: { cancelHumanRequest },
       state,
-      registry: { closeRequest },
+      registry: { closeRequest, getRequest },
     },
     {
       clock,
@@ -194,11 +218,27 @@ function setup(
       await state.read(SENDER),
     );
   };
+  /** S15a: a tapped near-appointment button (its fixed text plus the id). */
+  const tap = async (id: string) => {
+    await ready;
+    return service.handle(
+      {
+        senderId: SENDER,
+        text: interactiveReplyText(id, undefined),
+        inboundAt: INBOUND,
+        messageId: 'wamid.TAP1',
+        replyId: id,
+      },
+      await state.read(SENDER),
+    );
+  };
   return {
     service,
     state,
     store,
     handle,
+    tap,
+    getRequest,
     ready,
     listSlots,
     rescheduleRequest,
@@ -1186,6 +1226,352 @@ describe('AppointmentIntentService (T4)', () => {
       const h = setup();
       await h.handle('cancela mi cita');
       await expect(h.handle('¿a qué hora quedé?')).resolves.toBeNull();
+    });
+  });
+
+  // ------------------------------------------------------------- S15a
+
+  describe('S15a: appointment-aware replies near the appointment', () => {
+    const MIN = 60_000;
+    const at = (offsetMin: number): SchedulingAppointment => ({
+      ...APPOINTMENT,
+      scheduledFor: new Date(NOW.getTime() + offsetMin * MIN).toISOString(),
+    });
+    const LIVE_ACK = 'Buenos dias, si, gracias, estoy al pendiente.';
+
+    describe('case 1: a short acknowledgement', () => {
+      it('before the time: «¡Perfecto! A las {hora}…» (the live S15 message), no call, no write', async () => {
+        const h = setup({ appointment: at(60) });
+        await h.ready;
+        const commit = jest.spyOn(h.store, 'commitScheduling');
+        await expect(h.handle(LIVE_ACK)).resolves.toEqual({
+          kind: 'reply',
+          text: nearAckText(label(at(60).scheduledFor).time),
+        });
+        expect(nearAckText(label(at(60).scheduledFor).time)).toBe(
+          '¡Perfecto! A las 3:00 p. m. una persona de nuestro equipo le escribe por aquí. ¡Le esperamos!',
+        );
+        expect(h.listSlots).not.toHaveBeenCalled();
+        expect(h.cancelHumanRequest).not.toHaveBeenCalled();
+        expect(commit).not.toHaveBeenCalled();
+      });
+
+      it.each([0, -30, -180])(
+        'at or after the time (%d min): «En unos minutos…»',
+        async (offset) => {
+          const h = setup({ appointment: at(offset) });
+          await expect(h.handle('ok, gracias')).resolves.toEqual({
+            kind: 'reply',
+            text: nearAckStartedText(),
+          });
+        },
+      );
+
+      it.each(['👍', 'perfecto', 'aquí estoy', 'de acuerdo', 'sí'])(
+        '%j while near (3 h before, inclusive) is acknowledged',
+        async (text) => {
+          const h = setup({ appointment: at(180) });
+          await expect(h.handle(text)).resolves.toEqual({
+            kind: 'reply',
+            text: nearAckText(label(at(180).scheduledFor).time),
+          });
+        },
+      );
+
+      it.each([181, -181, 600, -600])(
+        'outside the window (%d min) nothing changes: null, no registry read',
+        async (offset) => {
+          const h = setup({ appointment: at(offset) });
+          await expect(h.handle(LIVE_ACK)).resolves.toBeNull();
+          expect(h.getRequest).not.toHaveBeenCalled();
+        },
+      );
+
+      it('without an appointment nothing changes', async () => {
+        const h = setup({ appointment: null });
+        await expect(h.handle('gracias')).resolves.toBeNull();
+      });
+
+      it('an appointment closed in the registry is not near: dropped, null', async () => {
+        const h = setup({ appointment: at(60), registryStatus: 'CANCELLED' });
+        await expect(h.handle('gracias')).resolves.toBeNull();
+        expect((await h.state.read(SENDER)).appointment).toBeNull();
+      });
+
+      it('an OPEN registry row keeps it near', async () => {
+        const h = setup({ appointment: at(60), registryStatus: 'OPEN' });
+        await expect(h.handle('gracias')).resolves.toMatchObject({
+          kind: 'reply',
+        });
+      });
+
+      it('a booking offer in progress is left to the booking policy', async () => {
+        const h = setup({
+          appointment: at(60),
+          offer: rescheduleOffer({ rescheduleRequestId: undefined }),
+        });
+        await expect(h.handle('gracias')).resolves.toBeNull();
+      });
+    });
+
+    describe('case 2: waiting after the time', () => {
+      it.each([
+        '¿ya me van a atender?',
+        'sigo esperando',
+        'nadie me ha escrito',
+        '¿a qué hora me atienden?',
+        'ya es la hora',
+        '¿hola?',
+        '¿a qué hora es mi cita?',
+      ])(
+        '%j after the time: the apology, no new request, no call',
+        async (text) => {
+          const h = setup({ appointment: at(-20) });
+          await expect(h.handle(text)).resolves.toEqual({
+            kind: 'reply',
+            text: waitingText(),
+          });
+          expect(h.listSlots).not.toHaveBeenCalled();
+          expect(h.cancelHumanRequest).not.toHaveBeenCalled();
+          expect(h.rescheduleRequest).not.toHaveBeenCalled();
+        },
+      );
+
+      it.each(['¿ya me van a atender?', 'sigo esperando', '¿hola?'])(
+        '%j before the time is not case 2 (null: the normal turn)',
+        async (text) => {
+          const h = setup({ appointment: at(30) });
+          await expect(h.handle(text)).resolves.toBeNull();
+        },
+      );
+
+      it('a what-time question before the time keeps the what-time answer', async () => {
+        const h = setup({ appointment: at(30) });
+        await expect(h.handle('¿a qué hora es mi cita?')).resolves.toEqual({
+          kind: 'reply',
+          text: whatTimeText(label(at(30).scheduledFor)),
+        });
+      });
+
+      it('a what-time question more than 3 h after keeps today’s pass', async () => {
+        const h = setup({ appointment: at(-200) });
+        await expect(h.handle('¿a qué hora es mi cita?')).resolves.toEqual({
+          kind: 'pass',
+        });
+      });
+
+      it('«sigo esperando» more than 3 h after: null', async () => {
+        const h = setup({ appointment: at(-200) });
+        await expect(h.handle('sigo esperando')).resolves.toBeNull();
+      });
+    });
+
+    describe('case 3/5: cannot make it', () => {
+      it.each([
+        'no voy a poder',
+        'mejor otro día',
+        'se me complicó',
+        'voy a llegar tarde',
+        '¿me pueden escribir a las 10?',
+      ])(
+        '%j: «¿Quiere que cambiemos su cita…?» + [Cambiar horario] [Cancelar cita]',
+        async (text) => {
+          const h = setup({ appointment: at(45) });
+          await expect(h.handle(text)).resolves.toEqual({
+            kind: 'reply',
+            text: rescheduleHintText(),
+            buttons: rescheduleHintButtons('req-77'),
+          });
+          expect(h.listSlots).not.toHaveBeenCalled();
+        },
+      );
+
+      it('after the time too (within 3 h)', async () => {
+        const h = setup({ appointment: at(-60) });
+        await expect(h.handle('se me complicó')).resolves.toMatchObject({
+          text: rescheduleHintText(),
+        });
+      });
+
+      it('outside the window: null', async () => {
+        const h = setup({ appointment: at(300) });
+        await expect(h.handle('no voy a poder')).resolves.toBeNull();
+      });
+
+      it('a typed «sí» after the question starts the change flow', async () => {
+        const h = setup({ appointment: at(45) });
+        await h.handle('se me complicó');
+        const labels = THREE.map((slot) => label(slot.startsAt));
+        await expect(h.handle('sí')).resolves.toEqual({
+          kind: 'reply',
+          text: rescheduleOfferText(labels),
+          list: slotList(labels),
+        });
+      });
+
+      it('[Cambiar horario] is the existing change flow (reschedule offer list)', async () => {
+        const h = setup({ appointment: at(45) });
+        const labels = THREE.map((slot) => label(slot.startsAt));
+        await expect(h.tap('appt_change:req-77')).resolves.toEqual({
+          kind: 'reply',
+          text: rescheduleOfferText(labels),
+          list: slotList(labels),
+        });
+        expect((await h.state.read(SENDER)).offer?.rescheduleRequestId).toBe(
+          'req-77',
+        );
+      });
+
+      it('[Cancelar cita] is the case 4 confirmation (nothing cancelled yet)', async () => {
+        const h = setup({ appointment: at(45) });
+        await expect(h.tap('appt_cancel:req-77')).resolves.toEqual({
+          kind: 'reply',
+          text: cancelConfirmText(label(at(45).scheduledFor)),
+          buttons: cancelConfirmButtons('req-77'),
+        });
+        expect(h.cancelHumanRequest).not.toHaveBeenCalled();
+      });
+
+      it('a tap bound to another appointment is a pass (stale)', async () => {
+        const h = setup({ appointment: at(45) });
+        await expect(h.tap('appt_change:req-OLD')).resolves.toEqual({
+          kind: 'pass',
+        });
+        await expect(h.tap('appt_cancel_yes:req-OLD')).resolves.toEqual({
+          kind: 'pass',
+        });
+        expect(h.listSlots).not.toHaveBeenCalled();
+        expect(h.cancelHumanRequest).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('case 4: not needed anymore', () => {
+      it.each(['ya no lo necesito', 'ya lo resolví', 'ya no hace falta'])(
+        '%j: «¿Quiere que cancele su cita de {día} a las {hora}?» + buttons',
+        async (text) => {
+          const h = setup({ appointment: at(60) });
+          await expect(h.handle(text)).resolves.toEqual({
+            kind: 'reply',
+            text: cancelConfirmText(label(at(60).scheduledFor)),
+            buttons: cancelConfirmButtons('req-77'),
+          });
+          expect(cancelConfirmText(label(at(60).scheduledFor))).toBe(
+            '¿Quiere que cancele su cita de hoy a las 3:00 p. m.?',
+          );
+          expect(h.cancelHumanRequest).not.toHaveBeenCalled();
+        },
+      );
+
+      it.each(['sí', 'Sí, por favor'])(
+        'a typed %j cancels (existing cancelled text)',
+        async (yes) => {
+          const h = setup({ appointment: at(60) });
+          await h.handle('ya no lo necesito');
+          await expect(h.handle(yes, 'wamid.IN2')).resolves.toEqual({
+            kind: 'reply',
+            text: cancelledText(),
+          });
+          expect(h.cancelHumanRequest).toHaveBeenCalledTimes(1);
+          expect((await h.state.read(SENDER)).appointment).toBeNull();
+        },
+      );
+
+      it('a typed «no» keeps it: «Perfecto, su cita sigue en pie.»', async () => {
+        const h = setup({ appointment: at(60) });
+        await h.handle('ya no lo necesito');
+        await expect(h.handle('no')).resolves.toEqual({
+          kind: 'reply',
+          text: appointmentKeptText(),
+        });
+        expect(h.cancelHumanRequest).not.toHaveBeenCalled();
+        const kept = (await h.state.read(SENDER)).appointment;
+        expect(kept?.requestId).toBe('req-77');
+        expect(kept?.cancelAskedAt).toBeUndefined();
+      });
+
+      it('[Sí, cancelarla] cancels; [No, mantenerla] keeps', async () => {
+        const yes = setup({ appointment: at(60) });
+        await yes.tap('appt_cancel:req-77');
+        await expect(yes.tap('appt_cancel_yes:req-77')).resolves.toEqual({
+          kind: 'reply',
+          text: cancelledText(),
+        });
+        expect(yes.cancelHumanRequest).toHaveBeenCalledTimes(1);
+
+        const no = setup({ appointment: at(60) });
+        await no.tap('appt_cancel:req-77');
+        await expect(no.tap('appt_cancel_no:req-77')).resolves.toEqual({
+          kind: 'reply',
+          text: appointmentKeptText(),
+        });
+        expect(no.cancelHumanRequest).not.toHaveBeenCalled();
+      });
+
+      it('another message after the question drops it: a later «sí» is not a cancel', async () => {
+        const h = setup({ appointment: at(60) });
+        await h.handle('ya no lo necesito');
+        await expect(h.handle('¿tienen croquetas?')).resolves.toBeNull();
+        expect(
+          (await h.state.read(SENDER)).appointment?.cancelAskedAt,
+        ).toBeUndefined();
+        await expect(h.handle('sí')).resolves.toEqual({
+          kind: 'reply',
+          text: nearAckText(label(at(60).scheduledFor).time),
+        });
+        expect(h.cancelHumanRequest).not.toHaveBeenCalled();
+      });
+
+      it('a stale question (over 10 min) is not answered by «sí»', async () => {
+        const h = setup({ appointment: at(60) });
+        await h.ready;
+        await h.state.markCancelAsked(
+          SENDER,
+          'req-77',
+          new Date(NOW.getTime() - 11 * MIN).toISOString(),
+        );
+        await h.handle('sí');
+        expect(h.cancelHumanRequest).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('everything else is unchanged', () => {
+      it('a product question while near passes to the agent (null, no registry read)', async () => {
+        const h = setup({ appointment: at(10) });
+        await expect(
+          h.handle('¿tienen croquetas para gato?'),
+        ).resolves.toBeNull();
+        expect(h.getRequest).not.toHaveBeenCalled();
+      });
+
+      it('an explicit «cancelar mi cita» still cancels at once', async () => {
+        const h = setup({ appointment: at(30) });
+        await expect(h.handle('quiero cancelar mi cita')).resolves.toEqual({
+          kind: 'reply',
+          text: cancelledText(),
+        });
+      });
+
+      it('an explicit «cambiar mi cita» still offers the slots', async () => {
+        const h = setup({ appointment: at(30) });
+        const labels = THREE.map((slot) => label(slot.startsAt));
+        await expect(h.handle('quiero cambiar mi cita')).resolves.toEqual({
+          kind: 'reply',
+          text: rescheduleOfferText(labels),
+          list: slotList(labels),
+        });
+      });
+
+      it('«¿Quiere cambiarla?» answered «sí» while near is still the change', async () => {
+        const h = setup({ appointment: at(30) });
+        await h.ready;
+        await h.state.markChangeAsked(SENDER, 'req-77', NOW.toISOString());
+        const labels = THREE.map((slot) => label(slot.startsAt));
+        await expect(h.handle('sí')).resolves.toEqual({
+          kind: 'reply',
+          text: rescheduleOfferText(labels),
+          list: slotList(labels),
+        });
+      });
     });
   });
 });
