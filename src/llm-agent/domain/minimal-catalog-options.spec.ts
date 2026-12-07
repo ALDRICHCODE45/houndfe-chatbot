@@ -4,6 +4,7 @@ import {
   CATALOG_CHOOSE_QUESTION,
   CATALOG_NARROWING_QUESTION,
   catalogPetLabel,
+  catalogPlanForPet,
   classifyCatalogItem,
   contextSpeciesFromImageBlock,
   dropContextSpeciesContradictions,
@@ -1615,6 +1616,155 @@ describe('S17c per-pet catalog sections', () => {
       '*Para Luna:*\n• *Croquetas Naturales Perro Adulto Raza Chica*:\n   ◦ 1 kg $100.00',
     );
     expect(out.text.endsWith('¿Cuáles te gustaría llevar?')).toBe(true);
+  });
+});
+
+/**
+ * T16 (S18b-S18d), live retest 2026-12-07: «Para Luna: Croquetas perro
+ * cachorro raza pequeña no tengo.» echoed the model query and hid the adult
+ * small-breed food; the closing «¿Te lo agrego al carrito?» said for nobody.
+ */
+describe('S18b-S18d per-pet empty sections, stage alternative and closing', () => {
+  const croqueta = (n: number, name: string) =>
+    item(900 + n, { name, brand: 'Naturales' });
+  const grande = croqueta(
+    1,
+    'Croquetas Naturales Perro Adulto Raza Grande 18 kg',
+  );
+  const chica = croqueta(
+    2,
+    'Croquetas Naturales Perro Adulto Raza Chica 18 kg',
+  );
+  const cachorroChica = croqueta(
+    3,
+    'Croquetas Naturales Perro Cachorro Raza Chica 2 kg',
+  );
+  const chicaDos = croqueta(4, 'Croquetas Salmón Perro Adulto Raza Chica 4 kg');
+  const petPlan = (q: string, items: CatalogItemResponse[], pet: string) => {
+    const plan = planCatalogOptions(q, items);
+    if (plan === null) throw new Error('plan');
+    return catalogPlanForPet(plan, pet);
+  };
+  const LUNA_Q = 'croquetas perro cachorro raza pequeña';
+
+  it('S18c: cachorro raza pequeña + only an adult Raza Chica → the alternative line and item under «*Para Luna:*» (tú)', () => {
+    const out = renderCatalogOptions(
+      [
+        petPlan('croquetas perro adulto raza grande', [grande, chica], 'Max'),
+        petPlan(LUNA_Q, [grande, chica], 'Luna'),
+      ],
+      { restockAvailable: false, style: tu, cartAvailable: true },
+    );
+    expect(out.text).toBe(
+      [
+        `*Para Max:*\n• *${grande.name}*: $100.00`,
+        `*Para Luna:*\nNo tengo croquetas de cachorro de raza chica. La más cercana es para adulto de raza chica:\n• *${chica.name}*: $100.00`,
+        '¿Cuáles te gustaría llevar?',
+      ].join('\n\n'),
+    );
+    expect(out.shown.map((s) => s.productId)).toEqual([
+      grande.productId,
+      chica.productId,
+    ]);
+    expect(out.text).not.toContain('raza pequeña');
+  });
+
+  it('S18c: the alternative items are the plan options (registry/cart) only for a pet plan', () => {
+    const plain = planCatalogOptions(LUNA_Q, [grande, chica]);
+    expect(plain?.options).toEqual([]);
+    const pet = petPlan(LUNA_Q, [grande, chica], 'Luna');
+    expect(pet.options.map((o) => o.item.productId)).toEqual([chica.productId]);
+    expect(pet.forPet).toBe('Luna');
+  });
+
+  it('S18c symmetric: adulto raza chica + only a puppy Raza Chica → «La más cercana es para cachorro de raza chica:»', () => {
+    const out = renderCatalogOptions(
+      [
+        petPlan('croquetas perro adulto raza grande', [grande], 'Max'),
+        petPlan(
+          'croquetas perro adulto raza chica',
+          [cachorroChica, grande],
+          'Luna',
+        ),
+      ],
+      { restockAvailable: false, style: tu, cartAvailable: true },
+    );
+    expect(out.text).toContain(
+      `*Para Luna:*\nNo tengo croquetas de adulto de raza chica. La más cercana es para cachorro de raza chica:\n• *${cachorroChica.name}*`,
+    );
+  });
+
+  it('S18b/S18d: nothing at all for Luna → «Por ahora no tengo …» (never the raw query) and «¿Te lo agrego al carrito para Max?»', () => {
+    const plans = [
+      petPlan('croquetas perro adulto raza grande', [grande], 'Max'),
+      petPlan(LUNA_Q, [grande], 'Luna'),
+    ];
+    const out = renderCatalogOptions(plans, {
+      restockAvailable: false,
+      style: tu,
+      cartAvailable: true,
+    });
+    expect(out.text).toBe(
+      [
+        `*Para Max:*\n• *${grande.name}*: $100.00`,
+        '*Para Luna:*\nPor ahora no tengo croquetas de cachorro de raza chica para Luna.',
+        '¿Te lo agrego al carrito para Max?',
+      ].join('\n\n'),
+    );
+    expect(out.text).not.toContain('perro cachorro raza pequeña');
+    expect(out.text).not.toContain('¿Te lo agrego al carrito?');
+    const ustedOut = renderCatalogOptions(plans, {
+      restockAvailable: false,
+      style: usted,
+      cartAvailable: true,
+    });
+    expect(
+      ustedOut.text.endsWith('\n\n¿Se lo agrego al carrito para Max?'),
+    ).toBe(true);
+  });
+
+  it('S18b: stage/size words only when the query stated them', () => {
+    const out = renderCatalogOptions(
+      [
+        petPlan('croquetas perro adulto', [grande], 'Max'),
+        petPlan('croquetas gato', [grande], 'Luna'),
+      ],
+      { restockAvailable: false, style: tu, cartAvailable: true },
+    );
+    expect(out.text).toContain(
+      '*Para Luna:*\nPor ahora no tengo croquetas para Luna.',
+    );
+  });
+
+  it('S18d: two items shown overall close in plural even when one pet has none', () => {
+    const out = renderCatalogOptions(
+      [
+        petPlan('croquetas perro adulto raza chica', [chica, chicaDos], 'Max'),
+        petPlan('croquetas perro cachorro raza grande', [chica], 'Luna'),
+      ],
+      { restockAvailable: false, style: tu, cartAvailable: true },
+    );
+    expect(out.text).toContain(
+      '*Para Luna:*\nPor ahora no tengo croquetas de cachorro de raza grande para Luna.',
+    );
+    expect(out.text.endsWith('\n\n¿Cuáles te gustaría llevar?')).toBe(true);
+  });
+
+  it('S18b: every pet section empty → the lines plus one keep-talking question', () => {
+    const out = renderCatalogOptions(
+      [
+        petPlan('croquetas perro adulto raza chica', [grande], 'Max'),
+        petPlan(LUNA_Q, [grande], 'Luna'),
+      ],
+      { restockAvailable: false, style: tu, cartAvailable: true },
+    );
+    expect(out.text).toBe(
+      [
+        '*Para Max:*\nPor ahora no tengo croquetas de adulto de raza chica para Max.',
+        '*Para Luna:*\nPor ahora no tengo croquetas de cachorro de raza chica para Luna.',
+        '¿Quieres que le pregunte al equipo si lo pueden conseguir, o te busco otra cosa?',
+      ].join('\n\n'),
+    );
   });
 });
 

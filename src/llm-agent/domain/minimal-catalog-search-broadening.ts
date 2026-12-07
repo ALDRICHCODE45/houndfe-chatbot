@@ -175,6 +175,63 @@ export function broadenedQueries(q: string): string[] {
   return out;
 }
 
+/**
+ * T16 (S18a): breed-size words (folded singular) and the catalog synonym the
+ * ONE extra search uses. Small sizes go to «chica» (the catalog writes
+ * «Raza Chica»), «chica»/«chico» to «pequeña»/«pequeño»; large ones to
+ * «grande», «grande» to «gigante». mediana has no synonym.
+ */
+const SIZE_SYNONYMS: ReadonlyMap<string, string> = new Map([
+  ['pequena', 'chica'],
+  ['pequeno', 'chico'],
+  ['chica', 'pequeña'],
+  ['chico', 'pequeño'],
+  ['mini', 'chica'],
+  ['toy', 'chica'],
+  ['small', 'chica'],
+  ['chiquita', 'chica'],
+  ['chiquito', 'chico'],
+  ['chiquitita', 'chica'],
+  ['chiquitito', 'chico'],
+  ['pequenita', 'chica'],
+  ['pequenito', 'chico'],
+  ['grande', 'gigante'],
+  ['large', 'grande'],
+  ['maxi', 'grande'],
+  ['gigante', 'grande'],
+  ['giant', 'grande'],
+  ['grandote', 'grande'],
+  ['grandota', 'grande'],
+]);
+
+const plural = (word: string) =>
+  /[aeiouáéíóú]$/u.test(word) ? `${word}s` : `${word}es`;
+
+/**
+ * T16 (S18a): the synonym query for the first breed-size word of `q`
+ * («raza pequeña» → «raza chica», «perro mini» → «chica»), or null when `q`
+ * states no breed size. A preceding «raza»/«razas» is kept, plural kept.
+ */
+export function sizeSynonymQuery(q: string): string | null {
+  const all = words(q);
+  for (const [index, word] of all.entries()) {
+    const folded = fold(word);
+    const singular =
+      folded.length > 3 && folded.endsWith('s') && !SIZE_SYNONYMS.has(folded)
+        ? folded.slice(0, -1)
+        : folded;
+    const synonym = SIZE_SYNONYMS.get(singular);
+    if (synonym === undefined) continue;
+    const previous = index > 0 ? fold(all[index - 1]) : '';
+    const isPlural = singular !== folded || previous === 'razas';
+    const size = isPlural ? plural(synonym) : synonym;
+    return previous === 'raza' || previous === 'razas'
+      ? `${previous} ${size}`
+      : size;
+  }
+  return null;
+}
+
 export interface BroadenedSearchInfo {
   originalQuery: string;
   /** Broader queries actually sent to the backend, in order. */
@@ -198,8 +255,20 @@ export interface BroadenedSearchResult<T> {
 export async function searchWithBroadening<T extends { productId: string }>(
   search: (q: string) => Promise<T[]>,
   q: string,
+  relevant?: (items: T[]) => boolean,
 ): Promise<BroadenedSearchResult<T>> {
   const first = await search(q);
+  const result = await broaden(search, q, first);
+  return relevant === undefined
+    ? result
+    : withSizeSynonym(search, q, result, relevant);
+}
+
+async function broaden<T extends { productId: string }>(
+  search: (q: string) => Promise<T[]>,
+  q: string,
+  first: T[],
+): Promise<BroadenedSearchResult<T>> {
   if (first.length > 0) return { items: first, broadened: null };
   const queries = broadenedQueries(q);
   if (queries.length === 0) return { items: first, broadened: null };
@@ -223,5 +292,38 @@ export async function searchWithBroadening<T extends { productId: string }>(
   return {
     items: merged,
     broadened: { originalQuery: q, attempted, matchedQuery },
+  };
+}
+
+/**
+ * T16 (S18a): when nothing `relevant` came back and `q` states a breed size,
+ * ONE extra search with the size synonym; its new items are appended
+ * (deduped by productId). Never repeats a query already sent.
+ */
+async function withSizeSynonym<T extends { productId: string }>(
+  search: (q: string) => Promise<T[]>,
+  q: string,
+  result: BroadenedSearchResult<T>,
+  relevant: (items: T[]) => boolean,
+): Promise<BroadenedSearchResult<T>> {
+  if (relevant(result.items)) return result;
+  const synonym = sizeSynonymQuery(q);
+  const attempted = result.broadened?.attempted ?? [];
+  if (synonym === null || synonym === q || attempted.includes(synonym))
+    return result;
+  const seen = new Set(result.items.map((item) => item.productId));
+  const added = (await search(synonym)).filter((item) => {
+    if (seen.has(item.productId)) return false;
+    seen.add(item.productId);
+    return true;
+  });
+  return {
+    items: [...result.items, ...added],
+    broadened: {
+      originalQuery: q,
+      attempted: [...attempted, synonym],
+      matchedQuery:
+        added.length > 0 ? synonym : (result.broadened?.matchedQuery ?? null),
+    },
   };
 }

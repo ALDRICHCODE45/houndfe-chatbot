@@ -81,13 +81,16 @@ const search = (q: string, forPet?: string) => ({
 });
 const say = (text = 'ok') => step([{ type: 'text', text }], 'stop');
 
-function harness() {
+function harness(
+  products: FixtureProduct[] = PRODUCTS,
+  // The default backend search is fuzzy: every croqueta for any query.
+  search: (q: string) => FixtureProduct[] = () => products,
+) {
   const store = new InMemoryConversationStore();
-  // The backend search is fuzzy: every croqueta comes back for any query.
   const api = {
-    searchCatalog: jest.fn(async () => PRODUCTS.map(toCatalogItem)),
+    searchCatalog: jest.fn(async (q: string) => search(q).map(toCatalogItem)),
     getStock: jest.fn(async (productId: string) => {
-      const found = PRODUCTS.find((p) => p.productId === productId);
+      const found = products.find((p) => p.productId === productId);
       if (found === undefined) throw new Error('404');
       return toStockCheck(found);
     }),
@@ -239,6 +242,60 @@ describe('T15 two named pets: ask first, then one section per pet', () => {
           l.includes('forPet=ignored'),
       ),
     ).toBe(true);
+  });
+});
+
+/**
+ * T16 (S18, S18a-S18d), live retest 2026-12-07: after «Luna tiene 10 meses»
+ * the bot sent «Para Luna: Croquetas perro cachorro raza pequeña no tengo.»
+ * and «¿Te lo agrego al carrito?» although the catalog has «… Adultos de
+ * Raza Chica 18 kg». Owner chose «Ofrece la alternativa aclarando».
+ */
+describe('T16 live retest: size synonym, stage alternative, per-pet closing', () => {
+  const RETEST = [PRODUCTS[0], PRODUCTS[1]];
+  // Backend substring search: every query word must be in the name.
+  const substring = (q: string) =>
+    RETEST.filter((p) =>
+      q
+        .toLowerCase()
+        .split(/\s+/)
+        .every((w) => p.name.toLowerCase().includes(w)),
+    );
+
+  it('Max adult grande + Luna cachorra chiquita → Luna gets the adult Raza Chica as the stated alternative', async () => {
+    const h = harness(RETEST, substring);
+    await h.send(
+      'Hola, tengo dos perritos, Max y Luna. ¿Me ayudas a comprarles croquetas?',
+      [say(QUESTION)],
+    );
+    const out = await h.send(
+      'Max es adulto y grande, Luna tiene 10 meses y es chiquita',
+      [
+        step([
+          search('croquetas perro adulto raza grande', 'Max'),
+          search('croquetas perro cachorro raza pequeña', 'Luna'),
+        ]),
+        say(),
+      ],
+    );
+    expect(out.reply).toBe(
+      [
+        `*Para Max:*\n• *${PRODUCTS[0].name}*: Croquetas naturales sin grano. $1,599.00`,
+        `*Para Luna:*\nNo tengo croquetas de cachorro de raza chica. La más cercana es para adulto de raza chica:\n• *${PRODUCTS[1].name}*: Croquetas naturales sin grano. $199.00`,
+        '¿Cuáles te gustaría llevar?',
+      ].join('\n\n'),
+    );
+    expect(out.reply).not.toContain('raza pequeña');
+    expect(out.reply).not.toContain('¿Te lo agrego al carrito?');
+    // S18a: one synonym search, only for the query that found nothing.
+    expect(h.api.searchCatalog.mock.calls.map((c: unknown[]) => c[0])).toEqual([
+      'croquetas perro adulto raza grande',
+      'croquetas perro cachorro raza pequeña',
+      'perro cachorro raza pequeña',
+      'cachorro',
+      'pequeña',
+      'raza chica',
+    ]);
   });
 });
 
