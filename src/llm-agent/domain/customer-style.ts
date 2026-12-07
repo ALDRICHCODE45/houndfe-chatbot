@@ -254,21 +254,20 @@ const TU_PHRASES: ReadonlyArray<readonly [string, string]> = [
     'Seguimos por aquí, ¿en qué le ayudo?',
     'Seguimos por aquí, ¿en qué te ayudo?',
   ],
-  // Scheduled conversations (unit 14, owner-approved S3 copy). Phrase-level
-  // on purpose: these texts interpolate day/time pieces, so the pairs only
-  // cover the fixed usted wording around them.
+  // Scheduled conversations (unit 14; S14a «Amable y breve» copy, T10).
+  // Phrase-level on purpose: these texts interpolate day/time pieces, so the
+  // pairs only cover the fixed usted wording around them.
   [
-    '¿Quiere que una persona le atienda en alguno',
-    '¿Quieres que una persona te atienda en alguno',
+    ', pero con gusto le agendo para que una persona le atienda. ¿Qué horario le queda mejor?',
+    ', pero con gusto te agendo para que una persona te atienda. ¿Qué horario te queda mejor?',
   ],
-  ['Responda con el número', 'Responde con el número'],
   // S9a: the call to action under every slot offer (the «no entendí»
   // variant ends at «la hora.» and its «prefiere» is the pair below).
   ['Puede tocar *Ver horarios*', 'Puedes tocar *Ver horarios*'],
   ['el día y la hora que prefiere.', 'el día y la hora que prefieres.'],
   [
-    'Si quiere que una persona del equipo le atienda, dígame',
-    'Si quieres que una persona del equipo te atienda, dime',
+    'Si quiere que una persona de nuestro equipo le atienda, dígame y con gusto le muestro los horarios de nuevo.',
+    'Si quieres que una persona de nuestro equipo te atienda, dime y con gusto te muestro los horarios de nuevo.',
   ],
   ['qué horario prefiere', 'qué horario prefieres'],
   ['le escribe por aquí', 'te escribe por aquí'],
@@ -277,12 +276,23 @@ const TU_PHRASES: ReadonlyArray<readonly [string, string]> = [
   ['cuando le llegue el mensaje', 'cuando te llegue el mensaje'],
   ['respóndanos', 'respóndenos'],
   [
+    'pero ya dejé su solicitud: una persona de nuestro equipo le escribe en cuanto abramos',
+    'pero ya dejé tu solicitud: una persona de nuestro equipo te escribe en cuanto abramos',
+  ],
+  // Talk-to-human out-of-hours copy (`out-of-hours-policy.ts`).
+  [
     'Ya dejé su solicitud y le escriben en cuanto abramos',
     'Ya dejé tu solicitud y te escriben en cuanto abramos',
   ],
   ['Ya tiene una cita', 'Ya tienes una cita'],
   ['¿Quiere cambiarla?', '¿Quieres cambiarla?'],
+  [
+    'Si necesita algo más, aquí estoy para ayudarle.',
+    'Si necesitas algo más, aquí estoy para ayudarte.',
+  ],
+  ['Le aviso que nuestro equipo cambió', 'Te aviso que nuestro equipo cambió'],
   ['Le recuerdo que', 'Te recuerdo que'],
+  ['¡Le esperamos!', '¡Te esperamos!'],
   ['Su cita', 'Tu cita'],
   ['su cita', 'tu cita'],
   // Live conversation safety notice (contract rule 8, owner-approved).
