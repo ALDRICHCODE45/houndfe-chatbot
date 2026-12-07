@@ -47,6 +47,7 @@ Owner runs the manual audit on the Meta test number in production (chatbot eece7
   - Existing explicit intents (what time / change / cancel with «cita») keep working.
   - Gate (review correction, 2026-12-07): cases 1 and 3/5 apply only when the bot's last message was an appointment notice (reminder, booked, what time, rescheduled, staff changed, the case-1 reply); any message that passes on to the normal turn clears it.
 - S15b. Agent context (agent decision, cases 6-7): when the customer has an OPEN upcoming or near appointment, every agent turn knows it (e.g. a context line «El cliente tiene una cita para que una persona del equipo le atienda {día} a las {hora}.» plus the rule: never greet as a new conversation or say «esa función aún no está disponible» about the appointment; for appointment matters answer that a person of the team will write at that time). The agent still helps normally with products.
+- S16. Bug O1 (live 2026-12-07): after the staff closed the conversation the bot sent «Listo, terminó la atención con el equipo. Si necesitas algo más, aquí sigo para ayudarte.»; the customer sent «gracias» and got the LLM reply «Está bien. Si necesitas algo más, no dudes en decirlo.» instead of the fixed closing. Cause: the handoff farewell is never stored in the agent session, so the closing check judged «gracias» against an older bot message (likely ending in «?»). Owner chose «Contesta corto y amable»: «gracias» right after the handoff farewell → «¡Con gusto! Aquí estoy si necesitas algo más.» (fixed, no LLM); a following «ok»/«👍» → no reply. With cart lines or an unfinished order, «gracias» keeps going to the LLM (S6 purchase-in-progress rule, unchanged).
 
 ## Tasks
 - T1 [S1-S3] Deterministic pick when the model does not call a cart tool + guard against action promises without a write. Route: gentle-ai-worker. Commit: 534caeb
@@ -60,6 +61,7 @@ Owner runs the manual audit on the Meta test number in production (chatbot eece7
 - T10 [S14, S14a] Scheduling copy in the «Amable y breve» tone. Route: gentle-ai-worker. Commit: 85dd0f9
 - T11 [S15, S15a] Appointment-aware deterministic replies (cases 1-5). Route: gentle-ai-worker. Commit: 9274259, 06c5a1e
 - T12 [S15, S15b] Agent turns know the open appointment. Route: gentle-ai-worker. Commit: e572053
+- T13 [S16] The handoff farewell is recorded as the last bot message so the fixed closing applies. Route: gentle-ai-worker. Commit: —
 
 ## Log
 - L1 (2026-12-05, user): «Mira, regularmente no me gusta hacer eso, no me gusta leer y seguir las instrucciones de un papel, me gusta platicarlo contigo, tu me vas diciendo que hacer en la prueba, que esperar, etc.. la hago, te digo "siguiente" o te digo el problema que surgio y como lo arreglamos»
