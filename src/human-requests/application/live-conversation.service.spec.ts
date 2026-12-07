@@ -126,9 +126,12 @@ const setup = (
     scheduling?: boolean | 'throws';
     /** Follow-ups S4: `markEnding` rejects. */
     markEndingFails?: boolean;
+    /** Audit S16: wires the agent-session recorder; `throws` makes it throw. */
+    notice?: boolean | 'throws';
   } = {},
 ) => {
   const events: string[] = [];
+  const notices: Array<{ senderId: string; text: string }> = [];
   const markEndingCalls: Array<{
     id: string;
     epoch: number;
@@ -349,6 +352,18 @@ const setup = (
                 },
               },
             }),
+        ...(options.notice === undefined || options.notice === false
+          ? {}
+          : {
+              assistantNotice: {
+                recordAssistantNotice: (senderId: string, text: string) => {
+                  events.push(`notice:${text}`);
+                  notices.push({ senderId, text });
+                  if (options.notice === 'throws')
+                    throw new Error('session store exploded');
+                },
+              },
+            }),
         ...(options.wake === undefined || options.wake === false
           ? {}
           : {
@@ -380,6 +395,7 @@ const setup = (
     },
   );
   return {
+    notices,
     clearedOffers,
     markEndingCalls,
     clearEndingCalls,
@@ -2514,6 +2530,78 @@ describe('LiveConversationService outbox wake (ordering of bot live notices)', (
         ackState: 'ACKED',
       });
     });
+  });
+});
+
+describe('the farewell is recorded in the agent session (audit S16)', () => {
+  beforeEach(() => {
+    for (const level of ['log', 'warn', 'error', 'debug'] as const)
+      jest.spyOn(Logger.prototype, level).mockImplementation(() => undefined);
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  const humanAt = (h: Harness, epoch = 3) =>
+    h.mode.applyStarted(SENDER, epoch, 'req-x');
+
+  it('records the styled farewell after an accepted send, before the session-ack ENDED', async () => {
+    const h = setup({ notice: true });
+    await humanAt(h);
+    h.events.length = 0;
+    await h.service.accept(ended('n1'));
+    expect(h.events).toEqual([
+      'cas:ended',
+      `send:${FAREWELL}`,
+      'outcome:PROVIDER_ACCEPTED',
+      `notice:${FAREWELL}`,
+      'ack:ENDED',
+      'replay:pending',
+    ]);
+    expect(h.notices).toEqual([{ senderId: SENDER, text: FAREWELL }]);
+  });
+
+  it('records the tú farewell', async () => {
+    const h = setup({ notice: true });
+    h.setStyle(TU);
+    await humanAt(h);
+    await h.service.accept(ended('n2'));
+    expect(h.notices).toEqual([{ senderId: SENDER, text: FAREWELL_TU }]);
+  });
+
+  it('a throwing recorder never breaks the farewell (outcome, marker, ack, replay)', async () => {
+    const h = setup({ notice: 'throws' });
+    await humanAt(h);
+    await h.service.accept(ended('n3'));
+    expect(texts(h)).toEqual([FAREWELL]);
+    expect(h.notices).toHaveLength(1);
+    expect(h.clearEndingCalls).toEqual([{ id: SENDER, epoch: 3 }]);
+    expect(h.acks).toEqual([
+      { epoch: 3, state: 'ENDED', providerMessageId: 'wamid.1' },
+    ]);
+    await expect(row(h, 'n3')).resolves.toMatchObject({
+      localState: 'SENT',
+      decision: 'FAREWELL',
+      ackState: 'ACKED',
+    });
+  });
+
+  it('records nothing without a farewell, with a closed window or a failed send', async () => {
+    const none = setup({ notice: true });
+    await humanAt(none);
+    await none.service.accept(ended('n4', { farewell: false }));
+    expect(none.notices).toEqual([]);
+
+    const closed = setup({ notice: true });
+    await humanAt(closed);
+    closed.window.open = false;
+    await closed.service.accept(ended('n5'));
+    expect(closed.notices).toEqual([]);
+
+    const failed = setup({ notice: true });
+    await humanAt(failed);
+    failed.sendScript.push(sendError(500));
+    await failed.service.accept(ended('n6'));
+    expect(failed.sent).toHaveLength(1);
+    expect(failed.notices).toEqual([]);
   });
 });
 

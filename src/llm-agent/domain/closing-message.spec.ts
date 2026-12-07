@@ -78,6 +78,15 @@ describe('S6 closing messages (answered without the LLM)', () => {
   ])('%p is not a farewell', (text) => {
     expect(isFarewellOrClosingReply(text)).toBe(false);
   });
+
+  // Audit S16: the handoff farewell is NOT a closing reply, so «gracias»
+  // right after it gets the fixed closing (and only the next «ok» is silent).
+  it.each([
+    'Listo, terminó la atención con el equipo. Si necesita algo más, aquí sigo para ayudarle.',
+    'Listo, terminó la atención con el equipo. Si necesitas algo más, aquí sigo para ayudarte.',
+  ])('the handoff farewell %p is not a previous closing (S16)', (text) => {
+    expect(isFarewellOrClosingReply(text)).toBe(false);
+  });
 });
 
 describe('S6 review R3: an opening greeting is not a closing (goes to the model)', () => {

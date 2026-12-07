@@ -41,6 +41,11 @@ import { RestockApplicationRuntime } from '../human-decisions/restock-applicatio
 import { SaleFlowModule } from '../sale-flow/sale-flow.module';
 import { RealToolRegistry } from '../sale-flow/infrastructure/real-tool-registry';
 import { AgentRunner } from './application/agent-runner.service';
+import {
+  ASSISTANT_NOTICE_RECORDER_BINDING,
+  ASSISTANT_NOTICE_RECORDER_REF,
+  type AssistantNoticeRecorderRef,
+} from './application/assistant-notice-recorder';
 import { MinimalCatalogAgentService } from './application/minimal-catalog-agent.service';
 import { MinimalCartService } from './application/minimal-cart.service';
 import { MinimalCheckoutService } from './application/minimal-checkout.service';
@@ -183,6 +188,20 @@ import { composeSaleFlowSystemPrompt } from '../sale-flow/domain/sale-flow-instr
       useClass: InMemoryMinimalCatalogSessionStore,
     },
     MinimalCatalogAgentService,
+    {
+      // Audit S16: the handoff farewell (sent by the human-requests live
+      // service, which this module imports, not the reverse) is recorded in
+      // this agent's session through the late-bound holder.
+      provide: ASSISTANT_NOTICE_RECORDER_BINDING,
+      inject: [MinimalCatalogAgentService, ASSISTANT_NOTICE_RECORDER_REF],
+      useFactory: (
+        agent: MinimalCatalogAgentService,
+        ref: AssistantNoticeRecorderRef,
+      ): AssistantNoticeRecorderRef => {
+        ref.current = agent;
+        return ref;
+      },
+    },
     {
       // S15b (audit): read-only view of the customer's OPEN appointment
       // (local scheduling state + registry status) for every agent turn.

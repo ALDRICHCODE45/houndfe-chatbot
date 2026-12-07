@@ -309,6 +309,7 @@ function setup() {
     return turn('SÍ', [say('Inventado')], { inboundEvent: EVENT('wamid.o2') });
   };
   return {
+    agent,
     api,
     store,
     seen,
@@ -473,6 +474,110 @@ describe('S6 closings with a purchase in progress (real services)', () => {
     const decision = await h.turn('gracias');
     expect(isClosing(decision)).toBe(false);
     expect(h.seen).toHaveLength(1);
+  });
+});
+
+/**
+ * Audit S16 (O1): the handoff farewell is recorded as the bot's last message,
+ * so «gracias» right after it gets the fixed closing (no model) and a
+ * following «ok» gets no reply. A purchase in progress keeps the model route.
+ */
+describe('S16 closing right after the handoff farewell', () => {
+  const FAREWELL =
+    'Listo, terminó la atención con el equipo. Si necesita algo más, aquí sigo para ayudarle.';
+  const FAREWELL_TU =
+    'Listo, terminó la atención con el equipo. Si necesitas algo más, aquí sigo para ayudarte.';
+  /** An earlier LLM turn that ended in a question, with a pending cart
+   *  intent (the state the live bug started from). */
+  const askedBefore = (
+    h: ReturnType<typeof setup>,
+    user = 'busco ibuprofeno',
+    assistant = '¿Le ayudo con algo más?',
+  ) =>
+    h.sessions.write(SENDER, [
+      {
+        messages: [
+          { role: 'user', content: user },
+          { role: 'assistant', content: assistant },
+        ],
+        verifiedProductIds: [PRODUCT],
+        cartContext: {
+          selections: { senderId: SENDER, selections: [] },
+          pending: { productId: PRODUCT, operation: 'add', quantity: null },
+        } as unknown as NonNullable<
+          ReturnType<typeof h.sessions.read>[number]['cartContext']
+        >,
+      },
+    ]);
+
+  beforeEach(() => {
+    jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
+    jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  it('without the recorded farewell «gracias» still goes to the model (the bug)', async () => {
+    const h = setup();
+    askedBefore(h);
+    const decision = await h.turn('gracias');
+    expect(isClosing(decision)).toBe(false);
+    expect(h.seen).toHaveLength(1);
+  });
+
+  it('usted: farewell recorded → «gracias» gets the fixed closing without the model; then «ok» gets no reply', async () => {
+    const h = setup();
+    askedBefore(h);
+    h.agent.recordAssistantNotice(SENDER, FAREWELL);
+    const last = h.sessions.read(SENDER).at(-1)!;
+    expect(last.messages).toEqual([{ role: 'assistant', content: FAREWELL }]);
+    expect(last.cartContext?.pending).toBeNull();
+    expect(last.cartContext?.selections).toEqual({
+      senderId: SENDER,
+      selections: [],
+    });
+
+    const thanks = await h.turn('gracias');
+    expect(thanks).toEqual({
+      kind: 'handled',
+      reply: '¡Con gusto! Aquí estoy si necesita algo más.',
+    });
+    const ok = await h.turn('ok');
+    expect(ok).toEqual({ kind: 'handled', reply: '', silent: true });
+    expect(h.seen).toHaveLength(0);
+  });
+
+  it('tú: farewell recorded → «gracias» gets the tú closing without the model', async () => {
+    const h = setup();
+    askedBefore(h, 'hola, ¿tienes ibuprofeno?', '¿Te ayudo con algo más?');
+    h.agent.recordAssistantNotice(SENDER, FAREWELL_TU);
+    const thanks = await h.turn('gracias');
+    expect(thanks).toEqual({
+      kind: 'handled',
+      reply: '¡Con gusto! Aquí estoy si necesitas algo más.',
+    });
+    const thumbs = await h.turn('👍');
+    expect(thumbs).toEqual({ kind: 'handled', reply: '', silent: true });
+    expect(h.seen).toHaveLength(0);
+  });
+
+  it('a cart with items: «gracias» after the recorded farewell still goes to the model', async () => {
+    const h = setup();
+    await h.store.create(SENDER, {
+      lastMessageAt: new Date().toISOString(),
+      data: { minimalCart: pickupCart() },
+    });
+    askedBefore(h);
+    h.agent.recordAssistantNotice(SENDER, FAREWELL);
+    const decision = await h.turn('gracias');
+    expect(isClosing(decision)).toBe(false);
+    expect(h.seen).toHaveLength(1);
+  });
+
+  it('a blank notice is not recorded', () => {
+    const h = setup();
+    askedBefore(h);
+    h.agent.recordAssistantNotice(SENDER, '   ');
+    expect(h.sessions.read(SENDER)).toHaveLength(1);
   });
 });
 

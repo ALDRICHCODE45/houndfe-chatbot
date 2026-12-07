@@ -37,6 +37,10 @@ import { MINIMAL_CATALOG_SESSION_STORE } from './domain/minimal-catalog-session.
 import { InMemoryMinimalCatalogSessionStore } from './infrastructure/in-memory-minimal-catalog-session.store';
 import { AgentRunner } from './application/agent-runner.service';
 import { AppointmentContextReader } from './application/appointment-context.reader';
+import {
+  ASSISTANT_NOTICE_RECORDER_REF,
+  type AssistantNoticeRecorderRef,
+} from './application/assistant-notice-recorder';
 import { CostGuardService } from './application/cost-guard.service';
 import { LLM_SPEND_STORE } from './domain/llm-spend';
 import { PostgresLlmSpendStore } from './infrastructure/postgres-llm-spend.store';
@@ -265,6 +269,12 @@ describe('LlmAgentModule integration', () => {
     expect(
       (minimal as unknown as { appointments?: unknown }).appointments,
     ).toBeInstanceOf(AppointmentContextReader);
+    // Audit S16: the human-requests holder records the handoff farewell in
+    // this agent's session (late-bound at boot).
+    expect(
+      moduleRef.get<AssistantNoticeRecorderRef>(ASSISTANT_NOTICE_RECORDER_REF)
+        .current,
+    ).toBe(minimal);
 
     // The config is also wired correctly (used by VercelAiLlmAgent ctor).
     const config = moduleRef.get(ConfigService);
