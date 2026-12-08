@@ -1004,4 +1004,59 @@ describe('MinimalRestockRequestService', () => {
       expect(getStock).toHaveBeenCalledTimes(1);
     });
   });
+  describe('T22 (S26a) registerAccepted: the server-offered restock was accepted', () => {
+    it('prepares and registers at once for the offered subject (one coordinator request, no second question)', async () => {
+      restockRoute();
+      const h = hz();
+      await expect(
+        h.service.registerAccepted(prep({ inboundEvent: CONFIRM })),
+      ).resolves.toEqual(CONFIRMED);
+      expect(h.coordinate).toHaveBeenCalledTimes(1);
+      expect(h.coordinate).toHaveBeenCalledWith({
+        senderId: SENDER,
+        intake: INTAKE,
+      });
+      // Spent: no pending is left for a later SÍ to write again.
+      expect(
+        await say(h, 'SÍ', { ...CONFIRM, messageId: 'wamid.D' }),
+      ).toBeNull();
+      expect(h.coordinate).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps the stated count for the estimate', async () => {
+      restockRoute();
+      const note = jest.fn();
+      const service = new MinimalRestockRequestService({
+        chatbotApi: { getStock: jest.fn(async () => parent()) } as never,
+        store: { get: jest.fn(async () => null) } as never,
+        restock: {
+          markers: {},
+          coordinator: {
+            coordinate: jest.fn(async () => ({
+              decision: 'recorded',
+              historicalPollId: 'POLL',
+            })),
+          },
+          recovery: { recover: jest.fn() },
+        } as never,
+        backorderQuantities: { note } as never,
+      });
+      await expect(
+        service.registerAccepted(
+          prep({ inboundEvent: CONFIRM, statedQuantity: 2 }),
+        ),
+      ).resolves.toEqual(CONFIRMED);
+      expect(note).toHaveBeenCalledWith(SENDER, PRODUCT, null, 2);
+    });
+
+    it('a foreign variant on a variantless product still closes (unexpected_variant) and writes nothing', async () => {
+      const h = hz();
+      await expect(
+        h.service.registerAccepted(
+          prep({ inboundEvent: CONFIRM, variantId: VARIANT }),
+        ),
+      ).resolves.toEqual({ kind: 'closed', reason: 'unexpected_variant' });
+      expect(h.coordinate).not.toHaveBeenCalled();
+    });
+  });
 });

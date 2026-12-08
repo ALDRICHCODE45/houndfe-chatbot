@@ -914,7 +914,11 @@ describe('MinimalCatalogAgentService (minimal SDK route)', () => {
               restockIntentPresent: false,
             })),
           },
-          coordinator: { coordinate: jest.fn() },
+          coordinator: {
+            coordinate: jest.fn(
+              async () => ({ decision: 'recorded' }) as never,
+            ),
+          },
           recovery: { recover: jest.fn() },
         },
       });
@@ -1023,7 +1027,7 @@ describe('MinimalCatalogAgentService (minimal SDK route)', () => {
       expect(first.reply).not.toContain('averiguo');
     });
 
-    it('a later plain "sí" prepares the restock for the agotado productId only, without a model run', async () => {
+    it('a later plain "sí" registers the restock for the agotado productId only, without a model run (T22: the offer was the consent)', async () => {
       const { service, chatbotApi, captured } = await prodTurn([
         call('s1', 'searchCatalog', { q: 'croquetas pedigree' }),
         say(MODEL_TEXT),
@@ -1034,10 +1038,15 @@ describe('MinimalCatalogAgentService (minimal SDK route)', () => {
         inboundEvent: inbound(2),
       });
       if (second.kind !== 'handled') throw new Error('expected handled');
-      expect(second.reply).toContain(`«${LATA}»`);
-      expect(second.onSent).toEqual(expect.any(Function));
-      expect(chatbotApi.getStock).toHaveBeenCalledTimes(1);
+      expect(second.reply).toBe(
+        `¡Listo! Ya quedó registrada su consulta sobre la reposición de «${LATA}». ¡Gracias!`,
+      );
+      expect(second.onSent).toBeUndefined();
+      // The preparation read and the route's own fresh read, both the lata.
       expect(chatbotApi.getStock).toHaveBeenCalledWith(pid(3));
+      expect(
+        chatbotApi.getStock.mock.calls.every(([id]) => id === pid(3)),
+      ).toBe(true);
       expect(captured).toHaveLength(1);
     });
 
@@ -1070,7 +1079,9 @@ describe('MinimalCatalogAgentService (minimal SDK route)', () => {
       ]);
       await service.tryHandle({
         senderId: SENDER,
-        text: 'sí, averigüeme cuándo llega la lata',
+        // T22: not a deterministic acceptance (no agotado/ask cue, not the
+        // full name), so the model reads it with the offer context.
+        text: 'órale, esa lata',
         inboundEvent: inbound(2),
       });
       const system = String(captured[1].system);
@@ -2365,7 +2376,9 @@ describe('MinimalCatalogAgentService (minimal SDK route)', () => {
       );
       expect(second).toEqual({
         kind: 'handled',
-        reply: 'Por ahora no puedo preparar esa consulta de reposición.',
+        // T22 (S26a): never the bare dead end; no agotado name was shown.
+        reply:
+          'No alcancé a identificar el producto de esa consulta de reposición. ¿Me confirma el nombre del producto que busca?',
       });
       expect(prepare).toHaveBeenCalledTimes(1);
       expect(w.coordinate).not.toHaveBeenCalled();
@@ -2496,7 +2509,9 @@ describe('MinimalCatalogAgentService (minimal SDK route)', () => {
         }),
       ).resolves.toEqual({
         kind: 'handled',
-        reply: 'Por ahora no puedo preparar esa consulta de reposición.',
+        // T22 (S26a): never the bare dead end; no agotado name was shown.
+        reply:
+          'No alcancé a identificar el producto de esa consulta de reposición. ¿Me confirma el nombre del producto que busca?',
       });
       expect(w.coordinate).not.toHaveBeenCalled();
     });
