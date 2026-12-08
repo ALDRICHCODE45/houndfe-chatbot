@@ -456,6 +456,14 @@
       "sessions": 28,
       "memories": 2,
       "prompts": 0
+    },
+    {
+      "id": "c1d7945b",
+      "created_by": "aldrich_coder45",
+      "created_at": "2026-12-08T03:17:46.433486874Z",
+      "sessions": 2,
+      "memories": 0,
+      "prompts": 0
     }
   ]
 }
