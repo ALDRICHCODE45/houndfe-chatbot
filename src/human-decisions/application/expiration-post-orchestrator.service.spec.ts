@@ -97,7 +97,7 @@ function build(parts: Parts = {}) {
     ),
   };
   const client = {
-    submitExpirationIntake: jest.fn(
+    createExpirationRequest: jest.fn(
       parts.submit ?? (async (): Promise<ExpirationIntakeReceipt> => receipt()),
     ) as jest.Mock,
   };
@@ -128,7 +128,7 @@ describe('ExpirationPostOrchestrator', () => {
       backendDecisionId: BACKEND_ID,
     });
     expect(store.preparePost).toHaveBeenCalledTimes(1);
-    expect(client.submitExpirationIntake).toHaveBeenCalledTimes(1);
+    expect(client.createExpirationRequest).toHaveBeenCalledTimes(1);
     expect(store.markUnknown).not.toHaveBeenCalled();
     expect(store.recordReceipt).toHaveBeenCalledWith({
       senderId: SENDER,
@@ -159,7 +159,7 @@ describe('ExpirationPostOrchestrator', () => {
       orchestrator.orchestrateExpirationPost(input()),
     ).resolves.toEqual({ action: 'blocked', reason: 'prepare_missing_row' });
     expect(store.beginPost).not.toHaveBeenCalled();
-    expect(client.submitExpirationIntake).not.toHaveBeenCalled();
+    expect(client.createExpirationRequest).not.toHaveBeenCalled();
     expect(store.markUnknown).not.toHaveBeenCalled();
   });
 
@@ -172,7 +172,7 @@ describe('ExpirationPostOrchestrator', () => {
       orchestrator.orchestrateExpirationPost(input()),
     ).resolves.toEqual({ action: 'held_unknown', reason: 'pre_post' });
     expect(store.beginPost).not.toHaveBeenCalled();
-    expect(client.submitExpirationIntake).not.toHaveBeenCalled();
+    expect(client.createExpirationRequest).not.toHaveBeenCalled();
   });
 
   it('prepare throw with markUnknown failure stays honestly blocked', async () => {
@@ -184,7 +184,7 @@ describe('ExpirationPostOrchestrator', () => {
       orchestrator.orchestrateExpirationPost(input()),
     ).resolves.toEqual({ action: 'blocked', reason: 'prepare_unconfirmed' });
     expect(store.beginPost).not.toHaveBeenCalled();
-    expect(client.submitExpirationIntake).not.toHaveBeenCalled();
+    expect(client.createExpirationRequest).not.toHaveBeenCalled();
   });
 
   it('claim hold (another actor in flight): hold, no resend, no markUnknown', async () => {
@@ -194,7 +194,7 @@ describe('ExpirationPostOrchestrator', () => {
     await expect(
       orchestrator.orchestrateExpirationPost(input()),
     ).resolves.toEqual({ action: 'hold', reason: 'post_in_flight' });
-    expect(client.submitExpirationIntake).not.toHaveBeenCalled();
+    expect(client.createExpirationRequest).not.toHaveBeenCalled();
     expect(store.markUnknown).not.toHaveBeenCalled();
   });
 
@@ -211,7 +211,7 @@ describe('ExpirationPostOrchestrator', () => {
       action: 'historical_receipt',
       backendDecisionId: OTHER_ID,
     });
-    expect(client.submitExpirationIntake).not.toHaveBeenCalled();
+    expect(client.createExpirationRequest).not.toHaveBeenCalled();
   });
 
   it('claim throw with confirmed markUnknown holds ambiguous_post', async () => {
@@ -222,7 +222,7 @@ describe('ExpirationPostOrchestrator', () => {
     await expect(
       orchestrator.orchestrateExpirationPost(input()),
     ).resolves.toEqual({ action: 'held_unknown', reason: 'ambiguous_post' });
-    expect(client.submitExpirationIntake).not.toHaveBeenCalled();
+    expect(client.createExpirationRequest).not.toHaveBeenCalled();
   });
 
   it('claim blocked unknown_state fail-closes through markUnknown', async () => {
@@ -233,7 +233,7 @@ describe('ExpirationPostOrchestrator', () => {
     await expect(
       orchestrator.orchestrateExpirationPost(input()),
     ).resolves.toEqual({ action: 'held_unknown', reason: 'ambiguous_post' });
-    expect(client.submitExpirationIntake).not.toHaveBeenCalled();
+    expect(client.createExpirationRequest).not.toHaveBeenCalled();
   });
 
   it('claim blocked missing_row stays blocked without markUnknown', async () => {
@@ -243,7 +243,7 @@ describe('ExpirationPostOrchestrator', () => {
     await expect(
       orchestrator.orchestrateExpirationPost(input()),
     ).resolves.toEqual({ action: 'blocked', reason: 'claim_missing_row' });
-    expect(client.submitExpirationIntake).not.toHaveBeenCalled();
+    expect(client.createExpirationRequest).not.toHaveBeenCalled();
     expect(store.markUnknown).not.toHaveBeenCalled();
   });
 
@@ -255,7 +255,7 @@ describe('ExpirationPostOrchestrator', () => {
     await expect(
       orchestrator.orchestrateExpirationPost(input()),
     ).resolves.toEqual({ action: 'held_unknown', reason: 'ambiguous_post' });
-    expect(client.submitExpirationIntake).toHaveBeenCalledTimes(1);
+    expect(client.createExpirationRequest).toHaveBeenCalledTimes(1);
     expect(store.recordReceipt).not.toHaveBeenCalled();
   });
 
@@ -264,7 +264,7 @@ describe('ExpirationPostOrchestrator', () => {
     await expect(
       orchestrator.orchestrateExpirationPost(input()),
     ).resolves.toEqual({ action: 'blocked', reason: 'post_unconfirmed' });
-    expect(client.submitExpirationIntake).toHaveBeenCalledTimes(1);
+    expect(client.createExpirationRequest).toHaveBeenCalledTimes(1);
   });
 
   it('receipt not binding to the original input fail-closes before record', async () => {
@@ -364,7 +364,7 @@ describe('ExpirationPostOrchestrator', () => {
       orchestrator.orchestrateExpirationPost(input()),
       orchestrator.orchestrateExpirationPost(input()),
     ]);
-    expect(client.submitExpirationIntake).toHaveBeenCalledTimes(1);
+    expect(client.createExpirationRequest).toHaveBeenCalledTimes(1);
     expect(outcomes).toContainEqual({
       action: 'receipt_recorded',
       backendDecisionId: BACKEND_ID,
@@ -392,7 +392,7 @@ describe('ExpirationPostOrchestrator', () => {
         orchestrator.orchestrateExpirationPost(raw),
       ).resolves.toEqual({ action: 'blocked', reason: 'malformed_input' });
       expect(store.preparePost).not.toHaveBeenCalled();
-      expect(client.submitExpirationIntake).not.toHaveBeenCalled();
+      expect(client.createExpirationRequest).not.toHaveBeenCalled();
     },
   );
 
@@ -434,7 +434,7 @@ describe('ExpirationPostOrchestrator', () => {
       productId: upperProduct,
     });
     expect(
-      (client.submitExpirationIntake.mock.calls as unknown[][])[0][0],
+      (client.createExpirationRequest.mock.calls as unknown[][])[0][0],
     ).toMatchObject({
       sourceRequestId: upperRequest,
       productId: upperProduct,

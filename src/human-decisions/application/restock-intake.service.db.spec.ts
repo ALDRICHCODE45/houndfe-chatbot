@@ -18,7 +18,7 @@ import { RestockIntakeService } from './restock-intake.service';
 /**
  * R3b3-c4b offline integration: REAL PostgresSharedReservationStore +
  * PostgresRestockPostLedgerStore + the inert RestockIntakeService with a FAKE
- * `submitRestockIntake` (no backend HTTP/Meta). Gated by RUN_DOCKER_TESTS=1; the
+ * `createRestockRequest` (no backend HTTP/Meta). Gated by RUN_DOCKER_TESTS=1; the
  * child `pnpm migrate` uses an explicit container `DATABASE_URL` only. The
  * caller supplies the same `sourceRequestId` manually, so this suite does NOT
  * prove a stable inbound-event id. Test-only against committed code: no
@@ -102,7 +102,9 @@ ddescribe('RESTOCK intake coordinator (real PostgreSQL)', () => {
   let pool: Pool;
   let reservations: PostgresSharedReservationStore;
   let ledger: PostgresRestockPostLedgerStore;
-  let client: jest.Mocked<Pick<ChatbotApiClient, 'submitRestockIntake'>>;
+  let client: jest.Mocked<
+    Required<Pick<ChatbotApiClient, 'createRestockRequest'>>
+  >;
 
   beforeAll(async () => {
     container = await new PostgreSqlContainer('postgres:16-alpine').start();
@@ -128,7 +130,7 @@ ddescribe('RESTOCK intake coordinator (real PostgreSQL)', () => {
     await pool.query(
       'TRUNCATE TABLE human_decision_reservations, human_handoff_requests',
     );
-    client = { submitRestockIntake: jest.fn() };
+    client = { createRestockRequest: jest.fn() };
   });
 
   const serviceWith = (
@@ -153,7 +155,7 @@ ddescribe('RESTOCK intake coordinator (real PostgreSQL)', () => {
 
   it('records durably before returning and replays the historical id', async () => {
     const i = intake();
-    client.submitRestockIntake.mockResolvedValue(receiptFor(i));
+    client.createRestockRequest.mockResolvedValue(receiptFor(i));
     const service = serviceWith();
 
     await expect(
@@ -163,26 +165,29 @@ ddescribe('RESTOCK intake coordinator (real PostgreSQL)', () => {
     expect(row?.post_state).toBe('RECEIPT_RECORDED');
     expect(row?.backend_decision_id).toBe(DECISION);
     expect(row?.receipt_recorded_at).toBeInstanceOf(Date);
-    expect(client.submitRestockIntake).toHaveBeenCalledTimes(1);
-    expect(client.submitRestockIntake).toHaveBeenCalledWith(i);
+    expect(client.createRestockRequest).toHaveBeenCalledTimes(1);
+    expect(client.createRestockRequest).toHaveBeenCalledWith(
+      i,
+      expect.any(Object),
+    );
 
     await expect(
       service.coordinate({ senderId: SENDER, intake: i }),
     ).resolves.toEqual({ decision: 'existing', historicalPollId: DECISION });
-    expect(client.submitRestockIntake).toHaveBeenCalledTimes(1);
+    expect(client.createRestockRequest).toHaveBeenCalledTimes(1);
     expect((await ledgerRow())?.backend_decision_id).toBe(DECISION);
   });
 
   it('posts at most once for concurrent identical calls', async () => {
     const i = intake();
-    client.submitRestockIntake.mockResolvedValue(receiptFor(i));
+    client.createRestockRequest.mockResolvedValue(receiptFor(i));
     const service = serviceWith();
 
     const [a, b] = await Promise.all([
       service.coordinate({ senderId: SENDER, intake: i }),
       service.coordinate({ senderId: SENDER, intake: i }),
     ]);
-    expect(client.submitRestockIntake).toHaveBeenCalledTimes(1);
+    expect(client.createRestockRequest).toHaveBeenCalledTimes(1);
     expect([a, b].filter((o) => o.decision === 'recorded')).toHaveLength(1);
     const loser = [a, b].find((o) => o.decision !== 'recorded');
     expect(['hold', 'existing']).toContain(loser?.decision);
@@ -192,7 +197,7 @@ ddescribe('RESTOCK intake coordinator (real PostgreSQL)', () => {
   it('holds a durable UNKNOWN after a POST timeout or malformed receipt', async () => {
     const service = serviceWith();
     const timedOut = intake();
-    client.submitRestockIntake.mockRejectedValueOnce(new Error('timeout'));
+    client.createRestockRequest.mockRejectedValueOnce(new Error('timeout'));
     await expect(
       service.coordinate({ senderId: SENDER, intake: timedOut }),
     ).resolves.toEqual({ decision: 'hold', reason: 'unknown_hold' });
@@ -200,13 +205,13 @@ ddescribe('RESTOCK intake coordinator (real PostgreSQL)', () => {
     await expect(
       service.coordinate({ senderId: SENDER, intake: timedOut }),
     ).resolves.toEqual({ decision: 'hold', reason: 'unknown_hold' });
-    expect(client.submitRestockIntake).toHaveBeenCalledTimes(1);
+    expect(client.createRestockRequest).toHaveBeenCalledTimes(1);
 
     const malformed = intake({
       sourceRequestId: OTHER_SOURCE,
       productId: OTHER_PRODUCT,
     });
-    client.submitRestockIntake.mockResolvedValueOnce({
+    client.createRestockRequest.mockResolvedValueOnce({
       ...receiptFor(malformed),
       status: 'RESOLVED',
     } as unknown as RestockIntakeReceipt);
@@ -214,12 +219,12 @@ ddescribe('RESTOCK intake coordinator (real PostgreSQL)', () => {
       service.coordinate({ senderId: OTHER, intake: malformed }),
     ).resolves.toEqual({ decision: 'hold', reason: 'unknown_hold' });
     expect((await ledgerRow(OTHER, OTHER_SOURCE))?.post_state).toBe('UNKNOWN');
-    expect(client.submitRestockIntake).toHaveBeenCalledTimes(2);
+    expect(client.createRestockRequest).toHaveBeenCalledTimes(2);
   });
 
   it('returns existing only when an ambiguous commit is durably recorded', async () => {
     const i = intake();
-    client.submitRestockIntake.mockResolvedValue(receiptFor(i));
+    client.createRestockRequest.mockResolvedValue(receiptFor(i));
     const ambiguous = new WrappingLedger(ledger, async (inner, input) => {
       await inner.recordReceipt(input);
       throw new Error('ambiguous commit after the DB write');
@@ -230,12 +235,12 @@ ddescribe('RESTOCK intake coordinator (real PostgreSQL)', () => {
       service.coordinate({ senderId: SENDER, intake: i }),
     ).resolves.toEqual({ decision: 'existing', historicalPollId: DECISION });
     expect((await ledgerRow())?.backend_decision_id).toBe(DECISION);
-    expect(client.submitRestockIntake).toHaveBeenCalledTimes(1);
+    expect(client.createRestockRequest).toHaveBeenCalledTimes(1);
   });
 
   it('holds record_unconfirmed when the record never committed', async () => {
     const i = intake();
-    client.submitRestockIntake.mockResolvedValue(receiptFor(i));
+    client.createRestockRequest.mockResolvedValue(receiptFor(i));
     const failing = new WrappingLedger(ledger, async () => {
       throw new Error('ambiguous before commit');
     });
@@ -250,7 +255,7 @@ ddescribe('RESTOCK intake coordinator (real PostgreSQL)', () => {
     await expect(
       service.coordinate({ senderId: SENDER, intake: i }),
     ).resolves.toEqual({ decision: 'hold', reason: 'unknown_hold' });
-    expect(client.submitRestockIntake).toHaveBeenCalledTimes(1);
+    expect(client.createRestockRequest).toHaveBeenCalledTimes(1);
   });
 
   // S5: LEGACY_OPS and a RESTOCK subject are different topics and coexist.
@@ -264,12 +269,12 @@ ddescribe('RESTOCK intake coordinator (real PostgreSQL)', () => {
       }),
     ).resolves.toEqual({ action: 'claim', reason: 'single_sender_vacant' });
     const i = intake();
-    client.submitRestockIntake.mockResolvedValue(receiptFor(i));
+    client.createRestockRequest.mockResolvedValue(receiptFor(i));
     const service = serviceWith();
 
     await expect(
       service.coordinate({ senderId: SENDER, intake: i }),
     ).resolves.toMatchObject({ decision: 'recorded' });
-    expect(client.submitRestockIntake).toHaveBeenCalledTimes(1);
+    expect(client.createRestockRequest).toHaveBeenCalledTimes(1);
   });
 });

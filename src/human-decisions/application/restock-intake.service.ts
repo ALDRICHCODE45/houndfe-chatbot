@@ -1,7 +1,7 @@
 /**
  * R3b3-c4 bot-only, INERT RESTOCK intake coordinator. It composes the committed
- * `SharedReservationPort` + `RestockPostLedgerPort` + the `submitRestockIntake`
- * backend seam into ONE ordered attempt: reserve RESTOCK → beginPost → (only on
+ * `SharedReservationPort` + `RestockPostLedgerPort` + the `createRestockRequest`
+ * backend seam (NL T5: `POST /chatbot-api/requests` subtype RESTOCK) into ONE ordered attempt: reserve RESTOCK → beginPost → (only on
  * `authorize_post`) a SINGLE backend POST → strict historical receipt
  * normalization → atomic `recordReceipt`. No DI, route, Meta, or customer send.
  *
@@ -28,6 +28,11 @@ import type {
   ReservationDecision,
   SharedReservationPort,
 } from '../domain/shared-reservation';
+import {
+  buildWrappedRequestEnvelope,
+  restockNeeds,
+  subjectContext,
+} from '../domain/wrapped-request-envelope';
 
 export interface RestockIntakeRequest {
   readonly senderId: string;
@@ -58,11 +63,12 @@ export class RestockIntakeService {
   constructor(
     private readonly reservations: SharedReservationPort,
     private readonly ledger: RestockPostLedgerPort,
-    private readonly client: Pick<ChatbotApiClient, 'submitRestockIntake'>,
+    private readonly client: Pick<ChatbotApiClient, 'createRestockRequest'>,
     private readonly onReceiptRecorded?: (
       senderId: string,
       sourceRequestId: string,
     ) => void,
+    private readonly clock: () => Date = () => new Date(),
   ) {}
 
   async coordinate(
@@ -140,7 +146,21 @@ export class RestockIntakeService {
   ): Promise<RestockIntakeOutcome> {
     let response: unknown;
     try {
-      response = await this.client.submitRestockIntake(intake);
+      // NL T5 (S28): wrapped create through /chatbot-api/requests, linked to
+      // the customer and the conversation, with what the customer needs.
+      const envelope = buildWrappedRequestEnvelope({
+        senderId,
+        now: this.clock(),
+        needs: restockNeeds(intake.productName, intake.requestedQuantity),
+        context: subjectContext(
+          intake.productId,
+          intake.variantId,
+          intake.requestedQuantity,
+        ),
+      });
+      const create = this.client.createRestockRequest;
+      if (typeof create !== 'function') throw new Error('no requests client');
+      response = await create.call(this.client, intake, envelope);
     } catch {
       await this.markUnknownQuietly(senderId, sourceRequestId);
       return { decision: 'hold', reason: 'unknown_hold' };

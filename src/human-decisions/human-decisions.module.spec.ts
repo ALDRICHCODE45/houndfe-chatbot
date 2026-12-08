@@ -120,7 +120,7 @@ const recordedRow = (): Record<string, unknown> => ({
 /** The two ops the coordinator touches; module init must call neither. */
 const fakeClient = {
   getStock: jest.fn(),
-  submitRestockIntake: jest.fn(),
+  createRestockRequest: jest.fn(),
   getRestockDecision: jest.fn(),
 } as unknown as ChatbotApiClient;
 
@@ -144,7 +144,7 @@ const inert = () => {
   expect(fakePool.connect).not.toHaveBeenCalled();
   expect(fakePool.query).not.toHaveBeenCalled();
   expect(fakeClient.getStock).not.toHaveBeenCalled();
-  expect(fakeClient.submitRestockIntake).not.toHaveBeenCalled();
+  expect(fakeClient.createRestockRequest).not.toHaveBeenCalled();
   expect(fakeClient.getRestockDecision).not.toHaveBeenCalled();
 };
 

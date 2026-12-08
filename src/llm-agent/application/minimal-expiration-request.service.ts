@@ -8,6 +8,8 @@ import { CatalogSession } from '../../conversation/domain/catalog-references';
 import { preflightExpirationSubject } from '../../human-decisions/application/expiration-subject-preflight';
 import type { ExpirationPostOrchestrator } from '../../human-decisions/application/expiration-post-orchestrator.service';
 import type { SharedReservationPort } from '../../human-decisions/domain/shared-reservation';
+import { bindExpirationInboundEvent } from '../../human-decisions/domain/expiration-source-identity';
+import { expirationNeeds } from '../../human-decisions/domain/wrapped-request-envelope';
 
 export const MINIMAL_EXPIRATION_SESSION_TTL_MS = 5 * 60 * 1000;
 export const MINIMAL_EXPIRATION_CAUTIOUS_REPLY =
@@ -45,6 +47,20 @@ const unavailable = (): MinimalExpirationOutcome => ({
   kind: 'unavailable',
   reply: MINIMAL_EXPIRATION_CAUTIOUS_REPLY,
 });
+
+/** Trusted catalog label of the grounded subject, or null. */
+function subjectLabel(
+  stock: StockCheckResponse,
+  variantId: string | null,
+): string | null {
+  const name = typeof stock.name === 'string' ? stock.name.trim() : '';
+  if (name === '') return null;
+  if (variantId === null) return name;
+  const variant = stock.variants.find((v) => v.variantId === variantId);
+  const variantName =
+    typeof variant?.name === 'string' ? variant.name.trim() : '';
+  return variantName === '' ? name : `${name} (${variantName})`;
+}
 
 export class MinimalExpirationRequestService {
   private readonly logger = new Logger(MinimalExpirationRequestService.name);
@@ -148,10 +164,19 @@ export class MinimalExpirationRequestService {
         return reject('reservation_not_claimed');
       }
       stage = 'post';
+      // NL T5 (S24a): what the POS request shows besides the customer link.
+      const trigger = bindExpirationInboundEvent(
+        input.inboundEvent,
+        input.senderId,
+      )?.event.messageId;
       const outcome = await this.deps.orchestrator.orchestrateExpirationPost({
         senderId: input.senderId,
         sourceRequestId: intake.sourceRequestId,
         intake,
+        details: {
+          needs: expirationNeeds(subjectLabel(stock, intake.variantId)),
+          ...(trigger === undefined ? {} : { triggerWaMessageId: trigger }),
+        },
       });
       if (outcome.action === 'receipt_recorded') {
         return {

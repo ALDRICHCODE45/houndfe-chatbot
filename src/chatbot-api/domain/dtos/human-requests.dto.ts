@@ -108,6 +108,69 @@ export type CreateHumanRequestInput =
   | CreateWrappedHumanRequestInput;
 
 export const HUMAN_REQUEST_SUMMARY_MAX_LENGTH = 140;
+export const HUMAN_REQUEST_NEEDS_MAX_LENGTH = 1000;
+export const HUMAN_REQUEST_CONVERSATION_REF_MAX_LENGTH = 200;
+
+/**
+ * NL T5 (audit S24a/S28): the optional envelope a wrapped RESTOCK/EXPIRATION
+ * create carries next to its `detail`, so the POS links the request to the
+ * customer and the conversation and shows what the customer needs. Every key
+ * is optional for wrapped subtypes (contract-requests.md field rules).
+ */
+export interface WrappedIntakeEnvelope {
+  customer?: HumanRequestCustomer;
+  conversationRef?: string;
+  lastCustomerMessageAt?: string;
+  /** 1..140 chars; absent → the backend's default label. */
+  summary?: string;
+  /** ≤ 1000 chars, plain text. */
+  needs?: string;
+  context?: HumanRequestContext;
+  triggerWaMessageId?: string;
+}
+
+const WRAPPED_ENVELOPE_KEYS: ReadonlySet<string> = new Set([
+  'customer',
+  'conversationRef',
+  'lastCustomerMessageAt',
+  'summary',
+  'needs',
+  'context',
+  'triggerWaMessageId',
+]);
+
+const boundedText = (value: unknown, max: number): boolean =>
+  typeof value === 'string' && value.trim() !== '' && value.length <= max;
+
+/** Local envelope check (unknown keys, types, documented bounds); the
+ *  backend owns the full validation. */
+export function isWrappedIntakeEnvelope(
+  value: unknown,
+): value is WrappedIntakeEnvelope {
+  if (!isRecord(value)) return false;
+  for (const [key, field] of Object.entries(value)) {
+    if (!WRAPPED_ENVELOPE_KEYS.has(key)) return false;
+    if (field === undefined) continue;
+    if (key === 'customer') {
+      if (
+        !isRecord(field) ||
+        !isText(field.phoneCountryCode) ||
+        !isText(field.phone)
+      )
+        return false;
+    } else if (key === 'context') {
+      if (!isRecord(field)) return false;
+    } else if (key === 'summary') {
+      if (!boundedText(field, HUMAN_REQUEST_SUMMARY_MAX_LENGTH)) return false;
+    } else if (key === 'needs') {
+      if (!boundedText(field, HUMAN_REQUEST_NEEDS_MAX_LENGTH)) return false;
+    } else if (key === 'conversationRef') {
+      if (!boundedText(field, HUMAN_REQUEST_CONVERSATION_REF_MAX_LENGTH))
+        return false;
+    } else if (!isText(field)) return false;
+  }
+  return true;
+}
 
 export interface HumanRequestBusinessHours {
   openNow: boolean;

@@ -286,7 +286,7 @@ ddescribe(
           .useValue({})
           .overrideProvider(CHATBOT_API_CLIENT)
           .useValue({
-            submitRestockIntake: submit,
+            createRestockRequest: submit,
             getRestockDecision: getDecision,
             recordRestockApplicationOutcome: recordOutcome,
           })
