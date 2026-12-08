@@ -1059,4 +1059,70 @@ describe('MinimalRestockRequestService', () => {
       expect(h.coordinate).not.toHaveBeenCalled();
     });
   });
+
+  // S28 / S29a (5): the count the customer stated («quisiera 2») reaches the
+  // POS request through the REAL preflight on both registration paths.
+  describe('S28 requested quantity on the intake (real preflight)', () => {
+    function real() {
+      const coordinate = jest.fn(async () => ({
+        decision: 'recorded',
+        historicalPollId: 'POLL',
+      }));
+      const service = new MinimalRestockRequestService({
+        chatbotApi: { getStock: jest.fn(async () => parent()) } as never,
+        store: { get: jest.fn(async () => null) } as never,
+        restock: {
+          markers: {
+            readForSender: jest.fn(async () => ({
+              legacyRequestPending: false,
+              restockIntentPresent: false,
+            })),
+          },
+          coordinator: { coordinate },
+          recovery: { recover: jest.fn() },
+        } as never,
+      });
+      const intake = () =>
+        (coordinate.mock.calls[0] as unknown as [{ intake: unknown }])[0]
+          .intake as Record<string, unknown>;
+      return { service, coordinate, intake };
+    }
+
+    it('consent path: «quisiera 2» then «sí» sends requestedQuantity 2', async () => {
+      const r = real();
+      const offered = await r.service.prepare(prep({ statedQuantity: 2 }));
+      if (offered.kind !== 'offer') throw new Error('expected an offer');
+      offered.onSent();
+      await expect(
+        r.service.consume({
+          senderId: SENDER,
+          text: 'SÍ',
+          inboundEvent: CONFIRM,
+        }),
+      ).resolves.toEqual(CONFIRMED);
+      expect(r.coordinate).toHaveBeenCalledTimes(1);
+      expect(r.intake()).toMatchObject({
+        productId: PRODUCT,
+        requestedQuantity: 2,
+        observedStockAtRequest: null,
+        stockObservedAt: null,
+      });
+    });
+
+    it('registerAccepted: the accepted «quiero 2» sends requestedQuantity 2', async () => {
+      const r = real();
+      await expect(
+        r.service.registerAccepted(
+          prep({ inboundEvent: CONFIRM, statedQuantity: 2 }),
+        ),
+      ).resolves.toEqual(CONFIRMED);
+      expect(r.intake()).toMatchObject({ requestedQuantity: 2 });
+    });
+
+    it('sends requestedQuantity null when no quantity was stated', async () => {
+      const r = real();
+      await r.service.registerAccepted(prep({ inboundEvent: CONFIRM }));
+      expect(r.intake()).toMatchObject({ requestedQuantity: null });
+    });
+  });
 });

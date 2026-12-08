@@ -16,7 +16,9 @@
  * AFTER marker reads and session identity validation: a `checkStock` signal
  * is not authority for a later POST. The supplied name must match observed
  * identity; intake uses the fresh backend name and ignores supplied source IDs. It
- * sends `requestedQuantity: null`. TIME-OF-CHECK RACE: this fresh GET is NOT
+ * sends `requestedQuantity` only from the caller's `requestedQuantity` (the
+ * count the CUSTOMER stated, S28), never from the model digest; otherwise null.
+ * TIME-OF-CHECK RACE: this fresh GET is NOT
  * atomic with the later reserve/POST, so a shortage can reappear between them;
  * the backend must enforce strict shortage-at-POST if that is required.
  *
@@ -54,6 +56,13 @@ export interface RestockPreflightInput {
   /** The model's `out_of_stock` digest (`productId`, `name`, optionals). */
   readonly digest: unknown;
   readonly restockFeatureEnabled?: unknown;
+  /**
+   * S28 / S29a (5): the unit count the customer stated for this request
+   * (server-parsed, not the model's). An integer 1–999 reaches the intake as
+   * `requestedQuantity`; anything else sends null. The backend echoes it in
+   * the frozen snapshot, which `bindsIntake` compares exactly.
+   */
+  readonly requestedQuantity?: unknown;
 }
 
 export interface RestockPreflightDeps {
@@ -149,17 +158,29 @@ function parseCandidate(digest: unknown): RestockCandidate | null {
   };
 }
 
+/** S28: a customer-stated count, or null (never the available stock). */
+function statedQuantity(value: unknown): number | null {
+  return typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= 1 &&
+    value <= 999
+    ? value
+    : null;
+}
+
 /**
  * Verify the FRESH catalog read against the parsed candidate and build the
  * EXACT ten-key intake from BACKEND values only. `productName` is the backend
- * name and `requestedQuantity` is ALWAYS null (available stock is not a
- * requested quantity); a selected variant must be uniquely out of stock. Any
- * mismatch, malformed shape, or non-out-of-stock reading yields `null`.
+ * name; `requestedQuantity` is the customer-stated count or null (available
+ * stock is never a requested quantity); a selected variant must be uniquely
+ * out of stock. Any mismatch, malformed shape, or non-out-of-stock reading
+ * yields `null`.
  */
 function verifiedIntake(
   stock: StockCheckResponse,
   candidate: RestockCandidate,
   sourceRequestId: string,
+  requestedQuantity: number | null,
 ): RestockIntakeInput | null {
   try {
     if (stock.productId !== candidate.productId) return null;
@@ -211,7 +232,7 @@ function verifiedIntake(
       productName: stock.name,
       variantId: candidate.variantId,
       sku: null,
-      requestedQuantity: null,
+      requestedQuantity,
       observedStockAtRequest: null,
       stockObservedAt: null,
       supersedesDecisionId: null,
@@ -301,7 +322,13 @@ export async function preflightRestockRequest(
     return blocked('catalog_read_failed');
   }
 
-  const intake = verifiedIntake(stock, candidate, sourceRequestId);
+  let requested: number | null;
+  try {
+    requested = statedQuantity(input.requestedQuantity);
+  } catch {
+    requested = null;
+  }
+  const intake = verifiedIntake(stock, candidate, sourceRequestId, requested);
   return intake === null
     ? blocked('catalog_unverified')
     : { route: 'restock', intake };

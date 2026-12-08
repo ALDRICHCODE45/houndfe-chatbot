@@ -188,6 +188,24 @@ describe('preflightRestockRequest', () => {
     ]);
   });
 
+  // S28 / S29a (5): the count the CUSTOMER stated reaches the POS request;
+  // the model's digest quantity stays ignored (shape only).
+  it('carries the customer-stated requestedQuantity into the intake', async () => {
+    const outcome = await ask(deps(), { requestedQuantity: 2 });
+    expect(outcome).toEqual({
+      route: 'restock',
+      intake: { ...INTAKE, requestedQuantity: 2 },
+    });
+  });
+
+  it.each([undefined, null, 0, -1, 1.5, '2', 1000, NaN])(
+    'sends requestedQuantity null for a missing/invalid stated count %p',
+    async (requestedQuantity) => {
+      const outcome = await ask(deps(), { requestedQuantity });
+      expect(outcome).toEqual({ route: 'restock', intake: INTAKE });
+    },
+  );
+
   it('uses fresh backend name rather than the previously grounded name and ignores supplied sourceRequestId', async () => {
     const d = deps();
     const outcome = await ask(d, {
