@@ -38,6 +38,7 @@ import { InMemoryMinimalCatalogSessionStore } from './infrastructure/in-memory-m
 import { AgentRunner } from './application/agent-runner.service';
 import { AppointmentContextReader } from './application/appointment-context.reader';
 import { CustomerStateReader } from './application/customer-state.reader';
+import { ConversationActionsRegistry } from './domain/conversation-actions';
 import {
   ASSISTANT_NOTICE_RECORDER_REF,
   type AssistantNoticeRecorderRef,
@@ -274,6 +275,11 @@ describe('LlmAgentModule integration', () => {
     expect(
       (minimal as unknown as { customerState?: unknown }).customerState,
     ).toBeInstanceOf(CustomerStateReader);
+    // natural-language T3: the late-bound actions holder (talk to human,
+    // appointment change / cancel), the same instance the module exports.
+    expect((minimal as unknown as { actions?: unknown }).actions).toBe(
+      moduleRef.get(ConversationActionsRegistry),
+    );
     // Audit S16: the human-requests holder records the handoff farewell in
     // this agent's session (late-bound at boot).
     expect(

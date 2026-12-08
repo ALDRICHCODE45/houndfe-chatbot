@@ -61,6 +61,23 @@ export function minimalReceiptInReviewReply(folio: string | null): string {
   return `Ya recibimos su comprobante ${order} y lo estamos revisando; no hace falta que vuelva a pagar. Le aviso en cuanto quede confirmado.`;
 }
 /**
+ * natural-language T3 (S3): «ya pagué» typed while the placed order is
+ * unpaid and no receipt is in review: ask for the receipt photo, as the
+ * payment step does.
+ */
+export function minimalReportedPaymentReply(folio: string | null): string {
+  const order = folio === null ? '' : ` del pedido ${folio}`;
+  return `Gracias. Para confirmar su pago${order}, envíe aquí la foto de su comprobante de transferencia.`;
+}
+/**
+ * natural-language T3 (S3): «ya pagué» for an order held to pay in store:
+ * the store records a payment at the counter; a transfer needs the photo.
+ */
+export function minimalHeldReportedPaymentReply(folio: string | null): string {
+  const order = folio === null ? 'Su pedido' : `Su pedido ${folio}`;
+  return `${order} está apartado para pagar en tienda; el pago en caja lo registra el equipo. Si pagó por transferencia, envíe aquí la foto de su comprobante de transferencia.`;
+}
+/**
  * Audit S23a: the payment step a team answer ends with while the placed
  * order is unpaid (usted base; tú via the customer-style pairs).
  */
@@ -305,6 +322,25 @@ export class MinimalPaymentService {
     return (await this.receiptInReview(senderId, sale))
       ? { reply: minimalReceiptInReviewReply(sale.folio) }
       : null;
+  }
+
+  /**
+   * natural-language T3 (S3): the customer says they already paid. Answered
+   * from the placed order's state, never claimed: paid → it is paid; a
+   * receipt in review → the in-review text; held to pay in store → the store
+   * records it (a transfer still needs the photo); otherwise the receipt
+   * photo, as the payment step asks. `null`: no placed order.
+   */
+  async reportedPayment(senderId: string): Promise<MinimalPaymentReply | null> {
+    const sale = (await this.read(senderId))?.cart.placedSale;
+    if (sale === undefined) return null;
+    if (sale.paid === true)
+      return { reply: MINIMAL_PAYMENT_ALREADY_PAID_REPLY };
+    if (await this.receiptInReview(senderId, sale))
+      return { reply: minimalReceiptInReviewReply(sale.folio) };
+    if (sale.pickup?.held === true)
+      return { reply: minimalHeldReportedPaymentReply(sale.folio) };
+    return { reply: minimalReportedPaymentReply(sale.folio) };
   }
 
   /**

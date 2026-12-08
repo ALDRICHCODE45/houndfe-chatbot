@@ -523,3 +523,46 @@ describe('button ids', () => {
     });
   });
 });
+
+describe('natural-language T3: requestConfirm (the model understood a yes)', () => {
+  it('the only RESERVED backorder: the same outcome as the confirm tap', async () => {
+    const h = setup();
+    const byTap = await setup().tap('backorder_confirm');
+    await expect(h.service.requestConfirm(BO_SENDER, null)).resolves.toEqual(
+      byTap,
+    );
+  });
+
+  it('several reserved: «several» without a folio, the named one with it', async () => {
+    const second = reservedBackorder({ id: BO_ID_2, folio: 'BO-000013' });
+    const h = setup([reservedBackorder(), second]);
+    await expect(h.service.requestConfirm(BO_SENDER, null)).resolves.toBe(
+      'several',
+    );
+    await expect(
+      h.service.requestConfirm(BO_SENDER, 'BO-000013'),
+    ).resolves.toEqual({ kind: 'add', backorder: second });
+  });
+
+  it('nothing reserved, a folio that is not reserved or an unusable sender: «none»', async () => {
+    const waiting = reservedBackorder({ status: 'WAITING' });
+    await expect(
+      setup([waiting]).service.requestConfirm(BO_SENDER, null),
+    ).resolves.toBe('none');
+    await expect(
+      setup().service.requestConfirm(BO_SENDER, 'BO-999999'),
+    ).resolves.toBe('none');
+    await expect(
+      setup().service.requestConfirm('not-a-phone', null),
+    ).resolves.toBe('none');
+  });
+
+  it('an unreadable list: the honest failed copy, nothing added', async () => {
+    jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const h = setup();
+    h.client.listBackorders.mockRejectedValueOnce(new Error('down'));
+    const turn = await h.service.requestConfirm(BO_SENDER, null);
+    expect(turn).toMatchObject({ kind: 'reply' });
+    jest.restoreAllMocks();
+  });
+});

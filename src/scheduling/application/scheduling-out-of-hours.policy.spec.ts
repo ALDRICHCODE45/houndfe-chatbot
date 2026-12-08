@@ -30,6 +30,9 @@ import { TALK_TO_HUMAN_OUT_OF_HOURS_FALLBACK_REPLY } from '../../whatsapp/domain
 import {
   alreadyBookedText,
   bookedOutOfWindowText,
+  cancelConfirmButtons,
+  cancelConfirmText,
+  rescheduleOfferText,
   bookedText,
   noSlotsText,
   notUnderstoodText,
@@ -1683,5 +1686,86 @@ describe('offer shape (documented state)', () => {
         'unclearCount',
       ].sort(),
     );
+  });
+});
+
+describe('natural-language T3: appointment actions requested by the model', () => {
+  beforeEach(() => {
+    jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  const APPOINTMENT = {
+    requestId: 'req-77',
+    subtype: 'TALK_TO_HUMAN',
+    scheduledFor: '2026-11-13T17:00:00.000Z',
+    scheduleVersion: 1,
+    timeZone: ZONE,
+    rescheduleCount: 0,
+  } as const;
+  const request = reply('¿lo podemos mover para la tarde?', 'wamid.M1');
+
+  it('requestAppointmentChange delegates to the appointment intents: the reschedule slot list', async () => {
+    const h = setup();
+    await h.state.bookAppointment(SENDER, APPOINTMENT);
+    await expect(h.policy.requestAppointmentChange(request)).resolves.toEqual({
+      kind: 'reply',
+      text: rescheduleOfferText(THREE.map((slot) => label(slot.startsAt))),
+      list: slotList(THREE.map((slot) => label(slot.startsAt))),
+    });
+    expect((await h.state.read(SENDER)).offer).toMatchObject({
+      rescheduleRequestId: 'req-77',
+    });
+  });
+
+  it('requestAppointmentCancel asks the confirmation (no cancel call)', async () => {
+    const h = setup();
+    await h.state.bookAppointment(SENDER, APPOINTMENT);
+    await expect(h.policy.requestAppointmentCancel(request)).resolves.toEqual({
+      kind: 'reply',
+      text: cancelConfirmText(label(APPOINTMENT.scheduledFor)),
+      buttons: cancelConfirmButtons('req-77'),
+    });
+    expect(h.cancelHumanRequest).not.toHaveBeenCalled();
+  });
+
+  it('no appointment: pass for both', async () => {
+    const h = setup();
+    await expect(h.policy.requestAppointmentChange(request)).resolves.toEqual({
+      kind: 'pass',
+    });
+    await expect(h.policy.requestAppointmentCancel(request)).resolves.toEqual({
+      kind: 'pass',
+    });
+  });
+
+  it('a failing state read is a pass, never a throw', async () => {
+    const h = setup();
+    jest.spyOn(h.state, 'read').mockRejectedValue(new Error('db down'));
+    await expect(h.policy.requestAppointmentChange(request)).resolves.toEqual({
+      kind: 'pass',
+    });
+  });
+
+  it('without the appointment intents both are a pass', async () => {
+    const h = setup();
+    await h.state.bookAppointment(SENDER, APPOINTMENT);
+    const bare = new SchedulingOutOfHoursPolicy({
+      scheduling: { listSlots: h.listSlots },
+      requests: { createHumanRequest: h.createHumanRequest },
+      state: h.state,
+      team: { requestTalkToHuman: h.requestTalkToHuman },
+      registry: {
+        recordOpenRequest: h.recordOpenRequest,
+        getRequest: h.getRequest,
+      },
+    });
+    await expect(bare.requestAppointmentChange(request)).resolves.toEqual({
+      kind: 'pass',
+    });
+    await expect(bare.requestAppointmentCancel(request)).resolves.toEqual({
+      kind: 'pass',
+    });
   });
 });

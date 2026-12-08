@@ -186,6 +186,37 @@ export class MinimalBackorderManageService {
   }
 
   /**
+   * natural-language T3 (S3): the model understood a cancel request the
+   * classifier missed. Same path as an explicit cancel request: the
+   * customer's active backorders, then the ONE confirmation question (or the
+   * pick among several; a named `folio` of an active one asks about it).
+   * Never cancels by itself. `null`: no active backorder (or an unusable
+   * sender), so nothing was asked.
+   */
+  async requestCancel(
+    senderId: string,
+    folio: string | null,
+  ): Promise<MinimalBackorderManageTurn | null> {
+    const phone = parseMexicanWhatsAppPhone(senderId);
+    if (phone === null) return null;
+    // A new question replaces any older one.
+    this.pending.delete(senderId);
+    const active = await this.listActive(phone);
+    if (active === null) return this.reply(BACKORDER_CANCEL_FAILED_REPLY);
+    if (active.length === 0) return null;
+    const named =
+      folio === null
+        ? undefined
+        : active.find(
+            (item) => item.folio.toUpperCase() === folio.toUpperCase(),
+          );
+    if (named !== undefined) return this.ask(senderId, named);
+    return active.length === 1
+      ? this.ask(senderId, active[0])
+      : this.askWhich(senderId, active);
+  }
+
+  /**
    * S4(b): the cancel question (or the pick) is waiting for its answer, so a
    * typed yes belongs to it, not to a kept backorder offer.
    */

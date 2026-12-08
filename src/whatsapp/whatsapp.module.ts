@@ -34,10 +34,22 @@ import { PostgresWebhookDedupStore } from './infrastructure/postgres-webhook-ded
 import { WebhookController } from './presentation/webhook.controller';
 import { SignatureGuard } from './presentation/signature.guard';
 import { WhatsappSenderModule } from './whatsapp-sender.module';
+import { conversationActionsFor } from './application/conversation-actions';
+import {
+  OUT_OF_HOURS_POLICY,
+  type OutOfHoursPolicy,
+} from './domain/out-of-hours-policy';
+import { HumanRequestCreateService } from '../human-requests/application/human-request-create.service';
+import { ConversationActionsRegistry } from '../llm-agent/domain/conversation-actions';
 
 /** Marker provider that wires the receipt-in-review read (retest S3). */
 export const RECEIPT_REVIEW_STATUS_WIRING = Symbol(
   'RECEIPT_REVIEW_STATUS_WIRING',
+);
+
+/** Marker provider that wires the agent's action tools (natural-language T3). */
+export const CONVERSATION_ACTIONS_WIRING = Symbol(
+  'CONVERSATION_ACTIONS_WIRING',
 );
 
 /**
@@ -93,6 +105,30 @@ export const RECEIPT_REVIEW_STATUS_WIRING = Symbol(
         receipts: ReceiptReviewStatusPort,
       ): true => {
         registry.register(receipts);
+        return true;
+      },
+    },
+    {
+      // natural-language T3 (S3): this module holds the talk-to-human path
+      // and the scheduling policy, so it registers them as the agent's
+      // action tools (same services as the deterministic routes; no cycle).
+      provide: CONVERSATION_ACTIONS_WIRING,
+      inject: [
+        ConversationActionsRegistry,
+        HumanRequestCreateService,
+        { token: OUT_OF_HOURS_POLICY, optional: true },
+      ],
+      useFactory: (
+        registry: ConversationActionsRegistry,
+        team: HumanRequestCreateService,
+        policy: OutOfHoursPolicy | undefined,
+      ): true => {
+        registry.register(
+          conversationActionsFor({
+            team,
+            ...(policy === undefined || policy === null ? {} : { policy }),
+          }),
+        );
         return true;
       },
     },

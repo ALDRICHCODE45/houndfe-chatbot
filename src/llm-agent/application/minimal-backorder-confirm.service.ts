@@ -135,6 +135,45 @@ export class MinimalBackorderConfirmService {
     return reserved.length === 1 ? this.confirm(phone, reserved[0].id) : null;
   }
 
+  /**
+   * natural-language T3 (S3): the model understood a confirmation the bare
+   * yes rule missed. The SAME confirm as the notice's [Confirmar pedido] tap
+   * (`GET :id` + own-list check, the honest answer when it is not RESERVED),
+   * for the customer's only RESERVED backorder or the named `folio`.
+   * `none`: nothing reserved (or that folio is not reserved / an unusable
+   * sender); `several`: more than one reserved and no folio says which.
+   */
+  async requestConfirm(
+    senderId: string,
+    folio: string | null,
+  ): Promise<MinimalBackorderConfirmTurn | 'none' | 'several'> {
+    const phone = parseMexicanWhatsAppPhone(senderId);
+    if (phone === null) return 'none';
+    let reserved: BackorderBot[];
+    try {
+      reserved = (
+        await this.deps.backorders.listBackorders({
+          ...phone,
+          status: 'RESERVED',
+        })
+      ).filter((backorder) => backorder.status === 'RESERVED');
+    } catch (error) {
+      this.logFailure('confirm list', error);
+      return this.reply(BACKORDER_CONFIRM_FAILED_REPLY);
+    }
+    const named =
+      folio === null
+        ? undefined
+        : reserved.find(
+            (item) => item.folio.toUpperCase() === folio.toUpperCase(),
+          );
+    if (named !== undefined) return this.confirm(phone, named.id);
+    if (folio !== null || reserved.length === 0) return 'none';
+    return reserved.length === 1
+      ? this.confirm(phone, reserved[0].id)
+      : 'several';
+  }
+
   private reply(
     reply: string,
     interactive?: CustomerReplyInteractive,

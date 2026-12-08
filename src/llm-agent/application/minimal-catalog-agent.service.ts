@@ -152,6 +152,21 @@ import {
 import { AppointmentContextReader } from './appointment-context.reader';
 import { CustomerStateReader } from './customer-state.reader';
 import {
+  ACTION_TOOLS_RULE,
+  CANCEL_APPOINTMENT_RULE,
+  CANCEL_BACKORDER_RULE,
+  CHANGE_APPOINTMENT_RULE,
+  CONFIRM_BACKORDER_RULE,
+  PAY_IN_STORE_RULE,
+  REPORT_PAYMENT_RULE,
+  TALK_TO_HUMAN_RULE,
+} from '../domain/action-tools';
+import {
+  ConversationActionsRegistry,
+  type ConversationActionReply,
+  type ConversationActionsPort,
+} from '../domain/conversation-actions';
+import {
   CUSTOMER_STATE_RULE,
   customerStateContext,
   myOrdersReply,
@@ -1004,6 +1019,34 @@ type ExpirationReply = { attempted: boolean; value: string | null };
  * (snapshot and getMyOrders share it) and the server-owned status answer.
  */
 type CustomerStateRun = { state: CustomerState; value: string | null };
+
+/**
+ * natural-language T3 (S3): the one action of this run. `value` is the
+ * server-owned decision the action's deterministic path produced (already
+ * styled and recorded); the run returns it instead of the model text.
+ */
+type ActionRun = {
+  attempted: boolean;
+  value: MinimalCatalogAgentDecision | null;
+};
+
+/** natural-language T3: each action tool's prompt rule. */
+const ACTION_TOOL_RULES: Readonly<Record<string, string>> = Object.freeze({
+  cancelMyBackorder: CANCEL_BACKORDER_RULE,
+  confirmMyBackorder: CONFIRM_BACKORDER_RULE,
+  talkToHuman: TALK_TO_HUMAN_RULE,
+  changeAppointment: CHANGE_APPOINTMENT_RULE,
+  cancelAppointment: CANCEL_APPOINTMENT_RULE,
+  choosePayInStore: PAY_IN_STORE_RULE,
+  reportPayment: REPORT_PAYMENT_RULE,
+});
+
+/** A backorder folio as the customer may write it («BO-000012»). */
+const BACKORDER_FOLIO_INPUT = z
+  .string()
+  .trim()
+  .regex(/^BO-\d{1,12}$/i)
+  .nullable();
 
 /** T2: with getMyOrders, the order status is no longer «say there is none». */
 const REORDER_STATUS_TAIL =
@@ -1870,6 +1913,12 @@ export class MinimalCatalogAgentService
     @Optional()
     @Inject(CustomerStateReader)
     private readonly customerState?: Pick<CustomerStateReader, 'read'>,
+    // natural-language T3 (S3): talk to a person and change / cancel the
+    // appointment, registered late by the composition root; optional only as
+    // a test seam (without a registered hook its tool is not offered).
+    @Optional()
+    @Inject(ConversationActionsRegistry)
+    private readonly actions?: Pick<ConversationActionsRegistry, 'port'>,
   ) {
     const llm = config.get<{
       model: string;
@@ -3318,6 +3367,20 @@ export class MinimalCatalogAgentService
       return null;
     }
     if (turn === null) return null;
+    return this.presentBackorderManageTurn(input, turn);
+  }
+
+  /**
+   * Restock backorder S8: a manage turn as the customer gets it (styled,
+   * recorded, buttons kept). Shared by the deterministic route and the
+   * natural-language T3 cancelMyBackorder tool.
+   */
+  private presentBackorderManageTurn(
+    input: { senderId: string; text: string },
+    turn: NonNullable<
+      Awaited<ReturnType<MinimalBackorderManageService['handle']>>
+    >,
+  ): MinimalCatalogAgentDecision {
     this.order?.dismiss(input.senderId);
     const style = this.customerStyle(input.senderId, input.text);
     const reply = applyCustomerStyle(
@@ -3391,6 +3454,21 @@ export class MinimalCatalogAgentService
       return null;
     }
     if (turn === null) return null;
+    return this.presentBackorderConfirmTurn(input, turn);
+  }
+
+  /**
+   * Restock backorder S6: a confirm turn as the customer gets it (a verified
+   * confirmation becomes the cart line and the normal checkout). Shared by
+   * the deterministic route and the natural-language T3 confirmMyBackorder
+   * tool.
+   */
+  private async presentBackorderConfirmTurn(
+    input: { senderId: string; text: string; inboundEvent?: unknown },
+    turn: NonNullable<
+      Awaited<ReturnType<MinimalBackorderConfirmService['handle']>>
+    >,
+  ): Promise<MinimalCatalogAgentDecision> {
     this.order?.dismiss(input.senderId);
     if (turn.kind === 'add')
       return this.acceptBackorderConfirm(input, turn.backorder);
@@ -4138,6 +4216,22 @@ export class MinimalCatalogAgentService
             stateRun.state,
             this.pendingBackorderOffer(input.senderId),
           ) + CUSTOMER_STATE_RULE;
+    // natural-language T3 (S3): the action tools this run offers (each only
+    // with its service wired) and their prompt rules; one action per run.
+    const actionRun: ActionRun = { attempted: false, value: null };
+    const actionTools = await this.actionTools(
+      input,
+      actionRun,
+      placed,
+      appointmentContext !== '',
+      traceId,
+    );
+    const actionNames = Object.keys(actionTools);
+    const actionSection =
+      actionNames.length === 0
+        ? ''
+        : ACTION_TOOLS_RULE +
+          actionNames.map((name) => ACTION_TOOL_RULES[name] ?? '').join('');
     // T4c-2a P2: asked only with 2+ known pets, pets loaded this turn, and
     // no pet already chosen for this request.
     const petChoiceRun: PetChoiceRun | null =
@@ -4312,6 +4406,7 @@ export class MinimalCatalogAgentService
         restockOfferContext +
         appointmentContext +
         customerStateSection +
+        actionSection +
         '\n\n' +
         customerStyleDirective(style),
       messages: [
@@ -4368,6 +4463,7 @@ export class MinimalCatalogAgentService
           complementRun,
           traceId,
         ),
+        ...actionTools,
       },
       stopWhen: stepCountIs(this.maxSteps),
       // S3 (cost protection): every production call is output-capped.
@@ -4417,6 +4513,10 @@ export class MinimalCatalogAgentService
         'agent_retry',
       );
     }
+    // natural-language T3 (S3): an action tool ran its deterministic path,
+    // which already styled and recorded the reply: that reply is the answer
+    // (model text never states an action outcome of its own).
+    if (actionRun.value !== null) return actionRun.value;
     // T2-fix J2/J3/J5: the store part of this run (the branch block and its
     // pin, or the fixed unavailable line). T2-fix-2 K5: every reply below
     // leaves through `finish`, the ONE step that composes the store part
@@ -5305,6 +5405,252 @@ export class MinimalCatalogAgentService
         },
       }),
     };
+  }
+
+  /**
+   * natural-language T3 (S1/S3): the model's action tools. Each one calls
+   * the SAME server path the deterministic route or button uses (same
+   * validations, idempotency, confirmation step and copy); the reply is
+   * server-owned (like askTeam): the model only decides to ask. A tool is
+   * offered only when its service is wired (and, for the appointment, an
+   * open appointment exists; for pay in store, the order offers it). One
+   * action per run: a second call is refused.
+   */
+  private async actionTools(
+    input: {
+      senderId: string;
+      text: string;
+      inboundEvent?: unknown;
+      inboundAt?: string;
+    },
+    run: ActionRun,
+    placed: Awaited<ReturnType<MinimalPaymentService['placedSale']>>,
+    appointmentOpen: boolean,
+    traceId: string,
+  ): Promise<ToolSet> {
+    const { senderId } = input;
+    const act = async (
+      name: string,
+      perform: () => Promise<MinimalCatalogAgentDecision | string>,
+    ) => {
+      if (run.attempted) return toolError('action_settled');
+      run.attempted = true;
+      let outcome: MinimalCatalogAgentDecision | string;
+      try {
+        outcome = await perform();
+      } catch (error) {
+        this.logger.warn(
+          `action ${name} failed: ${error instanceof Error ? error.name : 'unknown'}`,
+        );
+        outcome = 'action_unavailable';
+      }
+      traceLog(
+        this.logger,
+        `minimal_catalog tool ${name} result=${typeof outcome === 'string' ? outcome : 'presented'} trace=${traceId}`,
+      );
+      if (typeof outcome === 'string') return toolError(outcome);
+      run.value = outcome;
+      return {
+        ok: true as const,
+        presentedByApplication: true as const,
+        answer: outcome.reply,
+      };
+    };
+    const tools: ToolSet = {};
+    const manage = this.backorderManage;
+    if (manage !== undefined)
+      tools.cancelMyBackorder = tool({
+        description:
+          'Pide cancelar un pedido apartado o por reposición de este cliente. ' +
+          'La aplicación le pregunta al cliente si lo cancela (con botones); ' +
+          'nunca lo cancela directo. folio: el folio BO- que dijo el cliente, ' +
+          'o null.',
+        inputSchema: z.strictObject({ folio: BACKORDER_FOLIO_INPUT }),
+        execute: ({ folio }) =>
+          act('cancelMyBackorder', async () => {
+            const turn = await manage.requestCancel(senderId, folio);
+            return turn === null
+              ? 'no_active_backorder'
+              : this.presentBackorderManageTurn(input, turn);
+          }),
+      });
+    const confirm = this.backorderConfirm;
+    if (confirm !== undefined)
+      tools.confirmMyBackorder = tool({
+        description:
+          'Confirma que el cliente sí quiere su pedido apartado que ya llegó ' +
+          '(apartado para él). La aplicación lo verifica, lo agrega al ' +
+          'carrito y sigue con la compra. folio: el folio BO- que dijo el ' +
+          'cliente, o null.',
+        inputSchema: z.strictObject({ folio: BACKORDER_FOLIO_INPUT }),
+        execute: ({ folio }) =>
+          act('confirmMyBackorder', async () => {
+            const turn = await confirm.requestConfirm(senderId, folio);
+            if (turn === 'none') return 'no_reserved_backorder';
+            if (turn === 'several')
+              return 'several_reserved_backorders_ask_which_folio';
+            return this.presentBackorderConfirmTurn(input, turn);
+          }),
+      });
+    const port: ConversationActionsPort | null = this.actions?.port() ?? null;
+    const trigger = this.paymentTrigger(input);
+    const talk = port?.talkToHuman?.bind(port);
+    if (talk !== undefined)
+      tools.talkToHuman = tool({
+        description:
+          'Pide que una persona del equipo atienda al cliente por este chat. ' +
+          'La aplicación registra la solicitud y le responde al cliente. No ' +
+          'acepta argumentos.',
+        inputSchema: z.strictObject({}),
+        execute: () =>
+          act('talkToHuman', async () => {
+            const reply = await talk({
+              senderId,
+              text: input.text,
+              ...trigger,
+            });
+            return reply === null
+              ? 'not_registered'
+              : this.presentActionReply(input, reply);
+          }),
+      });
+    const appointmentInput = {
+      senderId,
+      text: input.text,
+      inboundAt: input.inboundAt ?? null,
+      messageId: trigger.triggerWaMessageId ?? '',
+    };
+    const change = port?.changeAppointment?.bind(port);
+    if (appointmentOpen && change !== undefined)
+      tools.changeAppointment = tool({
+        description:
+          'Pide cambiar la cita abierta del cliente a otro horario. La ' +
+          'aplicación le muestra los horarios libres. No acepta argumentos.',
+        inputSchema: z.strictObject({}),
+        execute: () =>
+          act('changeAppointment', async () => {
+            const reply = await change(appointmentInput);
+            return reply === null
+              ? 'appointment_change_unavailable'
+              : this.presentActionReply(input, reply);
+          }),
+      });
+    const cancel = port?.cancelAppointment?.bind(port);
+    if (appointmentOpen && cancel !== undefined)
+      tools.cancelAppointment = tool({
+        description:
+          'Pide cancelar la cita abierta del cliente. La aplicación le ' +
+          'pregunta si la cancela (con botones); nunca la cancela directo. ' +
+          'No acepta argumentos.',
+        inputSchema: z.strictObject({}),
+        execute: () =>
+          act('cancelAppointment', async () => {
+            const reply = await cancel(appointmentInput);
+            return reply === null
+              ? 'appointment_cancel_unavailable'
+              : this.presentActionReply(input, reply);
+          }),
+      });
+    const payment = this.payment;
+    if (payment !== undefined && placed !== null && placed.paid !== true) {
+      // Fails closed: an unreadable offer never breaks the turn (no tool).
+      let inStore = false;
+      try {
+        inStore = (await payment.offeredMethods(senderId)).some(
+          (method) => method.id === PAY_IN_STORE_METHOD.id,
+        );
+      } catch {
+        inStore = false;
+      }
+      if (inStore)
+        tools.choosePayInStore = tool({
+          description:
+            'El cliente elige pagar su pedido registrado al recogerlo en la ' +
+            'tienda (como el botón «Pagar en tienda»). La aplicación lo ' +
+            'aparta y le dice hasta cuándo. No acepta argumentos.',
+          inputSchema: z.strictObject({}),
+          execute: () =>
+            act('choosePayInStore', async () => {
+              const decision = await this.sendPayInStore(input, placed.saleId);
+              return decision ?? 'pay_in_store_not_offered';
+            }),
+        });
+    }
+    if (payment !== undefined && placed !== null)
+      tools.reportPayment = tool({
+        description:
+          'El cliente dice que ya pagó su pedido registrado. La aplicación ' +
+          'le responde según el estado real (pagado, comprobante en revisión ' +
+          'o le pide la foto del comprobante). No acepta argumentos.',
+        inputSchema: z.strictObject({}),
+        execute: () =>
+          act('reportPayment', async () => {
+            const result = await payment.reportedPayment(senderId);
+            return result === null
+              ? 'no_placed_order'
+              : this.presentServerReply(input, result.reply);
+          }),
+      });
+    return tools;
+  }
+
+  /**
+   * natural-language T3: a talk-to-human / scheduling answer as the
+   * dispatcher sends it (usted copy styled; the slot list or the reply
+   * buttons as the interactive part), recorded as this turn.
+   */
+  private presentActionReply(
+    input: { senderId: string; text: string },
+    answer: ConversationActionReply,
+  ): MinimalCatalogAgentDecision {
+    const style = this.customerStyle(input.senderId, input.text);
+    const decision = this.presentServerReply(input, answer.text);
+    if (answer.list !== undefined)
+      return {
+        ...decision,
+        interactive: {
+          type: 'list',
+          buttonText: applyCustomerStyle(answer.list.buttonText, style),
+          rows: answer.list.rows.map((row) => ({
+            id: row.id,
+            title: applyCustomerStyle(row.title, style),
+            description: applyCustomerStyle(row.description, style),
+          })),
+        },
+      };
+    if (answer.buttons !== undefined)
+      return {
+        ...decision,
+        interactive: {
+          type: 'buttons',
+          buttons: answer.buttons.buttons.map((button) => ({
+            id: button.id,
+            title: applyCustomerRegister(button.title, style),
+          })),
+        },
+      };
+    return decision;
+  }
+
+  /** natural-language T3: a fixed usted reply, styled and recorded. */
+  private presentServerReply(
+    input: { senderId: string; text: string },
+    text: string,
+  ): MinimalCatalogAgentDecision {
+    this.order?.dismiss(input.senderId);
+    const reply = applyCustomerStyle(
+      text,
+      this.customerStyle(input.senderId, input.text),
+    );
+    this.recordTurn(
+      input.senderId,
+      [
+        { role: 'user', content: input.text },
+        { role: 'assistant', content: reply },
+      ],
+      [],
+    );
+    return this.decision({ reply });
   }
 
   /** S1: the model tool that remembers facts the customer gave about a pet. */

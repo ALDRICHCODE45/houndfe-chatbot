@@ -142,6 +142,14 @@ export interface OutOfHoursPolicy {
   outOfHoursReply(context: OutOfHoursContext): Promise<string>;
   planAsk?(context: AskContext): Promise<AskPlan>;
   handleReply?(context: ReplyContext): Promise<ReplyOutcome>;
+  /**
+   * natural-language T3 (S3): the LLM agent understood a change / cancel of
+   * the open appointment that the anchored matchers missed. Change: the
+   * same reschedule flow (slot list); cancel: the confirmation question,
+   * never a direct cancel. `pass` when nothing may be said.
+   */
+  requestAppointmentChange?(context: ReplyContext): Promise<ReplyOutcome>;
+  requestAppointmentCancel?(context: ReplyContext): Promise<ReplyOutcome>;
 }
 
 export const OUT_OF_HOURS_POLICY = Symbol('OUT_OF_HOURS_POLICY');

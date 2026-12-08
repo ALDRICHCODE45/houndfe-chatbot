@@ -618,3 +618,35 @@ describe('S4c: generic wording needs a single open backorder', () => {
     ).toContain('Tiene varios pedidos por reposición:');
   });
 });
+
+describe('natural-language T3: requestCancel (the model understood a cancel)', () => {
+  it('asks the same single question with its buttons and cancels nothing; a typed yes then cancels', async () => {
+    const w = world();
+    const asked = await w.service.requestCancel(SENDER, null);
+    expect(asked).toEqual(await world().say('cancela lo que aparté'));
+    expect(replyOf(asked)).toBe(QUESTION);
+    expect(w.client.cancelBackorder).not.toHaveBeenCalled();
+    expect(replyOf(await w.say('sí'))).toBe(CANCELLED);
+    expect(w.client.cancelBackorder).toHaveBeenCalledWith(ID);
+  });
+
+  it('several: the pick; a named folio (any case) asks about that one', async () => {
+    const w = world([backorder(), backorder({ id: ID2, folio: 'BO-000013' })]);
+    expect(replyOf(await w.service.requestCancel(SENDER, null))).toContain(
+      '¿Cuál desea cancelar?',
+    );
+    expect(replyOf(await w.service.requestCancel(SENDER, 'bo-000013'))).toBe(
+      '¿Cancelo su pedido BO-000013 de 2 × Croquetas Adulto 18 kg?',
+    );
+  });
+
+  it('no active backorder or an unusable sender: null; an unreadable list: the failed copy', async () => {
+    expect(await world([]).service.requestCancel(SENDER, null)).toBeNull();
+    expect(await world().service.requestCancel('not-a-phone', null)).toBeNull();
+    const w = world();
+    w.client.listBackorders.mockRejectedValueOnce(apiError(503, null));
+    expect(replyOf(await w.service.requestCancel(SENDER, null))).toBe(
+      'No pude cancelarlo por ahora.',
+    );
+  });
+});
