@@ -1,0 +1,22 @@
+# Natural-language understanding (no command bot)
+Owner request 2026-12-08 after the live audit (audit-fixes.md L43-L44). The model understands the customer; the server executes through the existing safe services. Deterministic routes stay for button taps and replies to a question the bot just asked.
+
+## Specs
+- S1. Owner (verbatim): «no quiero que este chatbot sea un chatbot de comandos y que solo entienda pocas palabras para ciertas cosas, es importantisimo la experiencia de usuario aqui, es lo mas importante de esto diria yo». Any natural phrasing of a supported intent (including greeting + question, e.g. «Hola que tal, quisiera saber el estado de mi pedido apartado.») reaches the same correct answer as the canonical phrasing («¿Cómo va mi pedido apartado?» → «Tu pedido BO-000002 sigue en espera; llega aprox. el 11 de diciembre. Te aviso en cuanto llegue.»). The bot never asks for unrelated data (e.g. a pet name) to answer about the customer's own orders.
+- S2. Owner decision: «Modelo entiende + herramientas». Per turn the model receives a compact snapshot of the customer's open state: active backorders (folio, product, quantity, status, ETA/hold), placed orders (folio, total, payment state, delivery state), open restock requests, the next appointment, and pending offers. Read tools let the model answer status questions about backorders, placed orders/payment/delivery and restock requests from live backend data. No invented status.
+- S3. Action tools for the model, each calling the same server services the deterministic routes use (same validations, idempotency, confirmations): cancel / confirm a backorder, talk to a human (handoff), change / cancel an appointment, choose pay in store, report «ya pagué» (ask for the receipt or report review state).
+- S4. Hijack fixes: (a) «borra mis datos de la tarjeta» / any forget-data request asks for confirmation before deleting the profile and pets; (b) a reply to the backorder offer that is not a clear yes/no/quantity/name (e.g. «sí, ¿y cuándo llega?», «déjame pensarlo») does not consume the offer and the model answers with the offer in context; (c) a generic «¿para cuándo llega mi pedido?» is not answered with the backorder unless the customer means it (explicit backorder mention, or the backorder is the only open order); (d) «¿a qué hora me atienden?» is not answered with the appointment time unless it refers to the appointment; (e) «quiero pagar» / «¿cómo pago?» while a receipt is in review is not forced into the in-review text when it means something else.
+- S5. Owner decision: «Sí, a demanda» — an evaluation with the real model over hundreds of phrasings, run on demand (not in CI), reporting per-intent accuracy. Owner decision: «No, inventá frases realistas» — corpus of realistic Mexican Spanish variations (greetings, typos, no accents, slang, long messages, mixed intents).
+- S6. Restock and expiration team requests carry the customer link and details (audit-fixes S24/S28, T20): the POS no longer shows «Cliente sin vincular» / «El bot no dejó más detalles» for bot requests.
+
+## Tasks
+- T1 [S4] Hijack fixes in deterministic routes. Route: gentle-ai-worker (worktree, parallel with T2). Commit: —
+- T2 [S1, S2] Customer state snapshot per turn + read tools (backorders, placed orders, restock requests). Route: gentle-ai-worker (worktree, parallel with T1). Commit: —
+- T3 [S1, S3] Action tools. Route: gentle-ai-worker (after T2). Commit: —
+- T4 [S1, S5] Paraphrase corpus tests + on-demand live eval. Route: gentle-ai-worker (after T3). Commit: —
+- T5 [S6] Customer link on restock/expiration requests (audit-fixes T20). Route: gentle-ai-worker. Commit: —
+
+## Log
+- L1 (2026-12-08, owner verbatim): «Este tipo de cosas ya no deberian de pasar hermano, hay que hacer una auditoria exahustiva de todo esto porque no quiero que este chatbot sea un chatbot de comandos y que solo entienda pocas palabras para ciertas cosas, es importantisimo la experiencia de usuario aqui, es lo mas importante de esto diria yo, antes de seguir avanzando.. hay que revisar todo esto, platicar la mejor forma de resolverlo, hacer las correcciones necesarias y seguir.» Full live example in audit-fixes.md L43.
+- L2 (2026-12-08): audit findings in audit-fixes.md L44 (routes D1-D17, gaps, hijacks).
+- L3 (2026-12-08): owner decisions: approach «Modelo entiende + herramientas»; start «Las dos en paralelo» (hijacks + context/reads); eval «Sí, a demanda»; corpus «No, inventá frases realistas».
