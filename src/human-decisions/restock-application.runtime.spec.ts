@@ -54,14 +54,16 @@ function fixture(
     sender,
     handoff as unknown as HandoffModeService,
   );
-  const inert = () => {
+  // `timers`: after bootstrap the only timer is the delayed boot recovery
+  // (S29a (4)); it is cleared by shutdown.
+  const inert = (timers = 0) => {
     for (const mock of [
       ...Object.values(pool),
       ...Object.values(client),
       ...Object.values(sender),
     ])
       expect(mock).not.toHaveBeenCalled();
-    expect(jest.getTimerCount()).toBe(0);
+    expect(jest.getTimerCount()).toBe(timers);
   };
   return { runtime, pool, client, sender, handoff, inert };
 }
@@ -95,7 +97,17 @@ const readyCandidate = (): RestockCandidateResult =>
 
 // Unit composition/lifecycle proof only: no Nest graph or durable I/O.
 describe('RestockApplicationRuntime in isolation', () => {
-  beforeEach(() => jest.useFakeTimers());
+  let recent: jest.SpyInstance;
+  beforeEach(() => {
+    jest.useFakeTimers();
+    // S29a (4): boot recovery lists nothing unless a test says otherwise.
+    recent = jest
+      .spyOn(
+        PostgresRestockApplicationContextStore.prototype,
+        'listRecentUnfinished',
+      )
+      .mockResolvedValue([]);
+  });
   afterEach(() => {
     expect(jest.getTimerCount()).toBe(0);
     jest.restoreAllMocks();
@@ -128,9 +140,9 @@ describe('RestockApplicationRuntime in isolation', () => {
     f.runtime.onApplicationBootstrap();
     f.runtime.onApplicationBootstrap();
     expect(start).toHaveBeenCalledTimes(1);
-    f.inert();
+    f.inert(1);
     expect(f.runtime.enqueue(senderId, source)).toBe(true);
-    expect(jest.getTimerCount()).toBe(1);
+    expect(jest.getTimerCount()).toBe(2);
     expect(apply).not.toHaveBeenCalled();
     await jest.advanceTimersByTimeAsync(5000);
     expect(apply).toHaveBeenCalledWith(senderId, source);
@@ -161,9 +173,10 @@ describe('RestockApplicationRuntime in isolation', () => {
     );
     f.runtime.onApplicationBootstrap();
     expect(f.runtime.enqueue(senderId, source)).toBe(true);
-    expect(jest.getTimerCount()).toBe(1);
+    expect(jest.getTimerCount()).toBe(2);
     await f.runtime.onModuleDestroy();
     expect(jest.getTimerCount()).toBe(0);
+    expect(recent).not.toHaveBeenCalled();
     f.runtime.onApplicationBootstrap();
     expect(f.runtime.enqueue(senderId, source)).toBe(false);
     await jest.advanceTimersByTimeAsync(5000);
@@ -213,7 +226,7 @@ describe('RestockApplicationRuntime in isolation', () => {
       await expect(f.runtime.reconcileExpired(senderId)).resolves.toBe(true);
       expect(readMock).toHaveBeenCalledWith(senderId);
       expect(reconcileMock).toHaveBeenCalledWith(senderId, source);
-      f.inert();
+      f.inert(1);
       await f.runtime.onModuleDestroy();
     });
 
@@ -224,7 +237,7 @@ describe('RestockApplicationRuntime in isolation', () => {
       f.runtime.onApplicationBootstrap();
       await expect(f.runtime.reconcileExpired(senderId)).resolves.toBe(false);
       expect(reconcileMock).not.toHaveBeenCalled();
-      f.inert();
+      f.inert(1);
       await f.runtime.onModuleDestroy();
     });
 
@@ -242,7 +255,7 @@ describe('RestockApplicationRuntime in isolation', () => {
         [senderId, source],
         [senderId, other],
       ]);
-      f.inert();
+      f.inert(1);
       await f.runtime.onModuleDestroy();
     });
 
@@ -254,7 +267,7 @@ describe('RestockApplicationRuntime in isolation', () => {
         .mockResolvedValue({ action: 'hold' } as never);
       f.runtime.onApplicationBootstrap();
       await expect(f.runtime.reconcileExpired(senderId)).resolves.toBe(false);
-      f.inert();
+      f.inert(1);
       await f.runtime.onModuleDestroy();
     });
 
@@ -513,7 +526,7 @@ describe('RestockApplicationRuntime in isolation', () => {
       async (_label, mode) => {
         const { f, prepare, result } = await run(mode);
         expect(f.handoff.isHumanMode).toHaveBeenCalledWith(senderId);
-        expect(result).toEqual({ action: 'pending' });
+        expect(result).toMatchObject({ action: 'pending' });
         expect(prepare).not.toHaveBeenCalled();
         expect(f.sender.sendText).not.toHaveBeenCalled();
       },
@@ -523,6 +536,65 @@ describe('RestockApplicationRuntime in isolation', () => {
       const { f, prepare } = await run(() => Promise.resolve(false));
       expect(f.handoff.isHumanMode).toHaveBeenCalledWith(senderId);
       expect(prepare).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('S29a (4) boot recovery', () => {
+    it('re-enqueues recent unfinished reservations at bootstrap', async () => {
+      const f = fixture();
+      const other = 'aaaaaaaa-0000-4000-8000-000000000001';
+      recent.mockResolvedValue([
+        { senderId, requestKey: source },
+        { senderId: 'second-sender', requestKey: other },
+      ]);
+      const apply = jest
+        .spyOn(RestockApplicationCoordinator.prototype, 'applyOnce')
+        .mockResolvedValue(HOLD);
+      f.runtime.onApplicationBootstrap();
+      // Off the init path: nothing is read until one poll interval later.
+      await jest.advanceTimersByTimeAsync(4_999);
+      expect(recent).not.toHaveBeenCalled();
+      await jest.advanceTimersByTimeAsync(1);
+      const [since, limit] = recent.mock.calls[0] as [string, number];
+      expect(Date.now() - Date.parse(since)).toBe(86_400_000);
+      expect(limit).toBe(100);
+      // Already queued: a live hint for the same request is a duplicate.
+      expect(f.runtime.enqueue(senderId, source)).toBe(false);
+      await jest.advanceTimersByTimeAsync(10_000);
+      expect(apply.mock.calls).toEqual([
+        [senderId, source],
+        ['second-sender', other],
+      ]);
+      await f.runtime.onModuleDestroy();
+    });
+
+    it('a failed recovery listing never blocks the runtime', async () => {
+      const f = fixture();
+      recent.mockRejectedValue(new Error('db down'));
+      f.runtime.onApplicationBootstrap();
+      await jest.advanceTimersByTimeAsync(5_000);
+      expect(recent).toHaveBeenCalledTimes(1);
+      expect(f.runtime.enqueue(senderId, source)).toBe(true);
+      await f.runtime.onModuleDestroy();
+    });
+
+    it('shutdown awaits an in-flight recovery listing', async () => {
+      const f = fixture();
+      const gate = deferred<{ senderId: string; requestKey: string }[]>();
+      recent.mockReturnValue(gate.promise);
+      f.runtime.onApplicationBootstrap();
+      await jest.advanceTimersByTimeAsync(5_000);
+      expect(recent).toHaveBeenCalledTimes(1);
+      let drained = false;
+      const stopping = f.runtime.onModuleDestroy().then(() => {
+        drained = true;
+      });
+      await Promise.resolve();
+      expect(drained).toBe(false);
+      gate.resolve([{ senderId, requestKey: source }]);
+      await stopping;
+      expect(drained).toBe(true);
+      expect(f.runtime.enqueue(senderId, source)).toBe(false);
     });
   });
 });

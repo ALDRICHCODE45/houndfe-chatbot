@@ -193,6 +193,8 @@ export async function runRestockRoute(
     senderId: string;
     inboundEvent?: unknown;
     catalogSession?: CatalogSession;
+    /** S28: the count the customer stated (server-parsed), if any. */
+    requestedQuantity?: number;
   },
 ): Promise<RequestHumanAssistanceRestockResult> {
   const observe = restockDiagnostic();
@@ -229,6 +231,7 @@ export async function runRestockRoute(
       inboundEvent: context.inboundEvent,
       digest,
       restockFeatureEnabled: true,
+      requestedQuantity: context.requestedQuantity,
     };
     const preflightDeps = {
       conversation: deps.store,

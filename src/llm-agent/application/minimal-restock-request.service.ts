@@ -543,7 +543,7 @@ export class MinimalRestockRequestService {
 
   /**
    * S14: the request is recorded, so the count the customer stated now waits
-   * for the estimate (the request itself stores none). Never erases an earlier
+   * for the estimate (the request also carries it since S28). Never erases an earlier
    * note; persisted by the turn's gate touch.
    */
   private noteStatedQuantity(senderId: string, pending: PendingRestock): void {
@@ -575,6 +575,11 @@ export class MinimalRestockRequestService {
         senderId,
         inboundEvent: event,
         catalogSession: pending.session,
+        // S28 / S29a (5): the count the customer stated («quisiera 2»), so
+        // the POS request shows it; absent → the intake sends null.
+        ...(pending.statedQuantity === undefined
+          ? {}
+          : { requestedQuantity: pending.statedQuantity }),
       },
     );
     if (result.ok && result.outcome === 'historical_intake_recorded') {

@@ -97,6 +97,31 @@ describe('classifyRestockApplication', () => {
     expect(classifyRestockApplication(inp({ decision: NEG }))).toEqual(ready);
   });
 
+  // S29a (5): the stated count travels in the intake and the backend echoes it
+  // in the frozen snapshot; only the exact echo binds.
+  it('binds an intake that carries the stated quantity with no stock reading', () => {
+    const subject = {
+      requestedQuantity: 2,
+      observedStockAtRequest: null,
+      stockObservedAt: null,
+    };
+    const reservation = res(subject);
+    const decision = { ...POS, snapshot: { ...SNAP, ...subject } };
+    expect(classifyRestockApplication(inp({ reservation, decision }))).toEqual(
+      ready,
+    );
+    for (const echoed of [null, 3]) {
+      const drifted = {
+        ...decision,
+        snapshot: { ...decision.snapshot, requestedQuantity: echoed },
+      };
+      expect(
+        classifyRestockApplication(inp({ reservation, decision: drifted }))
+          .action,
+      ).toBe('hold');
+    }
+  });
+
   it('uses the half-open boundaries and holds invalid clocks', () => {
     expect(classifyRestockApplication(inp({ now: RA }))).toEqual(ready);
     expect(classifyRestockApplication(inp({ now: AB }))).toEqual(stale);

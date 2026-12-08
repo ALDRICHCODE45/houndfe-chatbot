@@ -71,7 +71,10 @@ function setup(branch = ' opaque branch ') {
     service,
   };
 }
-const hold = { action: 'hold' };
+// S29a: holds now name their reason; these tests assert the action only.
+const hold: Record<string, unknown> = expect.objectContaining({
+  action: 'hold',
+}) as Record<string, unknown>;
 describe('queued source binding', () => {
   it.each([OTHER, SRC.toUpperCase(), ` ${SRC}`, 'bad', '', null, 42, {}])(
     'holds supplied source %p before GET and clock',
@@ -309,5 +312,50 @@ describe('unwired restock candidate polling', () => {
       expect(Object.isFrozen(object)).toBe(true);
     f.decision.snapshot.productName = 'Changed';
     expect(result.decision.snapshot.productName).toBe('Collar');
+  });
+});
+
+// S29a (2)/(3): each hold names why, so the poller logs it and retries only
+// the transient ones (a read/GET failure or an unparsable decision).
+describe('S29a hold reasons', () => {
+  it('names a backend GET failure', async () => {
+    const f = setup();
+    f.getRestockDecision.mockRejectedValue(new Error('timeout'));
+    expect(await f.service.pollForSender(S, SRC)).toEqual({
+      action: 'hold',
+      reason: 'decision_read_failed',
+    });
+  });
+  it('names an unparsable decision', async () => {
+    const f = setup();
+    f.getRestockDecision.mockResolvedValue({ status: 'RESOLVED' });
+    expect(await f.service.pollForSender(S, SRC)).toEqual({
+      action: 'hold',
+      reason: 'decision_unparsable',
+    });
+  });
+  it('names a missing (finished) reservation', async () => {
+    const f = setup();
+    f.readRecordedForSender.mockResolvedValue({ action: 'missing' });
+    expect(await f.service.pollForSender(S, SRC)).toEqual({
+      action: 'hold',
+      reason: 'context_missing',
+    });
+  });
+  it('names a context read failure', async () => {
+    const f = setup();
+    f.readRecordedForSender.mockRejectedValue(new Error('db'));
+    expect(await f.service.pollForSender(S, SRC)).toEqual({
+      action: 'hold',
+      reason: 'context_read_failed',
+    });
+  });
+  it('names a policy (binding) hold', async () => {
+    const f = setup();
+    f.decision.snapshot.requestedQuantity = 3;
+    expect(await f.service.pollForSender(S, SRC)).toEqual({
+      action: 'hold',
+      reason: 'policy_hold',
+    });
   });
 });

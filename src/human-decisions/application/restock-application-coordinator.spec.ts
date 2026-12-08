@@ -269,7 +269,7 @@ describe('application orchestration', () => {
     async (action) => {
       const { f, outcome, ports: p, token, run } = setup(action);
       const result = await run();
-      expect(result).toEqual({ action: 'ack_recorded' });
+      expect(result).toMatchObject({ action: 'ack_recorded' });
       expect(Object.isFrozen(result)).toBe(true);
       expect(p.pollForSender).toHaveBeenCalledWith(
         SENDER,
@@ -312,7 +312,7 @@ describe('application orchestration', () => {
 
   it('uses the singular one-day estimate with the exact SKU subject', async () => {
     const { ports: p, run } = setup(ACTIONS[0], false, 1);
-    expect(await run()).toEqual({ action: 'ack_recorded' });
+    expect(await run()).toMatchObject({ action: 'ack_recorded' });
     expect(p.sendText).toHaveBeenCalledWith({
       to: SENDER,
       text: '¡Gracias por la espera! 😊 El equipo nos confirmó un estimado de 1 día para la reposición de «Collar (SKU: COL-01)», contados desde su confirmación. La fecha puede variar. ¿Quiere que se lo apartemos en cuanto llegue? Le aviso y no paga nada hasta entonces.',
@@ -323,7 +323,7 @@ describe('application orchestration', () => {
     const { ports, run, clock, token } = setup();
     ports.pollForSender.mockResolvedValue({ action: 'pending' });
     const result = await run();
-    expect(result).toEqual({ action: 'pending' });
+    expect(result).toMatchObject({ action: 'pending' });
     expect(Object.isFrozen(result)).toBe(true);
     for (const mock of [...Object.values(ports).slice(1), clock, token])
       expect(mock).not.toHaveBeenCalled();
@@ -331,7 +331,7 @@ describe('application orchestration', () => {
 
   it('ACKs confirmed stale without sending or recording acceptance', async () => {
     const { f, outcome, ports: p, run } = setup(ACTIONS[0], true);
-    expect(await run()).toEqual({ action: 'ack_recorded' });
+    expect(await run()).toMatchObject({ action: 'ack_recorded' });
     expect(p.sendText).not.toHaveBeenCalled();
     expect(p.recordAcceptance).not.toHaveBeenCalled();
     expect(p.recordRestockApplicationOutcome).toHaveBeenCalledTimes(1);
@@ -352,7 +352,7 @@ describe('application orchestration', () => {
       if (failure === 'send rejection')
         p.sendText.mockRejectedValue(new Error('uncertain'));
       else clock.mockReset().mockReturnValue(new Date(END));
-      expect(await run()).toEqual({ action: 'hold' });
+      expect(await run()).toMatchObject({ action: 'hold' });
       expect(p.claimPending).toHaveBeenCalledTimes(1);
       expect(p.sendText).toHaveBeenCalledTimes(
         failure === 'send rejection' ? 1 : 0,
@@ -432,7 +432,7 @@ describe('application authority and failure boundaries (mocked ports only)', () 
         row: f.started,
         evidence: f.evidence,
       });
-      expect(await result).toEqual({
+      expect(await result).toMatchObject({
         action: afterClaim === NOW ? 'ack_recorded' : 'hold',
       });
       expectThrough(p, afterClaim === NOW ? 7 : 2);
@@ -455,7 +455,7 @@ describe('application authority and failure boundaries (mocked ports only)', () 
         action: action === 'replay' ? 'replay' : 'recorded',
         record: outcome.record,
       });
-      expect(await run()).toEqual({ action: 'ack_recorded' });
+      expect(await run()).toMatchObject({ action: 'ack_recorded' });
       expectThrough(p, 7);
       expect(p.recordAcceptance).toHaveBeenCalledWith({
         row: f.started,
@@ -493,7 +493,7 @@ describe('application authority and failure boundaries (mocked ports only)', () 
         .mockReset()
         .mockReturnValueOnce(new Date(now))
         .mockReturnValue(new Date(ACCEPTED_AT));
-      expect(await run()).toEqual({
+      expect(await run()).toMatchObject({
         action: offset < 1000 ? 'ack_recorded' : 'hold',
       });
       expectThrough(p, offset < 1000 ? 7 : 2);
@@ -521,7 +521,7 @@ describe('application authority and failure boundaries (mocked ports only)', () 
       evidence: f.evidence,
     });
     clock.mockReset().mockReturnValue(new Date(NOW));
-    expect(await run()).toEqual({ action: 'hold' });
+    expect(await run()).toMatchObject({ action: 'hold' });
     expectThrough(p, 2);
   });
 
@@ -537,7 +537,7 @@ describe('application authority and failure boundaries (mocked ports only)', () 
         row: f.started,
         evidence,
       });
-      expect(await run()).toEqual({ action: 'hold' });
+      expect(await run()).toMatchObject({ action: 'hold' });
       expectThrough(p, 2);
     },
   );
@@ -550,7 +550,7 @@ describe('application authority and failure boundaries (mocked ports only)', () 
         if (failure === 'throw') throw new Error('clock unavailable');
         return new Date(NaN);
       });
-      expect(await run()).toEqual({ action: 'hold' });
+      expect(await run()).toMatchObject({ action: 'hold' });
       expectThrough(p, 2);
     },
   );
@@ -571,7 +571,7 @@ describe('application authority and failure boundaries (mocked ports only)', () 
           mismatch === 'sender' ? 'other-sender' : SENDER,
           mismatch === 'source' ? ID : f.evidence.sourceRequestId,
         ),
-      ).toEqual({ action: 'hold' });
+      ).toMatchObject({ action: 'hold' });
       expectThrough(p, 0);
       expect(clock).not.toHaveBeenCalled();
     },
@@ -595,7 +595,7 @@ describe('application authority and failure boundaries (mocked ports only)', () 
         row,
         evidence: f.evidence,
       });
-      expect(await run()).toEqual({ action: 'hold' });
+      expect(await run()).toMatchObject({ action: 'hold' });
       expectThrough(p, 2);
     },
   );
@@ -609,7 +609,7 @@ describe('application authority and failure boundaries (mocked ports only)', () 
       row: f.started,
       evidence,
     });
-    expect(await run()).toEqual({ action: 'hold' });
+    expect(await run()).toMatchObject({ action: 'hold' });
     expectThrough(p, 2);
   });
 
@@ -627,7 +627,7 @@ describe('application authority and failure boundaries (mocked ports only)', () 
     );
     expect(
       await coordinator.applyOnce(SENDER, f.evidence.sourceRequestId),
-    ).toEqual({ action: 'hold' });
+    ).toMatchObject({ action: 'hold' });
     expectThrough(p, 2);
   });
 
@@ -642,7 +642,7 @@ describe('application authority and failure boundaries (mocked ports only)', () 
     async (receipt) => {
       const { ports: p, run } = setup();
       p.sendText.mockResolvedValue(receipt);
-      expect(await run()).toEqual({ action: 'hold' });
+      expect(await run()).toMatchObject({ action: 'hold' });
       expectThrough(p, 3);
     },
   );
@@ -669,7 +669,7 @@ describe('application authority and failure boundaries (mocked ports only)', () 
       action: 'recorded',
       record: outcome.record,
     });
-    expect(await run()).toEqual({ action: 'ack_recorded' });
+    expect(await run()).toMatchObject({ action: 'ack_recorded' });
     expectThrough(p, 7);
     expect(p.recordAcceptance).toHaveBeenCalledWith({ row: f.started, event });
     expect(outcome.prepared.request).toHaveProperty(
@@ -693,7 +693,7 @@ describe('application authority and failure boundaries (mocked ports only)', () 
       action: 'updated',
       row: f.late.row,
     });
-    expect(await run()).toEqual({ action: 'hold' });
+    expect(await run()).toMatchObject({ action: 'hold' });
     expect(p.recordAcceptance).toHaveBeenCalledWith({
       row: f.started,
       event: f.accepted.event,
@@ -716,7 +716,7 @@ describe('application authority and failure boundaries (mocked ports only)', () 
       const { ports: p, run } = setup();
       p[port].mockRejectedValue(new Error('uncertain effect'));
       const result = await run();
-      expect(result).toEqual({ action: 'hold' });
+      expect(result).toMatchObject({ action: 'hold' });
       expect(Object.isFrozen(result)).toBe(true);
       expectThrough(p, Object.keys(p).indexOf(port));
     },
@@ -732,7 +732,7 @@ describe('application authority and failure boundaries (mocked ports only)', () 
   ] as const)('stops after a discriminated %s hold', async (port) => {
     const { ports: p, run } = setup();
     p[port].mockResolvedValue({ action: 'hold' });
-    expect(await run()).toEqual({ action: 'hold' });
+    expect(await run()).toMatchObject({ action: 'hold' });
     expectThrough(p, Object.keys(p).indexOf(port));
   });
 });
@@ -747,7 +747,7 @@ describe('completion boundary (mocked ports only)', () => {
         record: outcome.record,
       });
       p.closeAcknowledged.mockResolvedValue({ action });
-      expect(await run()).toEqual({ action: 'ack_recorded' });
+      expect(await run()).toMatchObject({ action: 'ack_recorded' });
       expect(p.closeAcknowledged).toHaveBeenCalledTimes(1);
       expect(p.closeAcknowledged).toHaveBeenCalledWith(outcome.record);
       const calls = p.closeAcknowledged.mock.calls as unknown[][];
@@ -790,7 +790,7 @@ describe('completion boundary (mocked ports only)', () => {
     expect(settled).toBe(false);
     expectThrough(p, 7);
     close.resolve({ action: 'closed' });
-    expect(await result).toEqual({ action: 'ack_recorded' });
+    expect(await result).toMatchObject({ action: 'ack_recorded' });
     expect(settled).toBe(true);
   });
 
@@ -809,7 +809,7 @@ describe('completion boundary (mocked ports only)', () => {
       };
       const record = { row, receipt: outcomeFixture(f.accepted.row).receipt };
       p.recordOutcomeAck.mockResolvedValue({ action: 'recorded', record });
-      expect(await run()).toEqual({ action: 'hold' });
+      expect(await run()).toMatchObject({ action: 'hold' });
       expectThrough(p, 6);
       expect(p.closeAcknowledged).not.toHaveBeenCalled();
     },
@@ -821,7 +821,7 @@ describe('completion boundary (mocked ports only)', () => {
   ])('holds a $label record despite recorded label', async ({ record }) => {
     const { ports: p, run } = setup();
     p.recordOutcomeAck.mockResolvedValue({ action: 'recorded', record });
-    expect(await run()).toEqual({ action: 'hold' });
+    expect(await run()).toMatchObject({ action: 'hold' });
     expectThrough(p, 6);
   });
 
@@ -832,7 +832,7 @@ describe('completion boundary (mocked ports only)', () => {
       ...other.receipt,
       ackReceivedAt: '2026-06-22T13:00:03.000Z',
     });
-    expect(await run()).toEqual({ action: 'hold' });
+    expect(await run()).toMatchObject({ action: 'hold' });
     expectThrough(p, 6);
   });
 
@@ -842,14 +842,14 @@ describe('completion boundary (mocked ports only)', () => {
       action: 'recorded',
       record: outcomeFixture(f.late.row).record,
     });
-    expect(await run()).toEqual({ action: 'hold' });
+    expect(await run()).toMatchObject({ action: 'hold' });
     expectThrough(p, 6);
   });
 
   it('holds an uncertain stale closure without sending or rewriting the ACK', async () => {
     const { ports: p, run } = setup(ACTIONS[0], true);
     p.closeAcknowledged.mockResolvedValue({ action: 'hold' });
-    expect(await run()).toEqual({ action: 'hold' });
+    expect(await run()).toMatchObject({ action: 'hold' });
     expect(p.sendText).not.toHaveBeenCalled();
     expect(p.recordAcceptance).not.toHaveBeenCalled();
     expect(p.recordRestockApplicationOutcome).toHaveBeenCalledTimes(1);
@@ -864,7 +864,7 @@ describe('completion boundary (mocked ports only)', () => {
       p.closeAcknowledged.mockResolvedValue(
         failure === 'hold' ? { action: 'hold' } : { action: 'unexpected' },
       );
-      expect(await run()).toEqual({ action: 'hold' });
+      expect(await run()).toMatchObject({ action: 'hold' });
       expectThrough(p, 7);
       expect(p.sendText).toHaveBeenCalledTimes(1);
       expect(p.recordRestockApplicationOutcome).toHaveBeenCalledTimes(1);
@@ -1036,7 +1036,7 @@ function setupExpired(
 describe('expired-only reconciliation, never a Meta send (mocked ports only)', () => {
   it('expires a missing-ledger old request, acknowledges and closes it', async () => {
     const { f, candidate, outcome, ports: p, run } = setupExpired();
-    expect(await run()).toEqual({ action: 'ack_recorded' });
+    expect(await run()).toMatchObject({ action: 'ack_recorded' });
     expect(p.readByDecision).toHaveBeenCalledWith(ID);
     expect(p.preparePending).toHaveBeenCalledWith(candidate);
     expect(p.claimPending).toHaveBeenCalledWith(candidate, f.pending, TOKEN);
@@ -1056,7 +1056,7 @@ describe('expired-only reconciliation, never a Meta send (mocked ports only)', (
       row: f.stale,
       ack: null,
     }));
-    expect(await run()).toEqual({ action: 'ack_recorded' });
+    expect(await run()).toMatchObject({ action: 'ack_recorded' });
     expect(p.preparePending).not.toHaveBeenCalled();
     expect(p.claimPending).not.toHaveBeenCalled();
     expect(p.sendText).not.toHaveBeenCalled();
@@ -1069,7 +1069,7 @@ describe('expired-only reconciliation, never a Meta send (mocked ports only)', (
       row: f.started,
       ack: null,
     }));
-    expect(await run()).toEqual({ action: 'hold' });
+    expect(await run()).toMatchObject({ action: 'hold' });
     expect(p.sendText).not.toHaveBeenCalled();
     expect(p.recordOutcomeAck).not.toHaveBeenCalled();
     expect(p.closeAcknowledged).not.toHaveBeenCalled();
@@ -1087,7 +1087,7 @@ describe('expired-only reconciliation, never a Meta send (mocked ports only)', (
       ),
       ack: null,
     }));
-    expect(await run()).toEqual({ action: 'hold' });
+    expect(await run()).toMatchObject({ action: 'hold' });
     expect(p.closeAcknowledged).not.toHaveBeenCalled();
   });
 
@@ -1115,7 +1115,7 @@ describe('expired-only reconciliation, never a Meta send (mocked ports only)', (
           ...candidate,
           context: { ...candidate.context, backendDecisionId: TOKEN },
         });
-      expect(await run()).toEqual({ action: 'hold' });
+      expect(await run()).toMatchObject({ action: 'hold' });
       expect(p.recordRestockApplicationOutcome).not.toHaveBeenCalled();
       expect(p.recordOutcomeAck).not.toHaveBeenCalled();
       expect(p.closeAcknowledged).not.toHaveBeenCalled();
@@ -1134,7 +1134,7 @@ describe('expired-only reconciliation, never a Meta send (mocked ports only)', (
       ),
       evidence: f.evidence,
     });
-    expect(await run()).toEqual({ action: 'hold' });
+    expect(await run()).toMatchObject({ action: 'hold' });
     expect(p.recordRestockApplicationOutcome).not.toHaveBeenCalled();
     expect(p.recordOutcomeAck).not.toHaveBeenCalled();
     expect(p.closeAcknowledged).not.toHaveBeenCalled();
@@ -1146,7 +1146,7 @@ describe('expired-only reconciliation, never a Meta send (mocked ports only)', (
   ])('holds a %s poll without any downstream effect', async (_label, poll) => {
     const { ports: p, run } = setupExpired();
     p.pollForSender.mockResolvedValue(poll);
-    expect(await run()).toEqual({ action: 'hold' });
+    expect(await run()).toMatchObject({ action: 'hold' });
     expect(p.preparePending).not.toHaveBeenCalled();
     expect(p.claimPending).not.toHaveBeenCalled();
     expect(p.sendText).not.toHaveBeenCalled();
@@ -1156,7 +1156,7 @@ describe('expired-only reconciliation, never a Meta send (mocked ports only)', (
     const f = fixture();
     const { ports: p, run } = setupExpired();
     p.pollForSender.mockResolvedValue(f.candidate);
-    expect(await run()).toEqual({ action: 'hold' });
+    expect(await run()).toMatchObject({ action: 'hold' });
     expect(p.preparePending).not.toHaveBeenCalled();
     expect(p.sendText).not.toHaveBeenCalled();
   });
@@ -1168,7 +1168,7 @@ describe('expired-only reconciliation, never a Meta send (mocked ports only)', (
       row: f.started,
       evidence: f.evidence,
     });
-    expect(await run()).toEqual({ action: 'hold' });
+    expect(await run()).toMatchObject({ action: 'hold' });
     expect(p.sendText).not.toHaveBeenCalled();
     expect(p.recordAcceptance).not.toHaveBeenCalled();
     expect(p.closeAcknowledged).not.toHaveBeenCalled();
@@ -1177,7 +1177,7 @@ describe('expired-only reconciliation, never a Meta send (mocked ports only)', (
   it('leaves an ACK failure unreconciled; a later STALE resume still closes without send', async () => {
     const { f, ports: p, run } = setupExpired();
     p.recordOutcomeAck.mockResolvedValueOnce({ action: 'hold' });
-    expect(await run()).toEqual({ action: 'hold' });
+    expect(await run()).toMatchObject({ action: 'hold' });
     expect(p.closeAcknowledged).not.toHaveBeenCalled();
     expect(p.sendText).not.toHaveBeenCalled();
     const outcome = outcomeFixture(f.stale);
@@ -1190,7 +1190,7 @@ describe('expired-only reconciliation, never a Meta send (mocked ports only)', (
       action: 'recorded',
       record: outcome.record,
     });
-    expect(await run()).toEqual({ action: 'ack_recorded' });
+    expect(await run()).toMatchObject({ action: 'ack_recorded' });
     expect(p.sendText).not.toHaveBeenCalled();
     expect(p.closeAcknowledged).toHaveBeenCalledTimes(1);
   });
@@ -1206,7 +1206,7 @@ describe('restock notice in the stored customer style (S1)', () => {
       .fn()
       .mockResolvedValue({ register: 'tu', emojis: true, tone: 'casual' });
     Object.assign(h.ports, { customerStyle });
-    expect(await h.run()).toEqual({ action: 'ack_recorded' });
+    expect(await h.run()).toMatchObject({ action: 'ack_recorded' });
     expect(customerStyle).toHaveBeenCalledWith(SENDER);
     // Read before the claim: nothing async between the final check and send.
     expect(customerStyle.mock.invocationCallOrder[0]).toBeLessThan(
@@ -1240,7 +1240,7 @@ describe('restock notice in the stored customer style (S1)', () => {
   ])('%s sends the usted text unchanged', async (_label, read) => {
     const h = setup();
     Object.assign(h.ports, { customerStyle: jest.fn(read) });
-    expect(await h.run()).toEqual({ action: 'ack_recorded' });
+    expect(await h.run()).toMatchObject({ action: 'ack_recorded' });
     expect(h.ports.sendText).toHaveBeenCalledWith({ to: SENDER, text: USTED });
   });
 });
@@ -1270,7 +1270,7 @@ describe('restock notice while the conversation is HUMAN (S7)', () => {
     '%s: returns pending (the poller retries) before any durable step or send',
     async (_label, isHumanMode) => {
       const h = withMode(isHumanMode);
-      expect(await h.run()).toEqual({ action: 'pending' });
+      expect(await h.run()).toMatchObject({ action: 'pending' });
       expect(h.ports.isHumanMode).toHaveBeenCalledWith(SENDER);
       expect(h.ports.preparePending).not.toHaveBeenCalled();
       expect(h.ports.claimPending).not.toHaveBeenCalled();
@@ -1282,7 +1282,7 @@ describe('restock notice while the conversation is HUMAN (S7)', () => {
 
   it('BOT: sends and ACKs as before', async () => {
     const h = withMode(() => Promise.resolve(false));
-    expect(await h.run()).toEqual({ action: 'ack_recorded' });
+    expect(await h.run()).toMatchObject({ action: 'ack_recorded' });
     expect(h.ports.sendText).toHaveBeenCalledTimes(1);
   });
 });
@@ -1320,7 +1320,7 @@ describe('backorder offer after the estimate (restock backorder S1)', () => {
 
   it('sends the estimate with the offer and the two reply buttons, not plain text', async () => {
     const h = withOffer();
-    expect(await h.run()).toEqual({ action: 'ack_recorded' });
+    expect(await h.run()).toMatchObject({ action: 'ack_recorded' });
     expect(h.sendInteractive).toHaveBeenCalledTimes(1);
     expect(h.sendInteractive).toHaveBeenCalledWith({
       to: SENDER,
@@ -1338,7 +1338,7 @@ describe('backorder offer after the estimate (restock backorder S1)', () => {
   it('falls back to the same text with the offer when sendInteractive is unavailable', async () => {
     const h = withOffer();
     Object.assign(h.ports, { sendInteractive: undefined });
-    expect(await h.run()).toEqual({ action: 'ack_recorded' });
+    expect(await h.run()).toMatchObject({ action: 'ack_recorded' });
     expect(h.ports.sendText).toHaveBeenCalledWith({
       to: SENDER,
       text: OFFER_TEXT,
@@ -1388,7 +1388,7 @@ describe('backorder offer after the estimate (restock backorder S1)', () => {
   it('a failed quantity read still offers, with no count (the bot asks later)', async () => {
     const h = withOffer();
     h.capability.statedQuantity.mockRejectedValue(new Error('down'));
-    expect(await h.run()).toEqual({ action: 'ack_recorded' });
+    expect(await h.run()).toMatchObject({ action: 'ack_recorded' });
     expect(h.capability.arm).toHaveBeenCalledWith(
       expect.objectContaining({ statedQuantity: null }),
     );
@@ -1402,7 +1402,7 @@ describe('backorder offer after the estimate (restock backorder S1)', () => {
     async (_label, result) => {
       const h = withOffer();
       h.capability.arm.mockImplementation(result);
-      expect(await h.run()).toEqual({ action: 'ack_recorded' });
+      expect(await h.run()).toMatchObject({ action: 'ack_recorded' });
       expect(h.ports.recordAcceptance).toHaveBeenCalledTimes(1);
       expect(h.ports.recordRestockApplicationOutcome).toHaveBeenCalledTimes(1);
       expect(h.ports.closeAcknowledged).toHaveBeenCalledTimes(1);
@@ -1412,7 +1412,7 @@ describe('backorder offer after the estimate (restock backorder S1)', () => {
   it('works without a registered capability: same offer text, nothing armed', async () => {
     const h = withOffer();
     Object.assign(h.ports, { backorderOffer: () => null });
-    expect(await h.run()).toEqual({ action: 'ack_recorded' });
+    expect(await h.run()).toMatchObject({ action: 'ack_recorded' });
     expect(h.sendInteractive).toHaveBeenCalledTimes(1);
     expect(h.capability.arm).not.toHaveBeenCalled();
     expect(h.capability.statedQuantity).not.toHaveBeenCalled();
@@ -1421,7 +1421,7 @@ describe('backorder offer after the estimate (restock backorder S1)', () => {
   it('a rejected interactive send holds: no text fallback (it could duplicate), no arm, no ACK', async () => {
     const h = withOffer();
     h.sendInteractive.mockRejectedValue(new Error('uncertain'));
-    expect(await h.run()).toEqual({ action: 'hold' });
+    expect(await h.run()).toMatchObject({ action: 'hold' });
     expect(h.ports.sendText).not.toHaveBeenCalled();
     expect(h.capability.arm).not.toHaveBeenCalled();
     expect(h.ports.recordAcceptance).not.toHaveBeenCalled();
@@ -1432,13 +1432,13 @@ describe('backorder offer after the estimate (restock backorder S1)', () => {
     const h = withOffer();
     Object.assign(h.ports, { sendInteractive: undefined });
     h.ports.sendText.mockRejectedValue(new Error('uncertain'));
-    expect(await h.run()).toEqual({ action: 'hold' });
+    expect(await h.run()).toMatchObject({ action: 'hold' });
     expect(h.capability.arm).not.toHaveBeenCalled();
   });
 
   it('the negative estimate is unchanged: plain text, no buttons, nothing read or armed', async () => {
     const h = withOffer('REPORT_RESTOCK_ESTIMATE_UNAVAILABLE');
-    expect(await h.run()).toEqual({ action: 'ack_recorded' });
+    expect(await h.run()).toMatchObject({ action: 'ack_recorded' });
     expect(h.ports.sendText).toHaveBeenCalledWith({
       to: SENDER,
       text: '¡Gracias por la espera! 😊 Por ahora el equipo no pudo confirmar un estimado de reposición para «Collar (SKU: COL-01)».',
@@ -1450,7 +1450,7 @@ describe('backorder offer after the estimate (restock backorder S1)', () => {
 
   it('an expired (stale) estimate sends nothing and arms nothing', async () => {
     const h = withOffer(ACTIONS[0], true);
-    expect(await h.run()).toEqual({ action: 'ack_recorded' });
+    expect(await h.run()).toMatchObject({ action: 'ack_recorded' });
     expect(h.sendInteractive).not.toHaveBeenCalled();
     expect(h.ports.sendText).not.toHaveBeenCalled();
     expect(h.capability.arm).not.toHaveBeenCalled();
@@ -1475,8 +1475,138 @@ describe('backorder offer after the estimate (restock backorder S1)', () => {
   it('a HUMAN conversation holds the offer like the estimate (no send, no arm)', async () => {
     const h = withOffer();
     Object.assign(h.ports, { isHumanMode: jest.fn().mockResolvedValue(true) });
-    expect(await h.run()).toEqual({ action: 'pending' });
+    expect(await h.run()).toMatchObject({ action: 'pending' });
     expect(h.sendInteractive).not.toHaveBeenCalled();
     expect(h.capability.arm).not.toHaveBeenCalled();
+  });
+});
+
+// S29a (2)/(3): every outcome names its reason so the poller can log it and
+// retry only transient holds inside the decision's send window.
+describe('S29a detailed outcomes', () => {
+  const WINDOW_END = Date.parse(END);
+
+  it('reports a sent notice', async () => {
+    const { run } = setup();
+    expect(await run()).toEqual({
+      action: 'ack_recorded',
+      reason: 'sent',
+      retry: false,
+      sent: true,
+    });
+  });
+
+  it('reports a stale (expired) decision as acknowledged without a send', async () => {
+    const { ports: p, run } = setup(ACTIONS[0], true);
+    expect(await run()).toEqual({
+      action: 'ack_recorded',
+      reason: 'stale',
+      retry: false,
+      sent: false,
+    });
+    expect(p.sendText).not.toHaveBeenCalled();
+  });
+
+  it('reports an undecided request as pending', async () => {
+    const { ports, run } = setup();
+    ports.pollForSender.mockResolvedValue({ action: 'pending' });
+    expect(await run()).toEqual({
+      action: 'pending',
+      reason: 'decision_pending',
+      retry: false,
+      sent: false,
+    });
+  });
+
+  it('reports a HUMAN conversation as pending (human_mode)', async () => {
+    const { f, ports, run } = setup();
+    const coordinator = new RestockApplicationCoordinator(
+      { ...ports, isHumanMode: () => Promise.resolve(true) },
+      BRANCH,
+      PHONE,
+      () => new Date(NOW),
+      () => TOKEN,
+    );
+    void run;
+    expect(
+      await coordinator.applyOnce(SENDER, f.evidence.sourceRequestId),
+    ).toMatchObject({ action: 'pending', reason: 'human_mode', sent: false });
+    expect(ports.preparePending).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['claim_hold', 'claimPending'],
+    ['prepare_hold', 'preparePending'],
+  ] as const)(
+    'marks a %s as transient, retryable until applyBefore',
+    async (reason, port) => {
+      const { ports, run } = setup();
+      ports[port].mockResolvedValue({ action: 'hold' });
+      expect(await run()).toEqual({
+        action: 'hold',
+        reason,
+        retry: true,
+        sent: false,
+        retryUntilMs: WINDOW_END,
+      });
+      expect(ports.sendText).not.toHaveBeenCalled();
+    },
+  );
+
+  it('carries the candidate hold reason; a GET failure is transient', async () => {
+    const { ports, run } = setup();
+    ports.pollForSender.mockResolvedValue({
+      action: 'hold',
+      reason: 'decision_read_failed',
+    });
+    expect(await run()).toEqual({
+      action: 'hold',
+      reason: 'decision_read_failed',
+      retry: true,
+      sent: false,
+    });
+  });
+
+  it.each([
+    ['context_missing', false],
+    ['decision_unparsable', true],
+    ['policy_hold', false],
+  ])('candidate hold %s → retry=%s', async (reason, retry) => {
+    const { ports, run } = setup();
+    ports.pollForSender.mockResolvedValue({ action: 'hold', reason });
+    expect(await run()).toMatchObject({ action: 'hold', reason, retry });
+  });
+
+  it('a rejected send is reported, never retried (the ledger stays started)', async () => {
+    const { ports, run } = setup();
+    ports.sendText.mockRejectedValue(new Error('meta down'));
+    expect(await run()).toEqual({
+      action: 'hold',
+      reason: 'send_failed',
+      retry: false,
+      sent: false,
+    });
+  });
+
+  it('a send whose acceptance cannot be recorded still reports sent', async () => {
+    const { ports, run } = setup();
+    ports.recordAcceptance.mockResolvedValue({ action: 'hold' });
+    expect(await run()).toEqual({
+      action: 'hold',
+      reason: 'acceptance_unrecorded',
+      retry: false,
+      sent: true,
+    });
+  });
+
+  it('an ACK failure after the send reports sent and is not retried', async () => {
+    const { ports, run } = setup();
+    ports.recordRestockApplicationOutcome.mockRejectedValue(new Error('x'));
+    expect(await run()).toEqual({
+      action: 'hold',
+      reason: 'ack_failed',
+      retry: false,
+      sent: true,
+    });
   });
 });

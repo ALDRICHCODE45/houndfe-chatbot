@@ -12,6 +12,7 @@ import { RestockApplicationRuntime } from './restock-application.runtime';
 import { RESTOCK_INTAKE_SERVICE } from './application/restock-intake.service';
 import { RestockApplicationCoordinator } from './application/restock-application-coordinator';
 import { RestockApplicationPoller } from './application/restock-application-poller';
+import { PostgresRestockApplicationContextStore } from './infrastructure/postgres-restock-application-context.store';
 
 const source = 'ABCDEF12-1234-4234-8234-123456789ABC';
 const senderId = 'synthetic-sender';
@@ -54,7 +55,9 @@ async function compile(reverse = false) {
     .overrideProvider(WHATSAPP_SENDER)
     .useValue(sender)
     .compile();
-  const inert = () => {
+  // `timers`: after bootstrap the delayed boot recovery (S29a (4)) is the
+  // only timer until work is enqueued; shutdown clears it.
+  const inert = (timers = 0) => {
     for (const fn of [
       pool.query,
       pool.connect,
@@ -62,13 +65,22 @@ async function compile(reverse = false) {
       sender.sendText,
     ])
       expect(fn).not.toHaveBeenCalled();
-    expect(jest.getTimerCount()).toBe(0);
+    expect(jest.getTimerCount()).toBe(timers);
   };
   return { moduleRef, pool, inert };
 }
 
 describe('HumanDecisionsModule application lifecycle', () => {
-  beforeEach(() => jest.useFakeTimers());
+  beforeEach(() => {
+    jest.useFakeTimers();
+    // S29a (4): boot recovery finds nothing here (proved in the runtime spec).
+    jest
+      .spyOn(
+        PostgresRestockApplicationContextStore.prototype,
+        'listRecentUnfinished',
+      )
+      .mockResolvedValue([]);
+  });
   afterEach(() => {
     expect(jest.getTimerCount()).toBe(0);
     jest.restoreAllMocks();
@@ -110,7 +122,7 @@ describe('HumanDecisionsModule application lifecycle', () => {
       runtime.onApplicationBootstrap();
       expect(start).toHaveBeenCalledTimes(1);
       expect(f.moduleRef.get(PG_POOL)).toBe(f.pool);
-      f.inert();
+      f.inert(1);
       // Invoke the actual factory-bound callback, not coordinate() or enqueue().
       // Existing intake tests prove only fresh confirmed receipts invoke this hook.
       const intake = f.moduleRef.get<{
@@ -121,7 +133,8 @@ describe('HumanDecisionsModule application lifecycle', () => {
       expect(intake.onReceiptRecorded!(senderId, source)).toBeUndefined();
       expect(enqueue).toHaveBeenCalledWith(senderId, source);
       expect(apply).not.toHaveBeenCalled();
-      expect(jest.getTimerCount()).toBe(1);
+      // The poller's first interval plus the delayed boot recovery.
+      expect(jest.getTimerCount()).toBe(2);
       await jest.advanceTimersByTimeAsync(4999);
       expect(apply).not.toHaveBeenCalled();
       await jest.advanceTimersByTimeAsync(1);

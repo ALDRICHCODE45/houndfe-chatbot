@@ -8,13 +8,40 @@ const CLEAR = Object.freeze({ action: 'clear' as const });
 const LOCK =
   'SELECT sender_id, data FROM conversation_state WHERE sender_id=$1 FOR UPDATE';
 
-/** Plain own-data object: not null, array, or class instance. Shape only —
- * catalog metadata carries no intake/send identity or freshness authority. */
-function isPlainObject(value: unknown): boolean {
+/** Plain own-data object: not null, array, or class instance. */
+function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value))
     return false;
   const prototype = Object.getPrototypeOf(value) as unknown;
   return prototype === Object.prototype || prototype === null;
+}
+
+/**
+ * S29a (1): the conversation keys that mark a GENUINELY active flow the notice
+ * would collide with. The check was introduced (T4d10a) to keep the notice off
+ * a conversation whose legacy human request is still open or whose
+ * shipping/receipt collision is in progress; the allowlist that implemented it
+ * also held every ordinary stored key (cart, checkout draft, placed sale,
+ * appointment, ended handoff), so no notice was ever sent to a customer with a
+ * cart (live F3). Now ordinary state is ignored and only these hold:
+ *  - an open legacy human request (`pendingHumanRequest`, via the classifier),
+ *  - a live human session (`handoff.mode === 'HUMAN'`) or an unreadable one,
+ *  - the shipping/receipt collision markers when present (non-null).
+ * The open RESTOCK/legacy reservations are read from the durable markers.
+ */
+function activeConflict(bag: Record<string, unknown>): boolean {
+  if (Object.hasOwn(bag, 'messages') && !Array.isArray(bag.messages))
+    return true;
+  if (Object.hasOwn(bag, 'handoff') && bag.handoff !== null) {
+    const handoff = bag.handoff;
+    if (!isPlainObject(handoff)) return true;
+    const mode = Object.getOwnPropertyDescriptor(handoff, 'mode');
+    if (!mode || !('value' in mode)) return true;
+    if (mode.value !== 'BOT') return true;
+  }
+  for (const key of ['receiptAmountPointer', 'shippingApproval'])
+    if (Object.hasOwn(bag, key) && bag[key] !== null) return true;
+  return false;
 }
 
 /** Bounded fresh catalog-query demo snapshot, NOT a standalone claim.
@@ -58,22 +85,7 @@ export class PostgresRestockClaimCollisionsStore {
       if (prototype !== Object.prototype && prototype !== null) return HOLD;
       const bag = data as Record<string, unknown>;
       if (
-        Reflect.ownKeys(bag).some(
-          (key) =>
-            key !== 'messages' &&
-            key !== 'pendingHumanRequest' &&
-            key !== 'agentRevision' &&
-            key !== 'catalogReferences',
-        ) ||
-        (Object.hasOwn(bag, 'messages') && !Array.isArray(bag.messages)) ||
-        // agentRevision / catalogReferences are normal persisted agent history.
-        // Their shape is checked only to keep unknown business keys closed;
-        // neither is parsed for catalog identity, freshness or send authority.
-        (Object.hasOwn(bag, 'agentRevision') &&
-          typeof bag.agentRevision !== 'string') ||
-        (Object.hasOwn(bag, 'catalogReferences') &&
-          bag.catalogReferences !== null &&
-          !isPlainObject(bag.catalogReferences)) ||
+        activeConflict(bag) ||
         classifyRestockConversationLegacyMarker(
           // Classifier reads identity/data only, never lastMessageAt authority.
           { senderId: rows[0].sender_id, data: bag } as ConversationState,

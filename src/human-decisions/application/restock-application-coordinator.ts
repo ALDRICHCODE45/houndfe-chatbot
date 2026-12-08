@@ -29,7 +29,10 @@ import { classifyRestockApplicationAcceptance } from '../domain/restock-applicat
 import { prepareRestockApplicationOutcome } from '../domain/restock-application-ledger-ack-preparation';
 import { classifyRestockApplicationAckRecord } from '../domain/restock-application-ledger-ack-record';
 import type { RestockApplicationLedgerRow } from '../domain/restock-application-ledger-row';
-import type { RestockCandidateResult } from './restock-application-candidate.service';
+import type {
+  RestockCandidateHoldReason,
+  RestockCandidateResult,
+} from './restock-application-candidate.service';
 import type { RestockDecisionResolved } from '../../chatbot-api/domain/dtos/human-decisions.dto';
 
 type Ports = Pick<RestockApplicationCandidateService, 'pollForSender'> &
@@ -60,10 +63,63 @@ type PendingRow = Extract<
 >;
 type Candidate = Extract<RestockCandidateResult, { action: 'candidate' }>;
 const HOLD = Object.freeze({ action: 'hold' as const });
-const PENDING = Object.freeze({ action: 'pending' as const });
 const ACK = Object.freeze({ action: 'ack_recorded' as const });
 
 const logger = new Logger('RestockApplicationCoordinator');
+
+/**
+ * S29a (2)/(3): what one application attempt did and why. `retry` marks a
+ * transient hold the poller may repeat (never after `retryUntilMs`, the
+ * decision's `applyBefore`); `sent` is true once Meta accepted the notice,
+ * even when a later local step held. Only holds BEFORE the claim are ever
+ * retryable: after `SEND_STARTED` the ledger forbids a second send.
+ */
+export type RestockApplyReason =
+  | 'sent'
+  | 'stale'
+  | 'decision_pending'
+  | 'human_mode'
+  | RestockCandidateHoldReason
+  | 'candidate_hold'
+  | 'candidate_mismatch'
+  | 'invalid_text'
+  | 'prepare_hold'
+  | 'claim_hold'
+  | 'post_claim_check'
+  | 'send_failed'
+  | 'acceptance_unrecorded'
+  | 'ack_failed'
+  | 'unexpected_error';
+export type RestockApplyOutcome = Readonly<{
+  action: 'hold' | 'pending' | 'ack_recorded';
+  reason?: RestockApplyReason;
+  retry?: boolean;
+  sent?: boolean;
+  retryUntilMs?: number;
+}>;
+const TRANSIENT_CANDIDATE: ReadonlySet<string> = new Set([
+  'context_read_failed',
+  'decision_read_failed',
+  'decision_unparsable',
+  'unexpected_error',
+  'candidate_hold',
+]);
+function outcome(
+  action: RestockApplyOutcome['action'],
+  reason: RestockApplyReason,
+  extra: { retry?: boolean; sent?: boolean; retryUntilMs?: number } = {},
+): RestockApplyOutcome {
+  const retryUntilMs = extra.retryUntilMs;
+  return Object.freeze({
+    action,
+    reason,
+    retry: extra.retry ?? false,
+    sent: extra.sent ?? false,
+    ...(retryUntilMs !== undefined && Number.isFinite(retryUntilMs)
+      ? { retryUntilMs }
+      : {}),
+  });
+}
 
 function format(decision: RestockDecisionResolved): string {
   const { productName, sku } = decision.snapshot;
@@ -96,8 +152,10 @@ async function readStyle(
 }
 
 /** Trusted-adapter orchestration, not Meta fencing/device delivery.
- * No retries or legacy markers. Closes only after a matching durable ACK;
- * ambiguous SEND_STARTED remains started. History/owner guarantees belong to adapters. */
+ * No internal retries or legacy markers; each outcome tells the poller whether
+ * a retry is safe (only holds before the claim). Closes only after a matching
+ * durable ACK; ambiguous SEND_STARTED remains started. History/owner
+ * guarantees belong to adapters. */
 export class RestockApplicationCoordinator {
   constructor(
     private readonly ports: Ports,
@@ -205,16 +263,27 @@ export class RestockApplicationCoordinator {
   async applyOnce(
     senderId: string,
     sourceRequestId: string,
-  ): Promise<typeof HOLD | typeof PENDING | typeof ACK> {
+  ): Promise<RestockApplyOutcome> {
     const branchId = this.branchId;
     const phone = this.receivingPhoneNumberId;
     const ports = this.ports;
     const clock = this.clock;
     const tokenFactory = this.tokenFactory;
+    // Where an unexpected throw happened decides whether a retry is safe.
+    let stage: 'before_claim' | 'claimed' | 'sending' | 'sent' = 'before_claim';
+    let windowEnd: number | undefined;
     try {
       const candidate = await ports.pollForSender(senderId, sourceRequestId);
-      if (candidate.action === 'pending') return PENDING;
-      if (candidate.action !== 'candidate') return HOLD;
+      if (candidate.action === 'pending')
+        return outcome('pending', 'decision_pending');
+      if (candidate.action !== 'candidate') {
+        const reason: RestockApplyReason =
+          ('reason' in candidate ? candidate.reason : undefined) ??
+          'candidate_hold';
+        return outcome('hold', reason, {
+          retry: TRANSIENT_CANDIDATE.has(reason),
+        });
+      }
       const { decision, context } = candidate;
       if (
         context.reservation.senderId !== senderId ||
@@ -222,7 +291,10 @@ export class RestockApplicationCoordinator {
         decision.sourceRequestId !== sourceRequestId ||
         decision.snapshot.branchId !== branchId
       )
-        return HOLD;
+        return outcome('hold', 'candidate_mismatch');
+      windowEnd = Date.parse(decision.applyBefore);
+      const transient = (reason: RestockApplyReason) =>
+        outcome('hold', reason, { retry: true, retryUntilMs: windowEnd });
       // S7: no notice while the conversation is HUMAN (or the mode is
       // unreadable). `pending` before any durable step makes the poller
       // retry; an already expired candidate goes on (it never sends).
@@ -230,7 +302,7 @@ export class RestockApplicationCoordinator {
         candidate.classification.action === 'ready' &&
         (await this.handoffHold(senderId)).hold
       )
-        return PENDING;
+        return outcome('pending', 'human_mode');
       // S1: read before the claim; nothing async between the final check
       // and the send. A missing or failed read keeps the usted copy.
       const style = await readStyle(ports, senderId);
@@ -238,7 +310,8 @@ export class RestockApplicationCoordinator {
         style === null
           ? format(decision)
           : applyCustomerStyle(format(decision), style);
-      if (!text.trim() || text.length > 4096) return HOLD;
+      if (!text.trim() || text.length > 4096)
+        return outcome('hold', 'invalid_text');
       // Restock backorder S1: only the estimate carries the offer. The count
       // the customer stated is read here, before the claim, for the same
       // reason as the style: nothing async between the final check and send.
@@ -249,18 +322,21 @@ export class RestockApplicationCoordinator {
           ? null
           : await this.readStatedQuantity(capability, senderId, decision);
       const prepared = await ports.preparePending(candidate);
-      if (prepared.action !== 'prepared') return HOLD;
+      if (prepared.action !== 'prepared') return transient('prepare_hold');
       const sendToken = tokenFactory();
       const claimed = await ports.claimPending(
         candidate,
         prepared.row,
         sendToken,
       );
+      // A claim hold changed nothing durable (collision, lock, provider
+      // window not yet provable): safe to retry inside the send window.
       if (claimed.action !== 'started' && claimed.action !== 'stale')
-        return HOLD;
+        return transient('claim_hold');
       let terminal;
       if (claimed.action === 'stale') terminal = claimed.row;
       else {
+        stage = 'claimed';
         const { row, evidence } = claimed;
         const now = Date.prototype.toISOString.call(clock());
         const nowMs = Date.parse(now);
@@ -279,7 +355,7 @@ export class RestockApplicationCoordinator {
           policy.attemptId !== candidate.classification.attemptId ||
           policy.decisionId !== candidate.classification.decisionId
         )
-          return HOLD;
+          return outcome('hold', 'post_claim_check');
         const expected = normalizeRestockApplicationLedgerRow({
           state: 'SEND_STARTED',
           senderId,
@@ -304,11 +380,13 @@ export class RestockApplicationCoordinator {
           !(providerMs <= nowMs && nowMs < providerMs + 86_400_000) ||
           !(Date.parse(evidence.observedAt) <= nowMs)
         )
-          return HOLD;
+          return outcome('hold', 'post_claim_check');
         // Nothing asynchronous may intervene between the final check and send.
+        stage = 'sending';
         const receipt = offered
           ? await this.sendOffer(senderId, decision.id, text, style)
           : await ports.sendText({ to: senderId, text });
+        stage = 'sent';
         const providerAcceptedObservedAt =
           Date.prototype.toISOString.call(clock());
         // Meta accepted the estimate: the offer it carries can now be armed.
@@ -324,24 +402,36 @@ export class RestockApplicationCoordinator {
           providerAcceptedObservedAt,
         });
         const acceptance = classifyRestockApplicationAcceptance({ row, event });
-        if (acceptance.action !== 'propose_cas') return HOLD;
+        if (acceptance.action !== 'propose_cas')
+          return outcome('hold', 'acceptance_unrecorded', { sent: true });
         const recorded = await ports.recordAcceptance({ row, event });
         if (
           (recorded.action !== 'updated' && recorded.action !== 'replay') ||
           !isDeepStrictEqual(recorded.row, acceptance.next)
         )
-          return HOLD;
+          return outcome('hold', 'acceptance_unrecorded', { sent: true });
         terminal = recorded.row;
       }
-      return this.finish(
+      const sent = stage === 'sent';
+      const finished = await this.finish(
         terminal,
         senderId,
         sourceRequestId,
         decision.id,
         context.backendDecisionId,
       );
+      if (finished.action !== 'ack_recorded')
+        return outcome('hold', 'ack_failed', { sent });
+      return outcome('ack_recorded', sent ? 'sent' : 'stale', { sent });
     } catch {
-      return HOLD;
+      if (stage === 'sending') return outcome('hold', 'send_failed');
+      if (stage === 'sent')
+        return outcome('hold', 'acceptance_unrecorded', { sent: true });
+      if (stage === 'claimed') return outcome('hold', 'post_claim_check');
+      return outcome('hold', 'unexpected_error', {
+        retry: true,
+        retryUntilMs: windowEnd,
+      });
     }
   }
 

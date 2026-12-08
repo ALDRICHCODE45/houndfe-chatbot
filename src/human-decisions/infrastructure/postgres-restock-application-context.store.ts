@@ -29,6 +29,20 @@ export type RestockContextRead =
 
 const SQL = `SELECT sender_id, route, request_key, status, intake, post_state, backend_decision_id, post_attempted_at, receipt_recorded_at, unknown_observed_at FROM human_decision_reservations WHERE sender_id = $1 AND status = 'ACTIVE'`;
 const LIST_SQL = `SELECT request_key FROM human_decision_reservations WHERE sender_id = $1 AND route = 'RESTOCK' AND status = 'ACTIVE' AND post_state = 'RECEIPT_RECORDED' ORDER BY created_at, request_key LIMIT $2`;
+/**
+ * S29a (4) boot recovery: RESTOCK reservations recorded since `$1` that are
+ * still ACTIVE (not closed after an ACK) and whose application has not started
+ * a send (no ledger row yet, or still PENDING_DELIVERY). SEND_STARTED and
+ * terminal rows are excluded: the ledger forbids a resend, so re-enqueueing
+ * them could never send and would only cost backend reads.
+ */
+const RECENT_UNFINISHED_SQL = `SELECT r.sender_id, r.request_key FROM human_decision_reservations r
+WHERE r.route = 'RESTOCK' AND r.status = 'ACTIVE' AND r.post_state = 'RECEIPT_RECORDED'
+AND r.receipt_recorded_at >= $1::timestamptz
+AND NOT EXISTS (SELECT 1 FROM restock_application_ledger l
+  WHERE l.source_request_id::text = lower(r.request_key)
+  AND l.row_data ->> 'state' IS DISTINCT FROM 'PENDING_DELIVERY')
+ORDER BY r.receipt_recorded_at, r.request_key LIMIT $2`;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const INSTANT = z.iso.datetime({ offset: true });
 const isUuid = (v: unknown): v is string =>
@@ -104,6 +118,34 @@ export class PostgresRestockApplicationContextStore {
     return rows
       .map((row) => row?.request_key)
       .filter((key): key is string => isUuid(key));
+  }
+
+  /** S29a (4): see `RECENT_UNFINISHED_SQL`. Identities only; each one is
+   * re-read and fully revalidated by the coordinator before any send. */
+  async listRecentUnfinished(
+    since: string,
+    limit: number,
+  ): Promise<{ senderId: string; requestKey: string }[]> {
+    if (timestamp(since) === null || !Number.isSafeInteger(limit) || limit <= 0)
+      return [];
+    const { rows } = await this.pool.query<{
+      sender_id: unknown;
+      request_key: unknown;
+    }>(RECENT_UNFINISHED_SQL, [since, limit]);
+    if (!Array.isArray(rows)) throw new Error('inconsistent restock recovery');
+    const found: { senderId: string; requestKey: string }[] = [];
+    for (const row of rows) {
+      const senderId = row?.sender_id;
+      const requestKey = row?.request_key;
+      if (
+        typeof senderId === 'string' &&
+        senderId.length > 0 &&
+        senderId === senderId.trim() &&
+        isUuid(requestKey)
+      )
+        found.push({ senderId, requestKey });
+    }
+    return found;
   }
 
   async readRecordedForSender(
