@@ -1117,6 +1117,20 @@ export class WebhookDispatcherService {
       }
       if (await this.sendReplyImage(message.senderId, media)) partial = true;
     }
+    // Audit T25 (S33): texts that go out as their own messages before the
+    // reply, in order; the mode is re-read before each, like the photos.
+    for (const text of minimal.precedingReplies ?? []) {
+      if (await this.mutedAfterPartial(message, 'reply', partial)) {
+        await this.markSeenSafely(message.messageId);
+        return;
+      }
+      const { providerMessageId } = await this.whatsappSender.sendText({
+        to: message.senderId,
+        text,
+      });
+      this.recentOutbound.remember(providerMessageId);
+      partial = true;
+    }
     if (await this.mutedAfterPartial(message, 'reply', partial)) {
       await this.markSeenSafely(message.messageId);
       return;

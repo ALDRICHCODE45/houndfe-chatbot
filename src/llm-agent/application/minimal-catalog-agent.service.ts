@@ -2331,6 +2331,10 @@ export class MinimalCatalogAgentService
     return {
       kind: 'handled',
       reply: result.reply,
+      ...(result.precedingReplies === undefined ||
+      result.precedingReplies.length === 0
+        ? {}
+        : { precedingReplies: result.precedingReplies }),
       ...(result.media === undefined ? {} : { media: result.media }),
       ...(result.interactive === undefined
         ? {}
@@ -3297,6 +3301,27 @@ export class MinimalCatalogAgentService
     if (!result.ok)
       return this.answerReorder(input, { reply: minimalCartReply(result) });
     const added = backorderAddedReply(backorder, new Date());
+    const cartNotice = `${added}\n\n${minimalCartReply(result)}`;
+    // Audit T25 (S33): the NORMAL checkout always starts with the
+    // delivery-or-pickup question, as its own message after the cart
+    // notice. A shipping choice or confirmed delivery data left by an earlier
+    // order never skip it (the line write already dropped the shipping
+    // choice; a confirmed draft is only reused once the customer picks
+    // delivery, as in any checkout).
+    const reference = await this.backorderFulfilmentReference(senderId);
+    if (reference !== null)
+      return this.answerReorder(input, {
+        precedingReplies: [cartNotice],
+        reply: MINIMAL_FULFILMENT_QUESTION,
+        interactive: fulfilmentChoiceButtons(
+          reference,
+          applyCustomerStyle(
+            MINIMAL_FULFILMENT_QUESTION,
+            this.customerStyle(senderId, input.text),
+          ),
+        ),
+      });
+    // Without shipping or checkout: today's continuation.
     let continued: MinimalCheckoutReply | null = null;
     if (priorShipping !== null)
       continued = await this.continueAfterCartChange(
@@ -3318,7 +3343,7 @@ export class MinimalCatalogAgentService
     return this.answerReorder(
       input,
       continued ?? {
-        reply: `${added}\n\n${minimalCartReply(result)}\n\n${REORDER_NEXT_STEP}`,
+        reply: `${cartNotice}\n\n${REORDER_NEXT_STEP}`,
         // The same next-step buttons as any cart summary.
         interactive: await this.cartNextStepInteractive(
           senderId,
@@ -3326,6 +3351,35 @@ export class MinimalCatalogAgentService
         ),
       },
     );
+  }
+
+  /**
+   * Audit T25 (S33): the cart reference the delivery-or-pickup question is
+   * bound to after a backorder line joined the cart, or `null` when that
+   * question cannot be asked (no shipping or checkout, unreadable or empty
+   * cart). A delivery-data summary still waiting for SÍ belonged to the
+   * cart before the line, so it is dropped unanswered (its button is then
+   * a stale button). Never throws.
+   */
+  private async backorderFulfilmentReference(
+    senderId: string,
+  ): Promise<string | null> {
+    if (
+      !this.shippingAvailable() ||
+      !this.checkoutAvailable() ||
+      this.cart === undefined
+    )
+      return null;
+    try {
+      if (((await this.cart.storedLines(senderId)) ?? []).length === 0)
+        return null;
+      const reference = await this.cart.fingerprint(senderId);
+      if (reference === null) return null;
+      this.checkout!.dismissPendingConfirmation(senderId);
+      return reference;
+    } catch {
+      return null;
+    }
   }
 
   /**
@@ -3500,25 +3554,30 @@ export class MinimalCatalogAgentService
     input: { senderId: string; text: string },
     result: {
       reply: string;
+      /** Audit T25 (S33): texts sent as their own messages first. */
+      precedingReplies?: readonly string[];
       onSent?: () => void;
       interactive?: CustomerReplyInteractive;
       location?: CustomerReplyLocation;
     },
   ): MinimalCatalogAgentDecision {
-    const reply = applyCustomerStyle(
-      result.reply,
-      this.customerStyle(input.senderId, input.text),
+    const style = this.customerStyle(input.senderId, input.text);
+    const reply = applyCustomerStyle(result.reply, style);
+    const preceding = (result.precedingReplies ?? []).map((text) =>
+      applyCustomerStyle(text, style),
     );
     this.recordTurn(
       input.senderId,
       [
         { role: 'user', content: input.text },
-        { role: 'assistant', content: reply },
+        // The session keeps every text the customer received, in order.
+        { role: 'assistant', content: [...preceding, reply].join('\n\n') },
       ],
       [],
     );
     return this.decision({
       reply,
+      ...(preceding.length === 0 ? {} : { precedingReplies: preceding }),
       ...(result.onSent === undefined ? {} : { onSent: result.onSent }),
       ...(result.interactive === undefined
         ? {}

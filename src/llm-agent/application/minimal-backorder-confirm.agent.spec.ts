@@ -283,6 +283,7 @@ function setup(
     api,
     backorders,
     cart,
+    checkout,
     sessionStore,
     store,
     seen,
@@ -301,6 +302,17 @@ const buttons = (decision: unknown) =>
 const TAP = `backorder_confirm:${BO_ID}`;
 const ADDED =
   'Listo, su pedido apartado *BO-000012* ya está en su carrito:\n• Croquetas Adulto 18 kg\n   2 × $1,099.00 = *$2,198.00*\n\nSe lo tenemos apartado hasta *el 21 de noviembre a las 9:00 a. m.*';
+
+/** Audit T25 (S33): every text the turn sends, in order. */
+const messages = (decision: unknown): string[] => [
+  ...((decision as { precedingReplies?: readonly string[] }).precedingReplies ??
+    []),
+  reply(decision),
+];
+const FULFILMENT_QUESTION =
+  '¿Se lo enviamos a su dirección o prefiere recogerlo en tienda?';
+const CART_BLOCK =
+  '*Su carrito*\n• Croquetas Adulto 18 kg (pedido apartado BO-000012)\n   2 × $1,099.00 = *$2,198.00*\n\n*Total de productos: $2,198.00*\nNo incluye envío y no reserva existencias. Todavía no se ha creado un pedido.';
 
 describe('restock backorder confirm through the customer turn', () => {
   beforeEach(() =>
@@ -325,24 +337,20 @@ describe('restock backorder confirm through the customer turn', () => {
     jest.restoreAllMocks();
   });
 
-  it('the Confirm tap puts the reserved backorder in the cart at its final price and offers the next step, without the model', async () => {
+  it('the Confirm tap puts the reserved backorder in the cart at its final price and asks delivery or pickup, without the model', async () => {
     const h = setup();
     const decision = await h.turn('Confirmo mi pedido apartado', [], {
       interactiveReplyId: TAP,
     });
 
-    expect(reply(decision)).toBe(
-      [
-        ADDED,
-        '',
-        '*Su carrito*\n• Croquetas Adulto 18 kg (pedido apartado BO-000012)\n   2 × $1,099.00 = *$2,198.00*\n\n*Total de productos: $2,198.00*\nNo incluye envío y no reserva existencias. Todavía no se ha creado un pedido.',
-        '',
-        '¿Desea agregar algo más o terminamos su compra?',
-      ].join('\n'),
-    );
+    // Audit T25 (S33): the cart notice, then the fulfilment question.
+    expect(messages(decision)).toEqual([
+      `${ADDED}\n\n${CART_BLOCK}`,
+      FULFILMENT_QUESTION,
+    ]);
     expect(buttons(decision).map((b) => b.title)).toEqual([
-      'Terminar mi compra',
-      'Elegir más productos',
+      'Envío a domicilio',
+      'Recoger en tienda',
     ]);
     expect(h.seen).toHaveLength(0);
     expect((await h.slot())?.items).toEqual([backorderCartLine()]);
@@ -356,9 +364,11 @@ describe('restock backorder confirm through the customer turn', () => {
     const decision = await h.turn('Confirmo mi pedido apartado', [], {
       interactiveReplyId: TAP,
     });
-    expect(reply(decision)).toContain('• Ibuprofeno\n   1 × $15.00 = *$15.00*');
-    expect(reply(decision)).toContain('(pedido apartado BO-000012)');
-    expect(reply(decision)).toContain('*Total de productos: $2,213.00*');
+    const [notice] = messages(decision);
+    expect(notice).toContain('• Ibuprofeno\n   1 × $15.00 = *$15.00*');
+    expect(notice).toContain('(pedido apartado BO-000012)');
+    expect(notice).toContain('*Total de productos: $2,213.00*');
+    expect(reply(decision)).toBe(FULFILMENT_QUESTION);
     expect((await h.slot())?.items).toHaveLength(2);
     expect(h.seen).toHaveLength(0);
   });
@@ -388,16 +398,19 @@ describe('restock backorder confirm through the customer turn', () => {
     const decision = await h.turn('Confirmo mi pedido apartado', [], {
       interactiveReplyId: TAP,
     });
-    expect(reply(decision)).toContain('Te lo tenemos apartado hasta');
-    expect(reply(decision)).toContain('tu carrito');
+    const [notice, question] = messages(decision);
+    expect(notice).toContain('Te lo tenemos apartado hasta');
+    expect(notice).toContain('tu carrito');
+    expect(question).toBe(
+      '¿Te lo enviamos a tu dirección o prefieres recogerlo en tienda?',
+    );
   });
 
   it('after the tap the NORMAL checkout runs: fulfilment, summary, SÍ → createCheckout with backorderId and the final price', async () => {
     const h = setup();
-    await h.turn('Confirmo mi pedido apartado', [], {
+    const asked = await h.turn('Confirmo mi pedido apartado', [], {
       interactiveReplyId: TAP,
     });
-    const asked = await h.turn('Quiero comprar', []);
     const pickup = buttons(asked).find((b) =>
       b.id.startsWith('fulfil_pickup:'),
     );
@@ -451,6 +464,144 @@ describe('restock backorder confirm through the customer turn', () => {
   });
 });
 
+describe('audit T25 (S33): after the Confirm tap the fulfilment question is always asked', () => {
+  beforeEach(() =>
+    jest.useFakeTimers({
+      now: BO_NOW,
+      doNotFake: [
+        'nextTick',
+        'queueMicrotask',
+        'setImmediate',
+        'clearImmediate',
+        'setTimeout',
+        'clearTimeout',
+        'setInterval',
+        'clearInterval',
+        'performance',
+        'hrtime',
+      ],
+    }),
+  );
+  afterEach(() => {
+    jest.useRealTimers();
+    jest.restoreAllMocks();
+  });
+
+  /** An earlier purchase left store pickup chosen. */
+  async function stalePickup(h: ReturnType<typeof setup>) {
+    await h.seedCart([
+      { productId: BO_PRODUCT, quantity: 1, unitPriceCents: 1500 },
+    ]);
+    const asked = await h.turn('Quiero comprar', []);
+    const pickup = buttons(asked).find((b) =>
+      b.id.startsWith('fulfil_pickup:'),
+    )!;
+    await h.turn('Recoger en tienda', [], {
+      interactiveReplyId: pickup.id,
+      inboundEvent: EVENT('wamid.p1'),
+    });
+    expect(await h.cart.shippingMode(BO_SENDER)).toBe('pickup');
+  }
+
+  /** An earlier purchase left confirmed delivery data (no shipping mode). */
+  async function staleConfirmedDraft(h: ReturnType<typeof setup>) {
+    await h.seedCart([
+      { productId: BO_PRODUCT, quantity: 1, unitPriceCents: 1500 },
+    ]);
+    const asked = await h.turn('Quiero comprar', []);
+    const delivery = buttons(asked).find((b) =>
+      b.id.startsWith('fulfil_delivery:'),
+    )!;
+    const confirmation = await h.turn('Envío a domicilio', [], {
+      interactiveReplyId: delivery.id,
+      inboundEvent: EVENT('wamid.d1'),
+    });
+    (confirmation as { onSent?: () => void }).onSent?.();
+    await h.turn('SÍ', [], { inboundEvent: EVENT('wamid.d2') });
+    // A later cart change drops the shipping choice; the data stay confirmed.
+    await h.cart.setItem(
+      BO_SENDER,
+      { productId: BO_PRODUCT, quantity: 2 },
+      new Set([BO_PRODUCT]),
+    );
+    expect(await h.cart.shippingMode(BO_SENDER)).toBeNull();
+    expect(await h.checkout.confirmedDraft(BO_SENDER)).not.toBeNull();
+  }
+
+  const expectFulfilmentQuestion = (decision: unknown) => {
+    expect(reply(decision)).toBe(FULFILMENT_QUESTION);
+    expect(buttons(decision).map((b) => b.title)).toEqual([
+      'Envío a domicilio',
+      'Recoger en tienda',
+    ]);
+    expect(messages(decision).join('\n')).not.toContain('Resumen de su pedido');
+  };
+
+  it('(a) a stale shipping mode: the fulfilment question with both buttons, no summary', async () => {
+    const h = setup();
+    await stalePickup(h);
+    const decision = await h.turn('Confirmo mi pedido apartado', [], {
+      interactiveReplyId: TAP,
+      inboundEvent: EVENT('wamid.t1'),
+    });
+    expectFulfilmentQuestion(decision);
+    expect(h.seen).toHaveLength(0);
+  });
+
+  it('(b) a stale confirmed delivery draft: the fulfilment question with both buttons, no summary', async () => {
+    const h = setup();
+    await staleConfirmedDraft(h);
+    const decision = await h.turn('Confirmo mi pedido apartado', [], {
+      interactiveReplyId: TAP,
+      inboundEvent: EVENT('wamid.t1'),
+    });
+    expectFulfilmentQuestion(decision);
+    expect(h.seen).toHaveLength(0);
+  });
+
+  it('(c) the cart notice and the question are two messages, in order, both recorded', async () => {
+    const h = setup();
+    const decision = await h.turn('Confirmo mi pedido apartado', [], {
+      interactiveReplyId: TAP,
+    });
+    expect(messages(decision)).toEqual([
+      `${ADDED}\n\n${CART_BLOCK}`,
+      FULFILMENT_QUESTION,
+    ]);
+    const recorded = h.sessionStore
+      .read(BO_SENDER)
+      .at(-1)!
+      .messages.filter((m) => m.role === 'assistant')
+      .map((m) => (typeof m.content === 'string' ? m.content : ''))
+      .join('\n\n');
+    expect(recorded).toContain(ADDED);
+    expect(recorded.endsWith(FULFILMENT_QUESTION)).toBe(true);
+  });
+
+  it('(d) the pickup tap afterwards continues to the pickup summary', async () => {
+    const h = setup();
+    await stalePickup(h);
+    const asked = await h.turn('Confirmo mi pedido apartado', [], {
+      interactiveReplyId: TAP,
+      inboundEvent: EVENT('wamid.t1'),
+    });
+    const pickup = buttons(asked).find((b) =>
+      b.id.startsWith('fulfil_pickup:'),
+    );
+    expect(pickup).toBeDefined();
+    const summary = await h.turn('Recoger en tienda', [], {
+      interactiveReplyId: pickup!.id,
+      inboundEvent: EVENT('wamid.t2'),
+    });
+    expect(reply(summary)).toContain('*Resumen de su pedido* 🧾');
+    expect(reply(summary)).toContain('(pedido apartado BO-000012)');
+    expect(buttons(summary).map((b) => b.title)).toEqual([
+      '✅ Confirmar pedido',
+      '✏️ Cambiar algo',
+    ]);
+  });
+});
+
 describe('the bare yes only confirms when nothing else could own it', () => {
   afterEach(() => jest.restoreAllMocks());
 
@@ -459,7 +610,7 @@ describe('the bare yes only confirms when nothing else could own it', () => {
     async (text) => {
       const h = setup();
       const decision = await h.turn(text, []);
-      expect(reply(decision)).toContain(ADDED.split('.')[0]);
+      expect(messages(decision)[0]).toContain(ADDED.split('.')[0]);
       expect((await h.slot())?.items).toEqual([backorderCartLine()]);
       expect(h.seen).toHaveLength(0);
     },
@@ -508,7 +659,7 @@ describe('the bare yes only confirms when nothing else could own it', () => {
       say('Su pedido apartado BO-000012 ya llegó. ¿Lo confirma?'),
     ]);
     const decision = await h.turn('sí', []);
-    expect(reply(decision)).toContain(
+    expect(messages(decision)[0]).toContain(
       'Listo, su pedido apartado *BO-000012* ya está en su carrito:',
     );
     expect((await h.slot())?.items).toHaveLength(1);
