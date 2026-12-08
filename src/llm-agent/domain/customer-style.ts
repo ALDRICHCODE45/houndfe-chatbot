@@ -407,6 +407,16 @@ const TU_PHRASES: ReadonlyArray<readonly [string, string]> = [
   ],
   ['¿Quiere que se lo apartemos?', '¿Quieres que te lo apartemos?'],
   ['¿Cuántas piezas le aparto?', '¿Cuántas piezas te aparto?'],
+  // T26 (S32): the failed schedule (offer kept, team told) and the
+  // set-aside question with no offer.
+  [
+    'Tuve un problema para apartarlo; ya avisé al equipo y le escriben por aquí. Si quiere, intente de nuevo con *Sí, apártamelo*.',
+    'Tuve un problema para apartarlo; ya avisé al equipo y te escriben por aquí. Si quieres, intenta de nuevo con *Sí, apártamelo*.',
+  ],
+  [
+    '¿Qué producto quiere que le aparte?',
+    '¿Qué producto quieres que te aparte?',
+  ],
   [
     '¿Cuántas piezas le agrego al carrito?',
     '¿Cuántas piezas te agrego al carrito?',

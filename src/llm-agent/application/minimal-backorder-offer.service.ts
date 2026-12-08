@@ -6,20 +6,22 @@ import {
   type BackorderClient,
   type BackorderCustomerInput,
 } from '../../backorders/domain/backorder';
-import type {
-  BackorderOfferCapability,
-  BackorderOfferInput,
+import {
+  backorderOfferButtons,
+  type BackorderOfferCapability,
+  type BackorderOfferInput,
 } from '../../backorders/domain/backorder-offer';
 import { normalizeCustomerCheckoutContext } from '../../chatbot-api/domain/dtos/checkout-context.dto';
 import type { ChatbotApiClient } from '../../chatbot-api/domain/chatbot-api.client';
 import { ChatbotApiError } from '../../chatbot-api/domain/errors';
 import type { CustomerProfileService } from '../../customer-profile/application/customer-profile.service';
+import type { HumanRequestCreateService } from '../../human-requests/application/human-request-create.service';
 import { parseMexicanWhatsAppPhone } from '../../sale-flow/domain/mexican-whatsapp-phone';
 import {
   BACKORDER_ASK_NAME_REPLY,
   BACKORDER_ASK_QUANTITY_REPLY,
   BACKORDER_DECLINE_REPLY,
-  BACKORDER_FAILED_REPLY,
+  BACKORDER_FAILED_TEAM_REPLY,
   BACKORDER_RETRY_REPLY,
   backorderAvailableNowReply,
   backorderDuplicateReply,
@@ -28,8 +30,12 @@ import {
   backorderStatusReply,
   isActiveBackorder,
 } from '../domain/backorder-copy';
+import { isSetAsideRequest } from '../domain/backorder-set-aside';
 import { classifyConfirmationReply } from '../domain/confirmation-reply';
-import { parseInteractiveReplyId } from '../domain/customer-reply';
+import {
+  parseInteractiveReplyId,
+  type CustomerReplyInteractive,
+} from '../domain/customer-reply';
 import { statedUnitCount } from '../domain/minimal-cart-request';
 import { BackorderGates } from './gates/backorder.gates';
 import {
@@ -46,13 +52,24 @@ export interface MinimalBackorderDeps {
     CustomerProfileService,
     'cached' | 'load' | 'record'
   >;
+  /**
+   * T26 (S32): the existing team request intake (askTeam). A failure a
+   * retry would not fix tells the team once per offer. Optional only as a
+   * test seam; without it the reply is the same and nothing is sent.
+   */
+  readonly team?: Pick<HumanRequestCreateService, 'askTeam'>;
   /** Test seam; production uses `Date.now`. */
   readonly clock?: () => number;
 }
 
 /** What the customer turn answers; `null` leaves the turn to the normal flow. */
 export type MinimalBackorderTurn =
-  | { readonly kind: 'reply'; readonly reply: string }
+  | {
+      readonly kind: 'reply';
+      readonly reply: string;
+      /** T26: the offer buttons again after a failure that kept the offer. */
+      readonly interactive?: CustomerReplyInteractive;
+    }
   /** A tapped offer button that no longer answers anything. */
   | { readonly kind: 'stale' };
 
@@ -92,6 +109,10 @@ const NOT_A_NAME = new Set([
 ]);
 const NAME_WORD = /^[\p{L}][\p{L}'’.-]*$/u;
 const NAME_MAX = 40;
+
+/** One-line staff summary of the T26 team request. */
+const TEAM_SUMMARY =
+  'No se pudo registrar un pedido por reposición desde el chat; el cliente espera que le escriban.';
 
 const fold = (text: string): string =>
   text.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
@@ -207,9 +228,12 @@ export class MinimalBackorderOfferService implements BackorderOfferCapability {
     // Another button is another message: it spends the offer.
     if (input.interactiveReplyId !== undefined && tap === null)
       return this.spend(senderId, offer);
+    // T26 (S32): the button title typed out («sí, apártamelo») is a yes.
     const verdict =
       tap === null
-        ? classifyConfirmationReply(input.text)
+        ? isSetAsideRequest(input.text)
+          ? 'accept'
+          : classifyConfirmationReply(input.text)
         : tap.action === 'schedule'
           ? 'accept'
           : 'decline';
@@ -287,7 +311,9 @@ export class MinimalBackorderOfferService implements BackorderOfferCapability {
   /**
    * Schedules `quantity` units. The offer is claimed first (single use across
    * concurrent turns); a retryable failure or a missing name puts it back with
-   * its original expiry, so the customer can answer again.
+   * its original expiry, so the customer can answer again. T26 (S32): a
+   * failure a retry would not fix puts it back too (the buttons go again)
+   * and tells the team once per offer.
    */
   private async schedule(
     senderId: string,
@@ -296,8 +322,21 @@ export class MinimalBackorderOfferService implements BackorderOfferCapability {
     name: string | null,
   ): Promise<MinimalBackorderTurn | null> {
     if (!(await this.claim(senderId, offer))) return null;
+    // Nothing was sent yet: the next yes starts over with this count.
+    const beforeCreate: BackorderOfferState =
+      offer.stage === 'retry'
+        ? offer
+        : {
+            ...offer,
+            stage: 'offer',
+            statedQuantity: quantity,
+            quantity: null,
+          };
     const phone = parseMexicanWhatsAppPhone(senderId);
-    if (phone === null) return this.reply(BACKORDER_FAILED_REPLY);
+    if (phone === null) {
+      this.logger.warn('backorder schedule failed: sender is not a MX number');
+      return this.failedWithTeam(senderId, beforeCreate, quantity);
+    }
     // A retry replays the first request's customer: the same idempotency key
     // must never carry a different body (the customer may exist by now).
     const resolved: Resolved =
@@ -309,7 +348,8 @@ export class MinimalBackorderOfferService implements BackorderOfferCapability {
       return this.reply(BACKORDER_ASK_NAME_REPLY);
     }
     if (resolved.kind === 'failed') {
-      if (!resolved.retryable) return this.reply(BACKORDER_FAILED_REPLY);
+      if (!resolved.retryable)
+        return this.failedWithTeam(senderId, beforeCreate, quantity);
       this.rearm(senderId, offer);
       return this.reply(BACKORDER_RETRY_REPLY);
     }
@@ -327,9 +367,74 @@ export class MinimalBackorderOfferService implements BackorderOfferCapability {
       });
       return this.reply(BACKORDER_RETRY_REPLY);
     }
-    if (outcome.kind === 'failed') return this.reply(BACKORDER_FAILED_REPLY);
+    if (outcome.kind === 'failed')
+      // The same body under the same key: the next yes replays it (L11).
+      return this.failedWithTeam(
+        senderId,
+        { ...offer, stage: 'retry', quantity, customer: resolved.customer },
+        quantity,
+      );
     if (name !== null) void this.rememberName(senderId, name);
     return this.reply(outcome.reply);
+  }
+
+  /**
+   * T26 (S32): the offer goes back (durable, original expiry) and the team is
+   * asked once per offer through the existing request intake. A failed
+   * intake is logged and tried again on the next failure; the customer gets
+   * the same reply either way.
+   */
+  private async failedWithTeam(
+    senderId: string,
+    state: BackorderOfferState,
+    quantity: number,
+  ): Promise<MinimalBackorderTurn> {
+    const notified =
+      state.teamNotified === true ||
+      (await this.notifyTeam(senderId, state, quantity));
+    this.rearm(senderId, notified ? { ...state, teamNotified: true } : state);
+    return {
+      kind: 'reply',
+      reply: BACKORDER_FAILED_TEAM_REPLY,
+      interactive: {
+        type: 'buttons',
+        buttons: backorderOfferButtons(state.decisionId),
+      },
+    };
+  }
+
+  /** `true` when the request was created or queued. Never throws. */
+  private async notifyTeam(
+    senderId: string,
+    offer: BackorderOfferState,
+    quantity: number,
+  ): Promise<boolean> {
+    const { team } = this.deps;
+    if (team === undefined) return false;
+    try {
+      const outcome = await team.askTeam({
+        senderId,
+        // Stable per offer, so the backend's dedup key matches a repeat too.
+        question:
+          `No pude registrar el pedido por reposición de «${offer.productName}» ` +
+          `(${quantity} ${quantity === 1 ? 'pieza' : 'piezas'}) que pidió el cliente. ` +
+          `Por favor regístrenlo o escríbanle por WhatsApp. Ref. ${offer.decisionId}`,
+        summary: TEAM_SUMMARY,
+        productIds: [offer.productId],
+        ...(offer.variantId === null ? {} : { variantIds: [offer.variantId] }),
+      });
+      if (outcome.kind === 'failed') {
+        this.logger.warn(`backorder team request failed: ${outcome.reason}`);
+        return false;
+      }
+      this.logger.log(`backorder team request: ${outcome.kind}`);
+      return true;
+    } catch (error) {
+      this.logger.warn(
+        `backorder team request failed: ${error instanceof Error ? error.name : 'unknown'}`,
+      );
+      return false;
+    }
   }
 
   private rearm(senderId: string, state: BackorderOfferState): void {

@@ -71,6 +71,7 @@ import {
 } from '../delivery-zones/application/delivery-zone-intake.service';
 import { HumanHandoffModule } from '../human-handoff/human-handoff.module';
 import { HumanRequestsServicesModule } from '../human-requests/human-requests.module';
+import { HumanRequestCreateService } from '../human-requests/application/human-request-create.service';
 import {
   HUMAN_REQUEST_FEED_STORE,
   type HumanRequestFeedStore,
@@ -361,6 +362,7 @@ const PAYMENT_RESUME_STEP_BINDING = Symbol('PAYMENT_RESUME_STEP_BINDING');
         CHATBOT_API_CLIENT,
         BackorderOfferRegistry,
         CustomerProfileService,
+        HumanRequestCreateService,
       ],
       useFactory: (
         gates: BackorderGates,
@@ -368,12 +370,15 @@ const PAYMENT_RESUME_STEP_BINDING = Symbol('PAYMENT_RESUME_STEP_BINDING');
         chatbotApi: ChatbotApiClient,
         registry: BackorderOfferRegistry,
         profiles: CustomerProfileService,
+        // T26 (S32): a failed schedule tells the team (askTeam intake).
+        team: HumanRequestCreateService,
       ) => {
         const service = new MinimalBackorderOfferService({
           backorders,
           chatbotApi,
           gates,
           profiles,
+          team,
         });
         registry.register(service);
         return service;
