@@ -286,7 +286,7 @@ ddescribe(
           .useValue({})
           .overrideProvider(CHATBOT_API_CLIENT)
           .useValue({
-            submitRestockIntake: submit,
+            createRestockRequest: submit,
             getRestockDecision: getDecision,
             recordRestockApplicationOutcome: recordOutcome,
           })
@@ -304,7 +304,17 @@ ddescribe(
           historicalPollId: DECISION,
         });
         expect(submit).toHaveBeenCalledTimes(1);
-        expect(submit).toHaveBeenCalledWith(intake);
+        expect(submit).toHaveBeenCalledWith(
+          intake,
+          expect.objectContaining({
+            needs:
+              'El cliente pregunta cuándo vuelve a haber «Collar». Quiere 2 unidades.',
+            context: {
+              productIds: ['44444444-4444-4444-8444-444444444444'],
+              quantity: 2,
+            },
+          }),
+        );
         expect(await reservationRows()).toEqual([
           expect.objectContaining({
             sender_id: SENDER,

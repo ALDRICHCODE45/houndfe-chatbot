@@ -70,8 +70,10 @@ const build = (
     markUnknown: jest.fn(),
   } as unknown as jest.Mocked<RestockPostLedgerPort>;
   const client = {
-    submitRestockIntake: jest.fn(),
-  } as unknown as jest.Mocked<Pick<ChatbotApiClient, 'submitRestockIntake'>>;
+    createRestockRequest: jest.fn(),
+  } as unknown as jest.Mocked<
+    Required<Pick<ChatbotApiClient, 'createRestockRequest'>>
+  >;
   return {
     service: new RestockIntakeService(
       reservations,
@@ -93,7 +95,7 @@ describe('receipt-recorded enqueue seam', () => {
       reason: 'single_sender_vacant',
     });
     f.ledger.beginPost.mockResolvedValue({ action: 'authorize_post' });
-    f.client.submitRestockIntake.mockResolvedValue(receiptFor(intake()));
+    f.client.createRestockRequest.mockResolvedValue(receiptFor(intake()));
     f.ledger.recordReceipt.mockResolvedValue({
       action: 'record_receipt',
       backendDecisionId: DECISION,
@@ -152,7 +154,7 @@ describe('receipt-recorded enqueue seam', () => {
     expect(f.ledger.markUnknown).not.toHaveBeenCalled();
     expect(f.ledger.beginPost).toHaveBeenCalledTimes(1);
     expect(f.ledger.recordReceipt).toHaveBeenCalledTimes(1);
-    expect(f.client.submitRestockIntake).toHaveBeenCalledTimes(1);
+    expect(f.client.createRestockRequest).toHaveBeenCalledTimes(1);
   });
 
   it.each([
@@ -196,9 +198,9 @@ describe('receipt-recorded enqueue seam', () => {
       );
     }
     if (kind === 'failed-post')
-      f.client.submitRestockIntake.mockRejectedValue(new Error('POST'));
+      f.client.createRestockRequest.mockRejectedValue(new Error('POST'));
     if (kind === 'bad-receipt')
-      f.client.submitRestockIntake.mockResolvedValue(
+      f.client.createRestockRequest.mockResolvedValue(
         {} as RestockIntakeReceipt,
       );
     if (kind === 'hold') {
@@ -231,7 +233,7 @@ describe('RestockIntakeService.coordinate', () => {
       reason: 'single_sender_vacant',
     });
     ledger.beginPost.mockResolvedValue({ action: 'authorize_post' });
-    client.submitRestockIntake.mockResolvedValue(receiptFor(i));
+    client.createRestockRequest.mockResolvedValue(receiptFor(i));
     ledger.recordReceipt.mockResolvedValue({
       action: 'record_receipt',
       backendDecisionId: DECISION,
@@ -247,8 +249,11 @@ describe('RestockIntakeService.coordinate', () => {
       requestKey: SOURCE,
       intake: i,
     });
-    expect(client.submitRestockIntake).toHaveBeenCalledTimes(1);
-    expect(client.submitRestockIntake).toHaveBeenCalledWith(i);
+    expect(client.createRestockRequest).toHaveBeenCalledTimes(1);
+    expect(client.createRestockRequest).toHaveBeenCalledWith(
+      i,
+      expect.any(Object),
+    );
     expect(ledger.recordReceipt).toHaveBeenCalledWith({
       senderId: SENDER,
       sourceRequestId: SOURCE,
@@ -271,7 +276,7 @@ describe('RestockIntakeService.coordinate', () => {
     await expect(
       service.coordinate({ senderId: SENDER, intake: intake() }),
     ).resolves.toEqual({ decision: 'existing', historicalPollId: DECISION });
-    expect(client.submitRestockIntake).not.toHaveBeenCalled();
+    expect(client.createRestockRequest).not.toHaveBeenCalled();
   });
 
   it('treats a same-id record replay as existing', async () => {
@@ -282,7 +287,7 @@ describe('RestockIntakeService.coordinate', () => {
       reason: 'single_sender_vacant',
     });
     ledger.beginPost.mockResolvedValue({ action: 'authorize_post' });
-    client.submitRestockIntake.mockResolvedValue(receiptFor(i));
+    client.createRestockRequest.mockResolvedValue(receiptFor(i));
     ledger.recordReceipt.mockResolvedValue({
       action: 'replay_receipt',
       backendDecisionId: DECISION,
@@ -303,7 +308,7 @@ describe('RestockIntakeService.coordinate', () => {
     ledger.beginPost
       .mockResolvedValueOnce({ action: 'authorize_post' })
       .mockResolvedValueOnce({ action: 'hold', reason: 'post_in_flight' });
-    client.submitRestockIntake.mockResolvedValue(receiptFor(i));
+    client.createRestockRequest.mockResolvedValue(receiptFor(i));
     ledger.recordReceipt.mockResolvedValue({
       action: 'record_receipt',
       backendDecisionId: DECISION,
@@ -315,6 +320,6 @@ describe('RestockIntakeService.coordinate', () => {
     ]);
     expect(a).toEqual({ decision: 'recorded', historicalPollId: DECISION });
     expect(b).toEqual({ decision: 'hold', reason: 'post_in_flight' });
-    expect(client.submitRestockIntake).toHaveBeenCalledTimes(1);
+    expect(client.createRestockRequest).toHaveBeenCalledTimes(1);
   });
 });

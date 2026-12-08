@@ -52,6 +52,7 @@ import type {
   ReceiptUploadResponse,
 } from './dtos/receipt-upload.dto';
 import type { ReceiptOutcome } from './dtos/receipt-outcome.dto';
+import type { WrappedIntakeEnvelope } from './dtos/human-requests.dto';
 import type {
   CancelHumanRequestInput,
   CancelHumanRequestResult,
@@ -170,17 +171,36 @@ export interface ChatbotApiClient {
     cc: string,
     options?: OrderHistoryQuery,
   ): Promise<OrderHistoryResponse[]>;
-  /** HD-R2b2: `POST /chatbot-api/human-decisions` RESTOCK intake (scope
-   *  `human-decisions:create`). Single attempt, no retry; resolves only on
-   *  `201`/`200` with a strictly validated immutable historical receipt
-   *  (`PENDING`/v1), never on inferred current decision state. */
+  /** HD-R2b2: legacy `POST /chatbot-api/human-decisions` RESTOCK intake
+   *  (scope `human-decisions:create`). No longer used by the runtime since NL
+   *  T5 (`createRestockRequest`); kept for the transport contract only. */
   submitRestockIntake(dto: RestockIntakeInput): Promise<RestockIntakeReceipt>;
-  /** HD-R2b3: `POST /chatbot-api/human-decisions` EXPIRATION intake (scope
-   *  `human-decisions:create`). Single attempt, no retry; only a `201`/`200`
-   *  immutable historical `PENDING`/v1 receipt bound to the sent identity
-   *  resolves. HTTP transport only — not wired to runtime. */
+  /** HD-R2b3: legacy `POST /chatbot-api/human-decisions` EXPIRATION intake
+   *  (scope `human-decisions:create`). No longer used by the runtime since NL
+   *  T5 (`createExpirationRequest`); kept for the transport contract only. */
   submitExpirationIntake(
     dto: ExpirationIntakeInput,
+  ): Promise<ExpirationIntakeReceipt>;
+  /** NL T5 (audit S28): RESTOCK intake through `POST /chatbot-api/requests`
+   *  subtype `RESTOCK` (scope `requests:create`) with the customer envelope and
+   *  `detail` = the exact 10-key human-decisions body; `X-Idempotency-Key` =
+   *  `sourceRequestId`. Single attempt, no retry; resolves only the `legacy`
+   *  receipt of a `201`/`200` answer bound to the sent intake (the historical
+   *  poll key); any other answer, documented error or transport failure
+   *  rejects, as the legacy intake did. Optional so hand-built fakes stay
+   *  valid; callers treat a missing method as a failed POST (fail closed). */
+  createRestockRequest?(
+    dto: RestockIntakeInput,
+    envelope: WrappedIntakeEnvelope,
+  ): Promise<RestockIntakeReceipt>;
+  /** NL T5 (audit S24a, backend v0.2): EXPIRATION intake through `POST
+   *  /chatbot-api/requests` subtype `EXPIRATION` (scope `requests:create`),
+   *  `detail` = the exact 4-key body; same single-attempt and fail-closed rules
+   *  as `createRestockRequest`. The decision poll stays `human-decisions:read`.
+   *  Optional like `createRestockRequest`. */
+  createExpirationRequest?(
+    dto: ExpirationIntakeInput,
+    envelope: WrappedIntakeEnvelope,
   ): Promise<ExpirationIntakeReceipt>;
   /** T4b1: `GET /chatbot-api/human-decisions/:id` RESTOCK current-state poll
    *  (scope `human-decisions:read`). The only source of current

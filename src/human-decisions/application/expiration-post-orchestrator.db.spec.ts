@@ -1,6 +1,6 @@
 /** INACTIVE EXPIRATION POST orchestration, PostgreSQL integration (I1/I2): a
  * real ExpirationPostOrchestrator over a real PostgresExpirationPostClaimStore
- * on disposable PostgreSQL, with only submitExpirationIntake mocked. A
+ * on disposable PostgreSQL, with only createExpirationRequest mocked. A
  * test-only wrapper gates beginPost until both prepares arrive and the guard
  * row lock proves both claim UPDATEs observably wait; atomicity stays in the
  * store. No DI, runtime, GET/ACK, ingress, backend reads or process restart. */
@@ -68,10 +68,10 @@ const receipt = (): ExpirationIntakeReceipt => ({
   applyBefore: null,
 });
 
-type MockClient = { submitExpirationIntake: jest.Mock };
+type MockClient = { createExpirationRequest: jest.Mock };
 const mockedClient = (
   impl: () => Promise<ExpirationIntakeReceipt>,
-): MockClient => ({ submitExpirationIntake: jest.fn(impl) as jest.Mock });
+): MockClient => ({ createExpirationRequest: jest.fn(impl) as jest.Mock });
 
 /** Test-only barrier: both prepares must land before either claim starts. */
 class ClaimBarrier {
@@ -285,8 +285,8 @@ ddescribe('EXPIRATION POST orchestration (real PostgreSQL)', () => {
     );
 
     expect(
-      firstClient.submitExpirationIntake.mock.calls.length +
-        secondClient.submitExpirationIntake.mock.calls.length,
+      firstClient.createExpirationRequest.mock.calls.length +
+        secondClient.createExpirationRequest.mock.calls.length,
     ).toBe(1);
     expect(
       outcomes.filter((outcome) => outcome.action === 'receipt_recorded'),
@@ -317,7 +317,7 @@ ddescribe('EXPIRATION POST orchestration (real PostgreSQL)', () => {
         failing,
       ).orchestrateExpirationPost(input()),
     ).resolves.toEqual({ action: 'held_unknown', reason: 'ambiguous_post' });
-    expect(failing.submitExpirationIntake).toHaveBeenCalledTimes(1);
+    expect(failing.createExpirationRequest).toHaveBeenCalledTimes(1);
 
     const rows = await tableRows();
     expect(rows).toHaveLength(1);
@@ -338,7 +338,7 @@ ddescribe('EXPIRATION POST orchestration (real PostgreSQL)', () => {
         fresh,
       ).orchestrateExpirationPost(input()),
     ).resolves.toEqual({ action: 'blocked', reason: 'prepare_unknown_row' });
-    expect(fresh.submitExpirationIntake).not.toHaveBeenCalled();
+    expect(fresh.createExpirationRequest).not.toHaveBeenCalled();
     expect(await tableRows()).toEqual(rows);
   });
 
@@ -354,7 +354,7 @@ ddescribe('EXPIRATION POST orchestration (real PostgreSQL)', () => {
       action: 'receipt_recorded',
       backendDecisionId: DECISION,
     });
-    expect(first.submitExpirationIntake).toHaveBeenCalledTimes(1);
+    expect(first.createExpirationRequest).toHaveBeenCalledTimes(1);
 
     const recorded = await tableRows();
     expect(recorded[0]).toMatchObject({
@@ -374,7 +374,7 @@ ddescribe('EXPIRATION POST orchestration (real PostgreSQL)', () => {
         fresh,
       ).orchestrateExpirationPost(input()),
     ).resolves.toEqual({ action: 'blocked', reason: 'prepare_unknown_row' });
-    expect(fresh.submitExpirationIntake).not.toHaveBeenCalled();
+    expect(fresh.createExpirationRequest).not.toHaveBeenCalled();
     expect(await tableRows()).toEqual(recorded);
   });
 });

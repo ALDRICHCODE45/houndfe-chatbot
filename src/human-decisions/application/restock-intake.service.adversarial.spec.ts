@@ -66,8 +66,10 @@ const build = () => {
     markUnknown: jest.fn(),
   } as unknown as jest.Mocked<RestockPostLedgerPort>;
   const client = {
-    submitRestockIntake: jest.fn(),
-  } as unknown as jest.Mocked<Pick<ChatbotApiClient, 'submitRestockIntake'>>;
+    createRestockRequest: jest.fn(),
+  } as unknown as jest.Mocked<
+    Required<Pick<ChatbotApiClient, 'createRestockRequest'>>
+  >;
   return {
     service: new RestockIntakeService(reservations, ledger, client),
     reservations,
@@ -92,7 +94,7 @@ describe('RestockIntakeService.coordinate adversarial', () => {
       reason: 'single_sender_vacant',
     });
     ledger.beginPost.mockResolvedValue({ action: 'authorize_post' });
-    client.submitRestockIntake.mockRejectedValue(new Error('timeout'));
+    client.createRestockRequest.mockRejectedValue(new Error('timeout'));
     ledger.markUnknown.mockResolvedValue({
       action: 'hold',
       reason: 'unknown_state',
@@ -101,7 +103,7 @@ describe('RestockIntakeService.coordinate adversarial', () => {
     await expect(
       service.coordinate({ senderId: SENDER, intake: i }),
     ).resolves.toEqual({ decision: 'hold', reason: 'unknown_hold' });
-    expect(client.submitRestockIntake).toHaveBeenCalledTimes(1);
+    expect(client.createRestockRequest).toHaveBeenCalledTimes(1);
     expect(ledger.recordReceipt).not.toHaveBeenCalled();
     expect(ledger.markUnknown).toHaveBeenCalledWith({
       senderId: SENDER,
@@ -116,7 +118,7 @@ describe('RestockIntakeService.coordinate adversarial', () => {
       reason: 'single_sender_vacant',
     });
     ledger.beginPost.mockResolvedValue({ action: 'authorize_post' });
-    client.submitRestockIntake.mockRejectedValue(new Error('timeout'));
+    client.createRestockRequest.mockRejectedValue(new Error('timeout'));
     ledger.markUnknown.mockRejectedValue(new Error('db down'));
 
     await expect(
@@ -131,7 +133,7 @@ describe('RestockIntakeService.coordinate adversarial', () => {
       reason: 'single_sender_vacant',
     });
     malformed.ledger.beginPost.mockResolvedValue({ action: 'authorize_post' });
-    malformed.client.submitRestockIntake.mockResolvedValue({
+    malformed.client.createRestockRequest.mockResolvedValue({
       ...receiptFor(intake()),
       status: 'RESOLVED',
     } as unknown as RestockIntakeReceipt);
@@ -150,7 +152,7 @@ describe('RestockIntakeService.coordinate adversarial', () => {
       reason: 'single_sender_vacant',
     });
     mismatched.ledger.beginPost.mockResolvedValue({ action: 'authorize_post' });
-    mismatched.client.submitRestockIntake.mockResolvedValue(
+    mismatched.client.createRestockRequest.mockResolvedValue(
       receiptFor(intake()),
     );
     mismatched.ledger.markUnknown.mockResolvedValue({
@@ -169,7 +171,7 @@ describe('RestockIntakeService.coordinate adversarial', () => {
       reason: 'single_sender_vacant',
     });
     ledger.recordReceipt.mockRejectedValue(new Error('ambiguous commit'));
-    client.submitRestockIntake.mockResolvedValue(receiptFor(i));
+    client.createRestockRequest.mockResolvedValue(receiptFor(i));
     authorizeOnce(ledger);
     ledger.markUnknown.mockResolvedValue({
       action: 'mark_unknown',
@@ -192,7 +194,7 @@ describe('RestockIntakeService.coordinate adversarial', () => {
       action: 'conflict',
       storedBackendDecisionId: DECISION,
     });
-    client.submitRestockIntake.mockResolvedValue(receiptFor(i));
+    client.createRestockRequest.mockResolvedValue(receiptFor(i));
     ledger.beginPost
       .mockResolvedValueOnce({ action: 'authorize_post' })
       .mockResolvedValueOnce({ action: 'hold', reason: 'post_in_flight' });
@@ -215,7 +217,7 @@ describe('RestockIntakeService.coordinate adversarial', () => {
       }),
     ).resolves.toEqual({ decision: 'blocked', reason: 'malformed_input' });
     expect(malformed.reservations.reserve).not.toHaveBeenCalled();
-    expect(malformed.client.submitRestockIntake).not.toHaveBeenCalled();
+    expect(malformed.client.createRestockRequest).not.toHaveBeenCalled();
 
     const collision = build();
     collision.reservations.reserve.mockResolvedValue({
@@ -225,7 +227,7 @@ describe('RestockIntakeService.coordinate adversarial', () => {
     await expect(
       collision.service.coordinate({ senderId: SENDER, intake: intake() }),
     ).resolves.toEqual({ decision: 'blocked', reason: 'collision' });
-    expect(collision.client.submitRestockIntake).not.toHaveBeenCalled();
+    expect(collision.client.createRestockRequest).not.toHaveBeenCalled();
   });
 
   it('blocks an occupied reservation without a POST', async () => {
@@ -240,7 +242,7 @@ describe('RestockIntakeService.coordinate adversarial', () => {
       service.coordinate({ senderId: SENDER, intake: intake() }),
     ).resolves.toEqual({ decision: 'blocked', reason: 'occupied' });
     expect(ledger.beginPost).not.toHaveBeenCalled();
-    expect(client.submitRestockIntake).not.toHaveBeenCalled();
+    expect(client.createRestockRequest).not.toHaveBeenCalled();
   });
 
   it('returns a typed open-limit block without a POST at the sender cap', async () => {
@@ -255,7 +257,7 @@ describe('RestockIntakeService.coordinate adversarial', () => {
       service.coordinate({ senderId: SENDER, intake: intake() }),
     ).resolves.toEqual({ decision: 'blocked', reason: 'open_limit' });
     expect(ledger.beginPost).not.toHaveBeenCalled();
-    expect(client.submitRestockIntake).not.toHaveBeenCalled();
+    expect(client.createRestockRequest).not.toHaveBeenCalled();
   });
 
   it('holds without a POST on a reserve or beginPost error', async () => {
@@ -264,7 +266,7 @@ describe('RestockIntakeService.coordinate adversarial', () => {
     await expect(
       reserveError.service.coordinate({ senderId: SENDER, intake: intake() }),
     ).resolves.toEqual({ decision: 'hold', reason: 'unknown_hold' });
-    expect(reserveError.client.submitRestockIntake).not.toHaveBeenCalled();
+    expect(reserveError.client.createRestockRequest).not.toHaveBeenCalled();
 
     const beginError = build();
     beginError.reservations.reserve.mockResolvedValue({
@@ -276,6 +278,6 @@ describe('RestockIntakeService.coordinate adversarial', () => {
     await expect(
       beginError.service.coordinate({ senderId: SENDER, intake: intake() }),
     ).resolves.toEqual({ decision: 'hold', reason: 'unknown_hold' });
-    expect(beginError.client.submitRestockIntake).not.toHaveBeenCalled();
+    expect(beginError.client.createRestockRequest).not.toHaveBeenCalled();
   });
 });

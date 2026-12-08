@@ -221,6 +221,7 @@ import {
   OPEN_REQUESTS_MAX_LIMIT,
   isCanonicalUtcMs,
   isCreateHumanRequestInput,
+  isWrappedIntakeEnvelope,
   normalizeDeliveryOutcome,
   parseDeliveryOutcomeAck,
   parseFeedPage,
@@ -242,6 +243,7 @@ import {
   type ReadFeedOptions,
   type ReadFeedResult,
   type RecordDeliveryOutcomeResult,
+  type WrappedIntakeEnvelope,
 } from '../domain/dtos/human-requests.dto';
 import {
   AuthError,
@@ -1317,6 +1319,117 @@ export class ChatbotApiHttpClient
       );
     }
 
+    return receipt;
+  }
+
+  /**
+   * NL T5 (audit S28): RESTOCK through `POST /chatbot-api/requests`, subtype
+   * `RESTOCK`, envelope + `detail` = the exact normalized 10-key intake. See
+   * `postWrappedIntake` for the single-attempt, fail-closed rules.
+   */
+  async createRestockRequest(
+    dto: RestockIntakeInput,
+    envelope: WrappedIntakeEnvelope,
+  ): Promise<RestockIntakeReceipt> {
+    const sent = normalizeRestockIntake(dto);
+    if (sent === null) {
+      throw new ChatbotApiError(
+        'RESTOCK intake DTO failed local validation',
+        null,
+        undefined,
+        null,
+      );
+    }
+    return this.postWrappedIntake('RESTOCK', sent, envelope, (legacy) =>
+      normalizeRestockIntakeReceipt(legacy, sent),
+    );
+  }
+
+  /**
+   * NL T5 (audit S24a, backend v0.2): EXPIRATION through `POST
+   * /chatbot-api/requests`, subtype `EXPIRATION`, envelope + `detail` = the
+   * exact normalized 4-key intake. The decision poll is unchanged.
+   */
+  async createExpirationRequest(
+    dto: ExpirationIntakeInput,
+    envelope: WrappedIntakeEnvelope,
+  ): Promise<ExpirationIntakeReceipt> {
+    const sent = normalizeExpirationIntake(dto);
+    if (sent === null) {
+      throw new ChatbotApiError(
+        'EXPIRATION intake DTO failed local validation',
+        null,
+        undefined,
+        null,
+      );
+    }
+    return this.postWrappedIntake('EXPIRATION', sent, envelope, (legacy) =>
+      normalizeExpirationIntakeReceipt(legacy, sent),
+    );
+  }
+
+  /**
+   * One wrapped create (contract-requests.md): the envelope is checked locally
+   * and only known keys go on the wire, `detail` is the already-normalized
+   * legacy body and `X-Idempotency-Key` = its `sourceRequestId`. Exactly one
+   * POST, no retry. Only a `201`/`200` whose `legacy` receipt binds to the sent
+   * intake resolves; every documented error, other status or transport failure
+   * rejects (as the legacy intake), so callers keep their fail-closed holds.
+   */
+  private async postWrappedIntake<
+    TSent extends { sourceRequestId: string },
+    TReceipt,
+  >(
+    subtype: 'RESTOCK' | 'EXPIRATION',
+    sent: TSent,
+    envelope: WrappedIntakeEnvelope,
+    bindLegacy: (legacy: unknown) => TReceipt | null,
+  ): Promise<TReceipt> {
+    if (!isWrappedIntakeEnvelope(envelope)) {
+      throw new ChatbotApiError(
+        `${subtype} request envelope failed local validation`,
+        null,
+        undefined,
+        null,
+      );
+    }
+    const body = toCreateHumanRequestBody({
+      ...envelope,
+      sourceRequestId: sent.sourceRequestId,
+      subtype,
+      detail: sent,
+    } as unknown as CreateHumanRequestInput);
+    let response: AxiosResponse<unknown>;
+    try {
+      response = await lastValueFrom(
+        this.httpService.request<unknown>(
+          this.buildAuthedRequestConfig({
+            method: 'POST',
+            url: '/chatbot-api/requests',
+            data: body,
+            headers: { 'X-Idempotency-Key': sent.sourceRequestId },
+          }),
+        ),
+      );
+    } catch (error) {
+      throw this.mapError(error);
+    }
+    const created =
+      response.status === 201 || response.status === 200
+        ? parseHumanRequestCreated(response.data)
+        : null;
+    const receipt =
+      created === null || created.legacy === undefined
+        ? null
+        : bindLegacy(created.legacy);
+    if (receipt === null) {
+      throw new UpstreamError(
+        `Chatbot API ${subtype} request response was invalid`,
+        response.status,
+        response.data,
+        extractErrorCode(response.data),
+      );
+    }
     return receipt;
   }
 

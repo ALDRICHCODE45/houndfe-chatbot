@@ -1,5 +1,5 @@
-/** INACTIVE, unwired EXPIRATION POST orchestrator (O1/O2): plain class — no DI,
- * GET, ACK or runtime wiring. Single POST only after the store's atomic claim
+/** EXPIRATION POST orchestrator (O1/O2): plain class — no GET or ACK. NL T5:
+ * the single POST is `POST /chatbot-api/requests` subtype EXPIRATION. Single POST only after the store's atomic claim
  * authorizes; ambiguous outcomes fail closed (never resend, never fake UNKNOWN). */
 import {
   normalizeExpirationIntakeReceipt,
@@ -15,6 +15,10 @@ import type {
   PostgresExpirationPostClaimStore,
 } from '../infrastructure/postgres-expiration-post-claim.store';
 import type { ChatbotApiClient } from '../../chatbot-api/domain/chatbot-api.client';
+import {
+  buildWrappedRequestEnvelope,
+  subjectContext,
+} from '../domain/wrapped-request-envelope';
 
 export type ExpirationPostStorePort = Pick<
   PostgresExpirationPostClaimStore,
@@ -23,7 +27,7 @@ export type ExpirationPostStorePort = Pick<
 
 export type ExpirationPostClientPort = Pick<
   ChatbotApiClient,
-  'submitExpirationIntake'
+  'createExpirationRequest'
 >;
 
 export type ExpirationPostOrchestrationOutcome =
@@ -45,6 +49,14 @@ interface FrozenInput {
   readonly sourceRequestId: string;
   readonly intake: ExpirationIntakeInput;
 }
+
+/** NL T5 (S24a): optional request details from the caller (never ledger
+ *  identity): the readable need and the triggering WhatsApp message id. */
+interface FrozenDetails {
+  readonly needs?: string;
+  readonly triggerWaMessageId?: string;
+}
+const DETAIL_KEYS = ['needs', 'triggerWaMessageId'];
 
 const UUID =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -84,9 +96,59 @@ function snapshotOwn(
   }
 }
 
-function snapshotInput(input: unknown): FrozenInput | null {
-  const snap = snapshotOwn(input, INPUT_KEYS);
+/** Known optional keys only, each a string when present; anything else null. */
+function snapshotDetails(value: unknown): FrozenDetails | null {
+  try {
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+      return null;
+    }
+    const proto = Reflect.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) return null;
+    const out: Record<string, string> = {};
+    for (const key of Reflect.ownKeys(value)) {
+      if (typeof key !== 'string' || !DETAIL_KEYS.includes(key)) return null;
+      const descriptor = Object.getOwnPropertyDescriptor(value, key);
+      if (!descriptor || !('value' in descriptor)) return null;
+      if (descriptor.value === undefined) continue;
+      if (typeof descriptor.value !== 'string') return null;
+      out[key] = descriptor.value;
+    }
+    return Object.freeze(out);
+  } catch {
+    return null;
+  }
+}
+
+function hasOwnDetails(input: unknown): boolean {
+  try {
+    return (
+      typeof input === 'object' &&
+      input !== null &&
+      Object.prototype.hasOwnProperty.call(input, 'details')
+    );
+  } catch {
+    return false;
+  }
+}
+
+function snapshotInput(
+  input: unknown,
+): { input: FrozenInput; details: FrozenDetails } | null {
+  const withDetails = hasOwnDetails(input);
+  const snap = snapshotOwn(
+    input,
+    withDetails ? [...INPUT_KEYS, 'details'] : INPUT_KEYS,
+  );
   if (snap === null) return null;
+  const details: FrozenDetails | null = withDetails
+    ? snapshotDetails(snap.details)
+    : {};
+  if (details === null) return null;
+  const core = snapshotCore(snap);
+  return core === null ? null : { input: core, details };
+}
+
+function snapshotCore(snap: Record<string, unknown>): FrozenInput | null {
   const { senderId, sourceRequestId } = snap;
   if (typeof senderId !== 'string' || !senderId.trim()) return null;
   if (typeof sourceRequestId !== 'string' || !UUID.test(sourceRequestId)) {
@@ -109,13 +171,17 @@ export class ExpirationPostOrchestrator {
   constructor(
     private readonly store: ExpirationPostStorePort,
     private readonly client: ExpirationPostClientPort,
+    private readonly clock: () => Date = () => new Date(),
   ) {}
 
   async orchestrateExpirationPost(
     raw: unknown,
   ): Promise<ExpirationPostOrchestrationOutcome> {
-    const input = snapshotInput(raw);
-    if (input === null) return { action: 'blocked', reason: 'malformed_input' };
+    const frozen = snapshotInput(raw);
+    if (frozen === null) {
+      return { action: 'blocked', reason: 'malformed_input' };
+    }
+    const { input, details } = frozen;
 
     let prepared: ExpirationPrepareDecision;
     try {
@@ -153,8 +219,19 @@ export class ExpirationPostOrchestrator {
 
     let verified: ExpirationIntakeReceipt | null;
     try {
+      // NL T5 (S24a, backend v0.2): wrapped create through
+      // /chatbot-api/requests, linked to the customer and the conversation.
+      const envelope = buildWrappedRequestEnvelope({
+        senderId: input.senderId,
+        now: this.clock(),
+        needs: details.needs,
+        context: subjectContext(input.intake.productId, input.intake.variantId),
+        triggerWaMessageId: details.triggerWaMessageId,
+      });
+      const create = this.client.createExpirationRequest;
+      if (typeof create !== 'function') throw new Error('no requests client');
       verified = normalizeExpirationIntakeReceipt(
-        await this.client.submitExpirationIntake(input.intake),
+        await create.call(this.client, input.intake, envelope),
         input.intake,
       );
     } catch {
