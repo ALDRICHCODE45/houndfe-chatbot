@@ -66,6 +66,13 @@ export type CustomerReplyLocation = {
 
 export interface CustomerReply {
   reply: string;
+  /**
+   * Audit T25 (S33): plain texts sent as their own WhatsApp messages, in
+   * order, BEFORE `reply` (after any media). `reply` stays the last message
+   * and keeps `interactive` / `location`. Absent or empty: one message, as
+   * always.
+   */
+  precedingReplies?: readonly string[];
   media?: readonly CustomerReplyMedia[];
   interactive?: CustomerReplyInteractive;
   location?: CustomerReplyLocation;
