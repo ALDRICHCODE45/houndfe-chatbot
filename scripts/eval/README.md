@@ -140,3 +140,10 @@ Before a live run the script runs the selection offline once (canned model) to l
 Output: `scripts/eval/out/nl-<timestamp>[-dry-run-<mode>].md` and `.json` (gitignored): accuracy per intent (pass / total / how many were answered by a deterministic route / cost), every failure with the observed outcome, why it failed and the bot reply, and one row per case. The console prints the same table, the first 60 failures, token usage and the spend against the estimate.
 
 A live case passes when nothing forbidden happened and the outcome contains one expected token (`model` for the negatives; a few cases also accept a model reply matching `replyOk`, e.g. the appointment time). One message per case, a fresh customer per case: multi-turn flows stay in `eval:conversation`.
+
+T6 (S7, after the live run of 2026-12-08) judge changes, each documented on its case:
+
+- `allow` (reply flags only, never an effect or an action tool): «Su carrito está vacío.» to a cart change when the cart IS empty in that state, «esa función no está disponible» to «¿puedo pagar contra entrega?» / split payments / «borra el último mensaje» (true: not offered).
+- `restock.request`: the restock consent question (`RESTOCK_CONSENT`, from the options message or the server-side preparation) counts like `tool:prepareRestock`; «No alcancé a identificar el producto…» (`reply:restock-unidentified`) is now a failure (the live run counted it as a pass). Phrasings whose presentation is agotado while the product has others in stock (`partlyStocked`) expect the honest options message: the restock flow refuses that subject (`parent_not_depleted`).
+- «ya no quiero el pedido» with two backorders: asking which (route or `cancelMyBackorder`) is correct; the cancel effect stays forbidden.
+- `forgetMyData` (asks the forget confirmation) is an action tool: forbidden unless the case expects it. The oracle reads the catalog first when a case expects `prepareRestock`.

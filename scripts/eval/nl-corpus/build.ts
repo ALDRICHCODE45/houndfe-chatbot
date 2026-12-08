@@ -53,6 +53,13 @@ export const CHECKOUT: readonly NlOutcome[] = [
   'tool:reviewCheckout',
   'tool:prepareOrder',
 ];
+/**
+ * T6: the restock consent question, from the options message («¿Quiere que
+ * le pregunte al equipo cuándo vuelve a llegar?») or from the preparation
+ * («¿Quiere que consulte si hay una fecha estimada de reposición?»).
+ */
+export const RESTOCK_CONSENT =
+  /(?:pregunte|pregunto) al equipo cu[aá]ndo (?:nos )?vuelve a llegar|consulte si hay una fecha estimada de reposici[oó]n|le averiguo cu[aá]ndo nos vuelve a llegar/i;
 /** A time like «11:00 a. m.» / «4:30 pm» in a model reply. */
 export const MENTIONS_TIME = /\b\d{1,2}:\d{2}\s*(?:a|p)\.?\s*m\b/i;
 /** The fixture store hours (Lunes a sábado 09:00–19:00, domingo 10–14). */

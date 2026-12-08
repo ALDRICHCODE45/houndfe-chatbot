@@ -1,4 +1,5 @@
 import { Logger } from '@nestjs/common';
+import { whatTimeText } from '../../scheduling/domain/scheduling-copy';
 import { AppointmentContextReader } from './appointment-context.reader';
 
 /**
@@ -79,5 +80,43 @@ describe('AppointmentContextReader (S15b)', () => {
   it('a failed registry read keeps the appointment', async () => {
     const h = reader({ status: () => Promise.reject(new Error('db down')) });
     expect(await h.reader.contextFor(SENDER)).toContain(LINE);
+  });
+
+  // natural-language T6 (S7): the model's getMyAppointment tool answers
+  // «a q hora me toca» with the scheduling copy (same as the what-time route).
+  describe('timeAnswerFor', () => {
+    it('an upcoming open appointment: the what-time copy with its day and time', async () => {
+      const h = reader({});
+      expect(await h.reader.timeAnswerFor(SENDER)).toBe(
+        whatTimeText({ day: 'mañana', time: '9:30 a. m.' }),
+      );
+    });
+
+    it('no appointment, a closed request, a past time or a failed read: null', async () => {
+      expect(
+        await reader({
+          find: () => Promise.resolve(null),
+        }).reader.timeAnswerFor(SENDER),
+      ).toBeNull();
+      expect(
+        await reader({
+          status: () => Promise.resolve({ status: 'RESOLVED' }),
+        }).reader.timeAnswerFor(SENDER),
+      ).toBeNull();
+      expect(
+        await reader({
+          find: () =>
+            Promise.resolve({
+              ...APPOINTMENT,
+              scheduledFor: '2026-12-07T19:00:00.000Z',
+            }),
+        }).reader.timeAnswerFor(SENDER),
+      ).toBeNull();
+      await expect(
+        reader({
+          find: () => Promise.reject(new Error('db down')),
+        }).reader.timeAnswerFor(SENDER),
+      ).resolves.toBeNull();
+    });
   });
 });

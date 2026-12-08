@@ -16,16 +16,21 @@ export const CANCEL_BACKORDER_RULE =
   ' cancelMyBackorder: si ya no quiere un pedido apartado o por reposición ' +
   '(«ya no lo quiero», «quítenme de la espera», «ya lo conseguí»); folio solo ' +
   'si lo dijo. La aplicación le pide confirmar antes de cancelar; nunca lo dé ' +
-  'por cancelado.';
+  'por cancelado. No la use para una pregunta sobre cancelar («¿si cancelo me ' +
+  'cobran algo?», «¿hasta cuándo puedo cancelar?»): respóndala; ni para otra ' +
+  'cosa (factura, envío, carrito).';
 
 export const CONFIRM_BACKORDER_RULE =
   ' confirmMyBackorder: si dice que sí quiere su pedido apartado que ya llegó ' +
   '(«me lo quedo», «sí lo sigo queriendo»); folio solo si lo dijo. La ' +
-  'aplicación lo agrega a su carrito y sigue con la compra.';
+  'aplicación lo agrega a su carrito y sigue con la compra. Solo si ya llegó ' +
+  '(apartado para él); nunca por «no lo cancelen» (sigue esperando).';
 
 export const TALK_TO_HUMAN_RULE =
   ' talkToHuman: si pide que le atienda, le llame o le escriba una persona ' +
-  'del equipo, o ya no quiere seguir con el bot.';
+  'del equipo, o ya no quiere seguir con el bot. No si otra persona quiere ' +
+  'hablar con alguien («mi esposo quiere hablar con su veterinario») ni para ' +
+  'borrar sus datos.';
 
 export const CHANGE_APPOINTMENT_RULE =
   ' changeAppointment: si quiere mover su cita o llamada a otro día u hora; ' +
@@ -36,10 +41,33 @@ export const CANCEL_APPOINTMENT_RULE =
   'pide confirmar antes de cancelarla.';
 
 export const PAY_IN_STORE_RULE =
-  ' choosePayInStore: si quiere pagar su pedido al recogerlo en la tienda ' +
-  '(efectivo, en caja, en la sucursal).';
+  ' choosePayInStore: si elige pagar su pedido al recogerlo en la tienda ' +
+  '(efectivo, en caja, en la sucursal; «pago allá»). No para una pregunta ' +
+  'sobre pagar en tienda («¿cuánto tiempo me lo guardan?»), si paga por ' +
+  'transferencia o si no puede pasar: respóndale.';
 
 export const REPORT_PAYMENT_RULE =
   ' reportPayment: si dice que ya pagó, ya transfirió o ya depositó; la ' +
   'aplicación le dice si su comprobante está en revisión o le pide la foto ' +
-  'del comprobante.';
+  'del comprobante. Nunca si va a pagar después («voy a pagar mañana», «en ' +
+  'la tarde te transfiero»).';
+
+export const FORGET_MY_DATA_RULE =
+  ' forgetMyData: si pide que borren u olviden sus datos o toda su ' +
+  'información («bórrame de su sistema»); la aplicación le pide confirmar ' +
+  'antes de borrar. Para una sola mascota use forgetPet.';
+
+export const GET_MY_APPOINTMENT_RULE =
+  ' getMyAppointment: si pregunta a qué hora o cuándo es su cita o cuándo le ' +
+  'escriben o llaman («a qué hora me toca»); no getMyOrders.';
+
+/**
+ * natural-language T6 (S7): a question about paying in store («¿cuánto
+ * tiempo me guardan el pedido si lo pago en tienda?», «¿puedo pagar con
+ * transferencia y recoger?») answers the policy and offers the payment
+ * buttons; only a choice sets the hold.
+ */
+export const PAY_IN_STORE_POLICY_LEAD =
+  'Puede pagar por transferencia o pagar en la tienda al recoger. Si elige ' +
+  'pagar en tienda, le apartamos su pedido y le digo hasta cuándo; si no ' +
+  'pasa antes de esa fecha, el pedido se cancela.';

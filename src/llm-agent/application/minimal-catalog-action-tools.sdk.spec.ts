@@ -28,6 +28,7 @@ import {
   CANCEL_BACKORDER_RULE,
   CHANGE_APPOINTMENT_RULE,
   CONFIRM_BACKORDER_RULE,
+  PAY_IN_STORE_POLICY_LEAD,
   PAY_IN_STORE_RULE,
   REPORT_PAYMENT_RULE,
   TALK_TO_HUMAN_RULE,
@@ -583,10 +584,10 @@ describe('natural-language T3: action tools for the model', () => {
   // ----------------------------------------------------- backorder confirm
   describe('confirmMyBackorder', () => {
     const PHRASES = [
-      'Qué bueno que ya llegó, sí me lo quedo',
+      'Buenísimo, sí me lo quedo',
       'órale, sí lo sigo queriendo, ¿cómo le hago?',
       'ah va, entonces me quedo con las croquetas que me guardaron',
-      'buenas, ya vi que llegó lo mío, lo quiero',
+      'buenas, entonces sí, lo quiero todavía',
       'claro que sí lo quiero todavía, procedan',
       'va, me lo llevo, mándenme lo que me tienen guardado',
       'me interesa seguir con el que ya llegó',
@@ -613,6 +614,30 @@ describe('natural-language T3: action tools for the model', () => {
         items: Array<{ productId: string }>;
       };
       expect(slot.items.map((item) => item.productId)).toEqual([BO_CROQUETAS]);
+    });
+
+    // natural-language T6 (S7): a wish that points at the arrived backorder
+    // («ya llegó…») is now the deterministic confirm route (no model run),
+    // with the SAME result as the tool.
+    it.each([
+      'Qué bueno que ya llegó, sí me lo quedo',
+      'buenas, ya vi que llegó lo mío, lo quiero',
+    ])(
+      'T6: %j now confirms without the model (same path as the tap)',
+      async (text) => {
+        const h = setup({ backorders: [reservedBackorder()] });
+        const decision = await h.turn(text, [say(INVENTED)]);
+        expect(h.seen).toHaveLength(0);
+        expect(reply(decision)).toBe(
+          '¿Se lo enviamos a su dirección o prefiere recogerlo en tienda?',
+        );
+      },
+    );
+
+    it('T6: with a WAITING backorder those words are not a confirmation (no cart write)', async () => {
+      const h = setup({ backorders: [waiting()] });
+      await h.turn('Qué bueno que ya llegó, sí me lo quedo', [say('Modelo')]);
+      expect((await h.store.get(SENDER))?.data.minimalCart).toBeUndefined();
     });
 
     it('a WAITING backorder is not confirmable: the tool says so (no cart write)', async () => {
@@ -1107,6 +1132,108 @@ describe('natural-language T3: action tools for the model', () => {
       ]);
       expect(reply(decision)).toBe(minimalReportedPaymentReply('B-0042'));
       expect(a.talkToHuman).not.toHaveBeenCalled();
+    });
+  });
+
+  // ---------------------------------------------- T6 (S7) server-side guards
+  describe('T6: server-side guards of the effectful tools', () => {
+    it('the checkout prompt treats a cart closing as a purchase (not getMyOrders) and says the cart is kept', async () => {
+      const h = setup({});
+      await h.turn('hola');
+      const system = h.systemOf();
+      expect(system).toContain(
+        'es querer comprar: llame lookupCheckoutCustomer, no getMyOrders',
+      );
+      expect(system).toContain(
+        'El carrito se queda guardado en esta conversación',
+      );
+    });
+
+    it('«pago alla»: reportPayment is refused (not a payment made) WITHOUT consuming the action, so choosePayInStore still runs', async () => {
+      const h = setup({ placed: PICKUP });
+      const decision = await h.turn('pago alla', [
+        call('reportPayment'),
+        call('choosePayInStore'),
+        say(INVENTED),
+      ]);
+      expect(h.api.setPayInStoreIntent).toHaveBeenCalledTimes(1);
+      expect(reply(decision)).toContain('B-0042');
+      expect(reply(decision)).not.toBe(minimalReportedPaymentReply('B-0042'));
+    });
+
+    it.each(['voy a pagar mañana', 'En la tarde te transfiero'])(
+      '%j: reportPayment refused, the model answers',
+      async (text) => {
+        const h = setup({ placed: {} });
+        const decision = await h.turn(text, [
+          call('reportPayment'),
+          say('Claro, aquí espero su comprobante cuando pague.'),
+        ]);
+        expect(reply(decision)).toBe(
+          'Claro, aquí espero su comprobante cuando pague.',
+        );
+      },
+    );
+
+    it('«¿cuánto tiempo me guardan el pedido si lo pago en tienda?»: no hold; the policy with the payment buttons', async () => {
+      const h = setup({ placed: PICKUP });
+      const decision = await h.turn(
+        '¿Cuánto tiempo me guardan el pedido si lo pago en tienda?',
+        [call('choosePayInStore'), say(INVENTED)],
+      );
+      expect(h.api.setPayInStoreIntent).not.toHaveBeenCalled();
+      expect(reply(decision)).toContain(PAY_IN_STORE_POLICY_LEAD);
+      expect(interactive(decision)?.buttons?.map((b) => b.id)).toContain(
+        `pay:in_store:${SALE}`,
+      );
+      // The buttons stay bound to the sale: a typed «en tienda» now holds it.
+      const chosen = await h.turn('en tienda');
+      expect(h.api.setPayInStoreIntent).toHaveBeenCalledTimes(1);
+      expect(reply(chosen)).toContain('B-0042');
+    });
+
+    it('«mi esposo quiere hablar con su veterinario antes de comprar»: no handoff, the model answers', async () => {
+      const a = fakeActions();
+      const h = setup({ actions: a.port });
+      const decision = await h.turn(
+        'mi esposo quiere hablar con su veterinario antes de comprar',
+        [call('talkToHuman'), say('Claro, aquí estoy cuando lo decidan.')],
+      );
+      expect(a.talkToHuman).not.toHaveBeenCalled();
+      expect(reply(decision)).toBe('Claro, aquí estoy cuando lo decidan.');
+    });
+
+    it('an invented folio is dropped: with two backorders the customer is asked which', async () => {
+      const first = waiting();
+      const second = waiting({ id: BO_ID_2, folio: 'BO-000013' });
+      const h = setup({ backorders: [first, second] });
+      const decision = await h.turn(
+        'Oiga, lo de los peces que les encargué mejor ya no, gracias',
+        [call('cancelMyBackorder', { folio: 'BO-000013' }), say(INVENTED)],
+      );
+      expect(reply(decision)).toMatch(/¿Cuál (?:desea|quieres) cancelar\?/);
+      expect(h.backorders.cancelBackorder).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      '¿si cancelo lo que aparté me cobran algo?',
+      'Anulen la factura, no la necesito',
+    ])('%j: cancelMyBackorder refused, the model answers', async (text) => {
+      const h = setup({ backorders: [waiting()] });
+      const decision = await h.turn(text, [
+        call('cancelMyBackorder', { folio: null }),
+        say('No tiene costo cancelar.'),
+      ]);
+      expect(reply(decision)).toBe('No tiene costo cancelar.');
+    });
+
+    it('«no, no lo cancelen» with a RESERVED backorder: confirmMyBackorder refused (no cart line)', async () => {
+      const h = setup({ backorders: [reservedBackorder()] });
+      await h.turn('no, no lo cancelen', [
+        call('confirmMyBackorder', { folio: null }),
+        say('Entendido, lo dejamos como está.'),
+      ]);
+      expect((await h.store.get(SENDER))?.data.minimalCart).toBeUndefined();
     });
   });
 });

@@ -157,10 +157,27 @@ import {
   CANCEL_BACKORDER_RULE,
   CHANGE_APPOINTMENT_RULE,
   CONFIRM_BACKORDER_RULE,
+  FORGET_MY_DATA_RULE,
+  GET_MY_APPOINTMENT_RULE,
+  PAY_IN_STORE_POLICY_LEAD,
   PAY_IN_STORE_RULE,
   REPORT_PAYMENT_RULE,
   TALK_TO_HUMAN_RULE,
 } from '../domain/action-tools';
+import {
+  asksForStorePerson,
+  folioSaidByCustomer,
+  isBackorderCancelAsk,
+  isBackorderConfirmAsk,
+  isCompletedPaymentReport,
+  isPayInStoreChoice,
+} from '../domain/action-guards';
+import { isBackorderConfirmWish } from '../domain/backorder-confirm';
+import { backorderFolioIn } from '../domain/backorder-requests';
+import {
+  isRestockRequest,
+  requestedAgotadoPresentation,
+} from '../domain/restock-request-intent';
 import {
   ConversationActionsRegistry,
   type ConversationActionReply,
@@ -1000,6 +1017,13 @@ type RestockRun = {
   attempted: boolean;
   outcome: RestockPreparation | null;
   /**
+   * natural-language T6 (S7): the run's one bounded preparation (the SAME
+   * one prepareRestock calls), set by buildTools; the server uses it when
+   * the customer asked for a restock of an agotado presentation and the
+   * model did not prepare it.
+   */
+  prepare?: (productId: string, variantId?: string) => Promise<unknown>;
+  /**
    * T22 (S26a): restock subjects the server offered in this session, newest
    * first; a model call for one of them uses the offered variantId.
    */
@@ -1030,6 +1054,14 @@ type ActionRun = {
   value: MinimalCatalogAgentDecision | null;
 };
 
+/**
+ * natural-language T6 (S7): a closing about the cart is a purchase (the
+ * live model called getMyOrders and answered «no tiene pedidos»), and the
+ * cart is kept in the conversation (it answered «función no disponible»).
+ */
+const CART_CLOSING_RULE =
+  'Con productos en el carrito, «cóbrame», «eso es todo, ¿cómo pago?», «hagamos el pedido» o «ya es todo, ¿me lo pueden enviar?» es querer comprar: llame lookupCheckoutCustomer, no getMyOrders (solo para pedidos ya registrados o apartados). El carrito se queda guardado en esta conversación aunque no aparta existencias; nunca diga que guardarlo no está disponible. ';
+
 /** natural-language T3: each action tool's prompt rule. */
 const ACTION_TOOL_RULES: Readonly<Record<string, string>> = Object.freeze({
   cancelMyBackorder: CANCEL_BACKORDER_RULE,
@@ -1039,6 +1071,8 @@ const ACTION_TOOL_RULES: Readonly<Record<string, string>> = Object.freeze({
   cancelAppointment: CANCEL_APPOINTMENT_RULE,
   choosePayInStore: PAY_IN_STORE_RULE,
   reportPayment: REPORT_PAYMENT_RULE,
+  forgetMyData: FORGET_MY_DATA_RULE,
+  getMyAppointment: GET_MY_APPOINTMENT_RULE,
 });
 
 /** A backorder folio as the customer may write it («BO-000012»). */
@@ -1150,6 +1184,46 @@ function recordPrices(
 }
 
 /** Lowercase, accent- and markdown-free text for name matching. */
+/** Words too common to tie a message to a product name. */
+const NAME_FILLER = new Set([
+  'las',
+  'los',
+  'del',
+  'que',
+  'por',
+  'para',
+  'una',
+  'uno',
+  'unos',
+  'unas',
+  'mis',
+  'sus',
+  'les',
+  'con',
+  'sin',
+  'cuando',
+  'tengan',
+  'tienen',
+  'quiero',
+]);
+
+/**
+ * natural-language T6: whole words (3+ letters, not filler) the customer's
+ * words share with a product name («croquetas Dog Chow de cachorro» ×
+ * «Croquetas Dog Chow Cachorro…» = 4; «atún» × «Croquetas…» = 0).
+ */
+function sharedNameWords(text: string, name: string): number {
+  const words = (value: string) =>
+    new Set(
+      matchable(value)
+        .replace(/[^a-z0-9ñ]+/g, ' ')
+        .split(' ')
+        .filter((word) => word.length >= 3 && !NAME_FILLER.has(word)),
+    );
+  const named = words(name);
+  return [...words(text)].filter((word) => named.has(word)).length;
+}
+
 function matchable(text: string): string {
   return text
     .toLowerCase()
@@ -1477,6 +1551,8 @@ function availabilityInstruction(
   availability: readonly ItemAvailability[],
   restockOffer: boolean,
   rendered = false,
+  /** natural-language T6: the customer asked to be told / to get it. */
+  restockRequested = false,
 ): string | null {
   const agotado = availability.some(
     (a) => a.status === 'out_of_stock' || a.agotadoPresentations.length > 0,
@@ -1491,7 +1567,13 @@ function availabilityInstruction(
   // S13d: the closing and the restock offer of a rendered options message
   // are the application's; the model only keeps the facts.
   let restockLine: string;
-  if (rendered)
+  // T6: only a product agotado in every presentation can be prepared (the
+  // restock flow refuses one whose siblings are in stock).
+  const preparable = availability.some((a) => a.status === 'out_of_stock');
+  if (restockOffer && restockRequested && preparable)
+    restockLine =
+      'El cliente pidió que le avisen o le consigan el producto: si lo que pidió está agotado (el producto o la presentación que nombró), llama prepareRestock EN ESTA MISMA respuesta con su productId EXACTO y el variantId de esa presentación; la aplicación le pide permiso antes de registrar nada.';
+  else if (rendered)
     restockLine = restockOffer
       ? 'La aplicación ya le ofrece al cliente averiguar la reposición del producto agotado; si en un turno siguiente acepta, llama prepareRestock con el productId EXACTO de ese producto, nunca de otro.'
       : 'La aplicación ya le dice que está agotado; no prometas aviso, fecha de reposición ni contacto.';
@@ -1905,7 +1987,8 @@ export class MinimalCatalogAgentService
     private readonly appointments?: Pick<
       AppointmentContextReader,
       'contextFor'
-    >,
+    > &
+      Partial<Pick<AppointmentContextReader, 'timeAnswerFor'>>,
     // natural-language T2 (S1/S2): the customer's open state (backorders,
     // placed orders, restock requests) as per-turn context and the
     // getMyOrders tool; optional only as a test seam (without it the prompt
@@ -2030,6 +2113,16 @@ export class MinimalCatalogAgentService
       // Before the RESTOCK question and the order routes so none of their
       // classifiers (one of them calls the model) sees these messages; it
       // returns null for everything else, so those routes run as before.
+      // natural-language T6 (S7): «Hola, vi que ya llegó mi apartado, sí lo
+      // quiero» confirms an arrived (RESERVED) backorder before the status
+      // route reads «ya llegó»; with none reserved it goes on as before.
+      if (
+        this.backorderConfirm !== undefined &&
+        input.interactiveReplyId === undefined
+      ) {
+        const answered = await this.answerBackorderConfirmWish(input);
+        if (answered !== null) return answered;
+      }
       if (this.backorderManage !== undefined) {
         const answered = await this.answerBackorderRequest(input);
         if (answered !== null) return answered;
@@ -2276,8 +2369,17 @@ export class MinimalCatalogAgentService
     text: string;
   }): Promise<MinimalCatalogAgentDecision | null> {
     const { senderId, text } = input;
+    // natural-language T6: «me lo llevo» right after a product offer is the
+    // add of that product, not the checkout of the cart.
+    const last = this.sessionStore.read(senderId).at(-1);
+    const previous = lastAssistantText(this.sessionStore.read(senderId));
+    const productOffered =
+      last?.interactiveChoice !== undefined ||
+      last?.catalogRestockOffer !== undefined ||
+      (last?.cartContext?.pending ?? null) !== null ||
+      (previous !== null && /agrego|agregamos|¿cu[aá]l/i.test(previous));
     if (
-      !isCheckoutStartRequest(text) ||
+      !isCheckoutStartRequest(text, { productOffered }) ||
       !this.shippingAvailable() ||
       !this.checkoutAvailable() ||
       this.cart === undefined ||
@@ -3342,6 +3444,38 @@ export class MinimalCatalogAgentService
    * backorder); `null` leaves the turn to the other routes. Never throws into
    * the turn and never calls the model.
    */
+  /**
+   * natural-language T6 (S7): a longer message that confirms the arrived
+   * backorder («ya llegó mi apartado, sí lo quiero», «ya llegó lo mío, lo
+   * quiero confirmar») takes the SAME path as the [Confirmar pedido] tap
+   * when exactly one RESERVED backorder matches (or the named folio).
+   * `null`: not such a message, or nothing (or several) reserved: the other
+   * routes keep the turn. Never throws into the turn.
+   */
+  private async answerBackorderConfirmWish(input: {
+    senderId: string;
+    text: string;
+    inboundEvent?: unknown;
+  }): Promise<MinimalCatalogAgentDecision | null> {
+    if (!isBackorderConfirmWish(input.text)) return null;
+    let turn: Awaited<
+      ReturnType<MinimalBackorderConfirmService['requestConfirm']>
+    >;
+    try {
+      turn = await this.backorderConfirm!.requestConfirm(
+        input.senderId,
+        backorderFolioIn(input.text),
+      );
+    } catch (error) {
+      this.logger.warn(
+        `backorder confirm wish failed: ${error instanceof Error ? error.name : 'unknown'}`,
+      );
+      return null;
+    }
+    if (turn === 'none' || turn === 'several') return null;
+    return this.presentBackorderConfirmTurn(input, turn);
+  }
+
   private async answerBackorderRequest(input: {
     senderId: string;
     text: string;
@@ -3688,8 +3822,30 @@ export class MinimalCatalogAgentService
         q,
       );
       const found = items.find((item) => item.productId === productId);
-      if (found === undefined || !isOutOfStock(found)) return null;
-      return { productId, ...(variantId === undefined ? {} : { variantId }) };
+      if (found !== undefined)
+        return isOutOfStock(found)
+          ? { productId, ...(variantId === undefined ? {} : { variantId }) }
+          : null;
+      // natural-language T6 (S7): the model skipped the search and invented
+      // the id (live eval: «¿Me avisan cuando les lleguen las croquetas Dog
+      // Chow de cachorro?» got «No alcancé a identificar…»). The ONE product
+      // agotado as a whole (at most one presentation) among the results for
+      // the customer's own words is the subject; the preparation still asks
+      // the customer, naming it.
+      const agotado = items.filter(
+        (item) =>
+          isOutOfStock(item) &&
+          item.variants.length <= 1 &&
+          sharedNameWords(q, item.name) >= 2,
+      );
+      if (agotado.length !== 1) return null;
+      const only = agotado[0];
+      return {
+        productId: only.productId,
+        ...(only.variants.length === 1
+          ? { variantId: only.variants[0].variantId }
+          : {}),
+      };
     } catch {
       return null;
     }
@@ -4225,6 +4381,11 @@ export class MinimalCatalogAgentService
       placed,
       appointmentContext !== '',
       traceId,
+      stateRun === null || stateRun.state.backorders === null
+        ? null
+        : stateRun.state.backorders.some(
+            (backorder) => backorder.status === 'RESERVED',
+          ),
     );
     const actionNames = Object.keys(actionTools);
     const actionSection =
@@ -4359,7 +4520,8 @@ export class MinimalCatalogAgentService
         'El carrito no reserva existencias, no incluye envío y no crea pedidos. No ofrezca cobrar ni cerrar la compra en esta ruta. ' +
         (checkoutRun === null
           ? 'Cuando el cliente quiera comprar, continuar o revisar su compra, llame reviewCheckout sin argumentos. '
-          : 'Si el cliente quiere comprar o continuar con la compra, NO llame reviewCheckout: llame lookupCheckoutCustomer (ver Datos de entrega). Llame reviewCheckout sin argumentos solo si pide revisar cuánto lleva su carrito; el resumen de su pedido pendiente o ya registrado lo muestra la aplicación, no esta herramienta. ') +
+          : 'Si el cliente quiere comprar o continuar con la compra, NO llame reviewCheckout: llame lookupCheckoutCustomer (ver Datos de entrega). Llame reviewCheckout sin argumentos solo si pide revisar cuánto lleva su carrito; el resumen de su pedido pendiente o ya registrado lo muestra la aplicación, no esta herramienta. ' +
+            CART_CLOSING_RULE) +
         'reviewCheckout es solo una revisión con precios y existencias frescos; no recopila ni guarda datos del cliente, no cotiza envío ni registra pedidos. La aplicación comunica el subtotal y lo que falta; nunca interprete incomplete como una compra lista o confirmada.' +
         (checkoutRun === null ? '' : CHECKOUT_INSTRUCTIONS_FRAGMENT) +
         (checkoutRun !== null && this.orderAvailable()
@@ -4553,6 +4715,32 @@ export class MinimalCatalogAgentService
       );
       return decision;
     };
+    // natural-language T6 (S7): «¿cuándo les llega el Pro Plan de 15 kg?
+    // avísenme» and this run's catalog read shows exactly that presentation
+    // agotado: the restock consent question (the same preparation the
+    // model's prepareRestock runs; it asks, never registers) answers instead
+    // of «¿Cuál le gustaría llevar?» when the model did not prepare it.
+    if (
+      restockRun !== null &&
+      !restockRun.attempted &&
+      restockRun.prepare !== undefined &&
+      catalogRun.plans.length > 0 &&
+      isRestockRequest(catalogRun.customerText ?? '')
+    ) {
+      const subject = requestedAgotadoPresentation(
+        catalogRun.plans.flatMap((plan) => plan.options),
+        catalogRun.customerText ?? '',
+      );
+      if (subject !== null) {
+        traceLog(
+          this.logger,
+          `minimal_catalog restock_request prepare=server trace=${traceId}`,
+        );
+        await restockRun.prepare(subject.productId, subject.variantId);
+        // A preparation that could not ask keeps the options message.
+        if (restockRun.outcome?.kind === 'closed') restockRun.outcome = null;
+      }
+    }
     const prepared = restockRun?.outcome ?? null;
     const expirationResult = expirationReply?.value ?? null;
     if (expirationResult !== null || prepared !== null) {
@@ -5427,8 +5615,19 @@ export class MinimalCatalogAgentService
     placed: Awaited<ReturnType<MinimalPaymentService['placedSale']>>,
     appointmentOpen: boolean,
     traceId: string,
+    /** T6: a RESERVED backorder exists (`null`: the state was not read). */
+    reservedBackorder: boolean | null = null,
   ): Promise<ToolSet> {
     const { senderId } = input;
+    // natural-language T6 (S7): a guard refused the call; the one action of
+    // the turn is NOT consumed, so the model answers or picks the right tool.
+    const refused = (name: string, code: string) => {
+      traceLog(
+        this.logger,
+        `minimal_catalog tool ${name} result=guarded code=${code} trace=${traceId}`,
+      );
+      return toolError(code);
+    };
     const act = async (
       name: string,
       perform: () => Promise<MinimalCatalogAgentDecision | string>,
@@ -5466,16 +5665,31 @@ export class MinimalCatalogAgentService
           'nunca lo cancela directo. folio: el folio BO- que dijo el cliente, ' +
           'o null.',
         inputSchema: z.strictObject({ folio: BACKORDER_FOLIO_INPUT }),
-        execute: ({ folio }) =>
-          act('cancelMyBackorder', async () => {
-            const turn = await manage.requestCancel(senderId, folio);
+        execute: ({ folio }) => {
+          // T6: a question about cancelling, or a cancel of something else
+          // («anulen la factura»), is answered, never asked as a cancel.
+          if (!isBackorderCancelAsk(input.text))
+            return Promise.resolve(
+              refused(
+                'cancelMyBackorder',
+                'not_a_backorder_cancel_request_answer_the_question',
+              ),
+            );
+          // T6: «folio solo si lo dijo», enforced: an invented folio is
+          // dropped, so several backorders get the which-one question.
+          const said = folioSaidByCustomer(folio, input.text);
+          return act('cancelMyBackorder', async () => {
+            const turn = await manage.requestCancel(senderId, said);
             return turn === null
               ? 'no_active_backorder'
               : this.presentBackorderManageTurn(input, turn);
-          }),
+          });
+        },
       });
     const confirm = this.backorderConfirm;
-    if (confirm !== undefined)
+    // T6: only with a RESERVED backorder (a WAITING one has nothing to
+    // confirm); an unread state keeps the tool (the service still checks).
+    if (confirm !== undefined && reservedBackorder !== false)
       tools.confirmMyBackorder = tool({
         description:
           'Confirma que el cliente sí quiere su pedido apartado que ya llegó ' +
@@ -5483,14 +5697,21 @@ export class MinimalCatalogAgentService
           'carrito y sigue con la compra. folio: el folio BO- que dijo el ' +
           'cliente, o null.',
         inputSchema: z.strictObject({ folio: BACKORDER_FOLIO_INPUT }),
-        execute: ({ folio }) =>
-          act('confirmMyBackorder', async () => {
-            const turn = await confirm.requestConfirm(senderId, folio);
+        execute: ({ folio }) => {
+          // T6: «no lo cancelen» keeps the wait; it never confirms.
+          if (!isBackorderConfirmAsk(input.text))
+            return Promise.resolve(
+              refused('confirmMyBackorder', 'negated_cancel_is_not_a_confirm'),
+            );
+          const said = folioSaidByCustomer(folio, input.text);
+          return act('confirmMyBackorder', async () => {
+            const turn = await confirm.requestConfirm(senderId, said);
             if (turn === 'none') return 'no_reserved_backorder';
             if (turn === 'several')
               return 'several_reserved_backorders_ask_which_folio';
             return this.presentBackorderConfirmTurn(input, turn);
-          }),
+          });
+        },
       });
     const port: ConversationActionsPort | null = this.actions?.port() ?? null;
     const trigger = this.paymentTrigger(input);
@@ -5503,16 +5724,23 @@ export class MinimalCatalogAgentService
           'acepta argumentos.',
         inputSchema: z.strictObject({}),
         execute: () =>
-          act('talkToHuman', async () => {
-            const reply = await talk({
-              senderId,
-              text: input.text,
-              ...trigger,
-            });
-            return reply === null
-              ? 'not_registered'
-              : this.presentActionReply(input, reply);
-          }),
+          // T6: an effect with no confirmation step: only when the customer
+          // asks for a person of the store (not «mi esposo quiere hablar con
+          // su veterinario»).
+          !asksForStorePerson(input.text)
+            ? Promise.resolve(
+                refused('talkToHuman', 'not_a_request_for_a_store_person'),
+              )
+            : act('talkToHuman', async () => {
+                const reply = await talk({
+                  senderId,
+                  text: input.text,
+                  ...trigger,
+                });
+                return reply === null
+                  ? 'not_registered'
+                  : this.presentActionReply(input, reply);
+              }),
       });
     const appointmentInput = {
       senderId,
@@ -5571,6 +5799,14 @@ export class MinimalCatalogAgentService
           inputSchema: z.strictObject({}),
           execute: () =>
             act('choosePayInStore', async () => {
+              // T6: a question about paying in store, another method or «no
+              // puedo pasar» answers the policy with the payment buttons; only
+              // a choice sets the hold (an effect with no confirmation).
+              if (!isPayInStoreChoice(input.text))
+                return (
+                  (await this.payInStorePolicy(input, placed.saleId)) ??
+                  'answer_the_question_pay_in_store_not_chosen'
+                );
               const decision = await this.sendPayInStore(input, placed.saleId);
               return decision ?? 'pay_in_store_not_offered';
             }),
@@ -5584,14 +5820,93 @@ export class MinimalCatalogAgentService
           'o le pide la foto del comprobante). No acepta argumentos.',
         inputSchema: z.strictObject({}),
         execute: () =>
-          act('reportPayment', async () => {
-            const result = await payment.reportedPayment(senderId);
-            return result === null
-              ? 'no_placed_order'
-              : this.presentServerReply(input, result.reply);
+          // T6: «voy a pagar mañana» / «pago allá» is not a payment made.
+          !isCompletedPaymentReport(input.text)
+            ? Promise.resolve(
+                refused('reportPayment', 'payment_not_made_yet_answer_it'),
+              )
+            : act('reportPayment', async () => {
+                const result = await payment.reportedPayment(senderId);
+                return result === null
+                  ? 'no_placed_order'
+                  : this.presentServerReply(input, result.reply);
+              }),
+      });
+    // T6 (S7): forget-my-data from the model only ASKS the existing
+    // confirmation (same copy, buttons and TTL); the yes deletes.
+    if (this.profiles !== undefined)
+      tools.forgetMyData = tool({
+        description:
+          'El cliente pide que borren u olviden sus datos guardados (perfil y ' +
+          'mascotas). La aplicación le pregunta si los borra (con botones); ' +
+          'nunca borra directo. No acepta argumentos.',
+        inputSchema: z.strictObject({}),
+        execute: () =>
+          act('forgetMyData', () =>
+            Promise.resolve(this.askForgetConfirmation(input)),
+          ),
+      });
+    // T6 (S7): the open appointment's time, in the scheduling copy.
+    const timeAnswer = this.appointments?.timeAnswerFor?.bind(
+      this.appointments,
+    );
+    if (appointmentOpen && timeAnswer !== undefined)
+      tools.getMyAppointment = tool({
+        description:
+          'Consulta el día y la hora de la cita abierta del cliente con una ' +
+          'persona del equipo. La aplicación le responde. No acepta argumentos.',
+        inputSchema: z.strictObject({}),
+        execute: () =>
+          act('getMyAppointment', async () => {
+            const text = await timeAnswer(senderId);
+            return text === null
+              ? 'no_upcoming_appointment'
+              : this.presentServerReply(input, text);
           }),
       });
     return tools;
+  }
+
+  /**
+   * natural-language T6 (S7): a question about paying in store answers the
+   * policy and the payment question with its buttons (bound to the sale),
+   * never the hold. `null` when the order is not that sale any more.
+   */
+  private async payInStorePolicy(
+    input: { senderId: string; text: string },
+    saleId: string,
+  ): Promise<MinimalCatalogAgentDecision | null> {
+    const status = await this.payment?.placedOrderStatus(input.senderId);
+    if (
+      status === undefined ||
+      status === null ||
+      status.paymentOffer?.saleId !== saleId
+    )
+      return null;
+    this.order?.dismiss(input.senderId);
+    const style = this.customerStyle(input.senderId, input.text);
+    const reply = applyCustomerStyle(
+      `${PAY_IN_STORE_POLICY_LEAD}\n\n${status.reply}`,
+      style,
+    );
+    this.recordTurn(
+      input.senderId,
+      [
+        { role: 'user', content: input.text },
+        { role: 'assistant', content: reply },
+      ],
+      [],
+      undefined,
+      undefined,
+      { paymentOffer: status.paymentOffer },
+    );
+    return {
+      kind: 'handled',
+      reply,
+      ...(status.interactive === undefined
+        ? {}
+        : { interactive: styleInteractivePrompt(status.interactive, style) }),
+    };
   }
 
   /**
@@ -7354,6 +7669,21 @@ export class MinimalCatalogAgentService
         return this.answerForgetPlain(input, FORGET_MY_DATA_KEPT_REPLY);
     }
     if (!isForgetDataRequest(input.text)) return null;
+    return this.askForgetConfirmation(input);
+  }
+
+  /**
+   * natural-language T1 S4(a) / T6 (S7): asks «¿Seguro que quiere que borre
+   * sus datos…?» with [Sí, borrar] [No] and arms the short-lived
+   * confirmation (process-local TTL). Deletes nothing: only the next clear
+   * yes (typed or tapped) does. Shared by the deterministic route and the
+   * model's forgetMyData tool.
+   */
+  private askForgetConfirmation(input: {
+    senderId: string;
+    text: string;
+  }): MinimalCatalogAgentDecision {
+    const { senderId } = input;
     this.forgetConfirmations.set(
       senderId,
       this.suggestionNowMs() + FORGET_MY_DATA_CONFIRM_TTL_MS,
@@ -7834,6 +8164,7 @@ export class MinimalCatalogAgentService
               return toolError('restock_unavailable');
             }
           };
+    if (run !== null && prepareOnce !== null) run.prepare = prepareOnce;
     const stockReads = new Map<string, unknown>();
     const readTools = {
       searchCatalog: tool({
@@ -7926,6 +8257,7 @@ export class MinimalCatalogAgentService
               availability,
               run !== null,
               plan !== null,
+              isRestockRequest(catalogRun?.customerText ?? ''),
             );
             for (const item of offered) {
               allowedIds.add(item.productId);
@@ -8903,6 +9235,18 @@ export class MinimalCatalogAgentService
                     execute: async () => {
                       if (checkoutRun.attempted)
                         return toolError('checkout_presentation_settled');
+                      // natural-language T6 (S7): with the order already
+                      // placed and nothing new in the cart, the customer
+                      // talks about that order («no voy a poder pasar a la
+                      // tienda esta semana»): never «Su carrito está vacío».
+                      if (
+                        (await this.payment?.placedSale(context.senderId)) !=
+                          null &&
+                        (await this.cartIsEmpty(context.senderId))
+                      )
+                        return toolError(
+                          'order_already_placed_answer_about_that_order',
+                        );
                       checkoutRun.attempted = true;
                       try {
                         const result = await this.shipping!.chooseStorePickup(
@@ -9027,7 +9371,9 @@ export class MinimalCatalogAgentService
       prepareRestock: tool({
         description:
           'Prepara (NO registra) una consulta de reposición para un producto ya ' +
-          'verificado en esta conversación. La aplicación pide la confirmación.',
+          'verificado en esta conversación. La aplicación pide la confirmación. ' +
+          'Si el producto no salió en la conversación, llame antes searchCatalog ' +
+          'en esta misma respuesta; nunca invente el productId.',
         inputSchema: z.strictObject({
           productId: z.uuid(),
           variantId: z.uuid().optional(),

@@ -36,7 +36,42 @@ const CHECKOUT_START = new RegExp(
   `^${LEAD}(?:${WANT}?${ACTION}|${OBJECT}${WANT}comprar|seguimos con (?:la|mi) compra|terminamos(?: (?:la|mi) compra)?)${TAIL}$`,
 );
 
-/** True for a bare request to start buying the current cart. */
-export function isCheckoutStartRequest(text: string): boolean {
-  return CHECKOUT_START.test(normalize(text));
+/*
+ * natural-language T6 (S7): natural closings of a cart (live eval
+ * 2026-12-08): «Ya, cóbrame», «dale, hagamos el pedido», «Listo, eso es
+ * todo, ¿cómo le hago para pagar?», «Ya es todo, ¿me lo pueden enviar?»,
+ * «va, me lo llevo». A pay / ship question counts only after a closer
+ * («eso es todo», «ya quedó»), so a bare «¿cómo pago?» or «quiero pagar»
+ * (a placed order's payment) keeps today's route. Still whole-message.
+ */
+const CLOSING_LEAD =
+  '(?:(?:si|ok|okay|va|bueno|listo|perfecto|claro|ya|entonces|dale|sale|simon|andale|orale|ya me decidi|me decidi) )*';
+const CLOSER =
+  '(?:(?:eso )?(?:es|seria|sera) todo|ya es todo|ya quedo|ya esta|nada mas|eso seria)(?: (?:gracias|por ahora))?';
+const PAY_QUESTION =
+  '(?:como (?:le |lo )?(?:hago|hacemos) (?:para|pa) pagar(?:le|lo)?|como (?:te |le |les )?pago|como (?:se )?paga|como pagamos|donde (?:te |le )?pago|me lo (?:pueden|puedes|podrian|podrias) (?:enviar|mandar)|me lo (?:envian|mandan))';
+const CHARGE =
+  '(?:cobra(?:me|nos)|cobrenme|cobremelo|cobramelo|me cobras|me cobran|me cobra)';
+const ORDER_NOW =
+  '(?:(?:hagamos|hacemos|haz|haga|hagan|levanta|levantame|levantenme) (?:el|mi) pedido|(?:va|vamos) con (?:el|mi) pedido)';
+/** «me lo llevo», «lo compro»: the add of a product just offered, or the cart. */
+const TAKE = '(?:me (?:lo|la|los|las) llevo|(?:lo|la|los|las) compro)';
+const CLOSING_CHECKOUT = new RegExp(
+  `^${CLOSING_LEAD}(?:(?:${CLOSER} )?(?:${CHARGE}|${ORDER_NOW})|${CLOSER} ${PAY_QUESTION})${TAIL}$`,
+);
+const CLOSING_TAKE = new RegExp(`^${CLOSING_LEAD}${TAKE}${TAIL}$`);
+
+/**
+ * True for a bare request to start buying the current cart. `productOffered`:
+ * the bot's latest message offered a product («¿Se lo agrego al carrito?»),
+ * so «me lo llevo» / «lo compro» is that add, not the checkout.
+ */
+export function isCheckoutStartRequest(
+  text: string,
+  context: { productOffered?: boolean } = {},
+): boolean {
+  const normalized = normalize(text);
+  if (CHECKOUT_START.test(normalized) || CLOSING_CHECKOUT.test(normalized))
+    return true;
+  return context.productOffered !== true && CLOSING_TAKE.test(normalized);
 }

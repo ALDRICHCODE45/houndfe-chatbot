@@ -54,6 +54,48 @@ describe('isCheckoutStartRequest (retest S4, N15)', () => {
   ])('«%s» is not a bare checkout start', (text) => {
     expect(isCheckoutStartRequest(text)).toBe(false);
   });
+
+  // natural-language T6 (S7): natural closings the live eval sent to the
+  // model (which answered «no tiene pedidos» from getMyOrders).
+  it.each([
+    'Ya, cóbrame',
+    'va, me lo llevo',
+    'dale, hagamos el pedido',
+    'Listo, eso es todo, ¿cómo le hago para pagar?',
+    'ok ya quedó, ¿cómo pago?',
+    'Ya es todo, ¿me lo pueden enviar?',
+    'ya me decidí, lo compro',
+    'cóbrame porfa',
+    'eso sería todo, ¿cómo te pago?',
+  ])('T6: «%s» starts checkout', (text) => {
+    expect(isCheckoutStartRequest(text)).toBe(true);
+  });
+
+  it.each([
+    'todavía no quiero pagar, quiero ver más cosas',
+    'no quiero pagar todavía',
+    '¿cómo pago?',
+    'eso es todo, gracias',
+    '¿Me guardas el carrito para mañana?',
+    'no me cobres todavía',
+    '¿cuánto me cobras de envío?',
+    'me lo llevo mañana a la tienda',
+  ])('T6: «%s» is still not a checkout start', (text) => {
+    expect(isCheckoutStartRequest(text)).toBe(false);
+  });
+
+  it('T6: «me lo llevo» / «lo compro» right after a product offer is the add, not the checkout', () => {
+    expect(
+      isCheckoutStartRequest('va, me lo llevo', { productOffered: true }),
+    ).toBe(false);
+    expect(isCheckoutStartRequest('lo compro', { productOffered: true })).toBe(
+      false,
+    );
+    // The unambiguous closings still start it.
+    expect(
+      isCheckoutStartRequest('Ya, cóbrame', { productOffered: true }),
+    ).toBe(true);
+  });
 });
 
 describe('delivery-or-pickup buttons', () => {

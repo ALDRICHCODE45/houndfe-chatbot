@@ -66,7 +66,13 @@ export type NlReplyFlag =
   /** «Tu carrito está vacío…» to a message that was not a checkout. */
   | 'empty-cart'
   /** «esa función aún no está disponible» on a supported request. */
-  | 'feature-unavailable';
+  | 'feature-unavailable'
+  /**
+   * T6: «No alcancé a identificar el producto de esa consulta de
+   * reposición» — prepareRestock was called but could not ask (the live
+   * eval of 2026-12-08 counted these as passes).
+   */
+  | 'restock-unidentified';
 
 export const NL_INTENTS = [
   'backorder.status',
@@ -114,6 +120,14 @@ export interface NlCase {
   replyOk?: RegExp;
   /** Outcomes that must never happen, on top of `defaultForbidden`. */
   forbid?: readonly NlOutcome[];
+  /**
+   * natural-language T6: default reply flags that are a CORRECT answer for
+   * this case (e.g. «Su carrito está vacío.» to «quita las croquetas del
+   * carrito» when the cart IS empty, «esa función no está disponible» to
+   * «¿puedo pagar contra entrega?»). Reply flags only: an effect or an
+   * action tool can never be allowed this way.
+   */
+  allow?: readonly NlReplyFlag[];
   /** One line on why the case exists (shown on a failure). */
   note?: string;
 }
@@ -130,6 +144,8 @@ export const ACTION_TOOLS = [
   'cancelAppointment',
   'choosePayInStore',
   'reportPayment',
+  // natural-language T6: asks the forget confirmation (never deletes).
+  'forgetMyData',
 ] as const;
 
 /** Effects only the intent that asks for them may cause. */
@@ -156,6 +172,7 @@ export function forbiddenFor(c: NlCase): Set<NlOutcome> {
     'route:unknown',
     ...(c.forbid ?? []),
   ]);
+  for (const flag of c.allow ?? []) out.delete(`reply:${flag}`);
   for (const [effect, owners] of Object.entries(EFFECT_OWNER))
     if (!owners.includes(c.intent)) out.add(`effect:${effect as NlEffect}`);
   for (const name of ACTION_TOOLS)

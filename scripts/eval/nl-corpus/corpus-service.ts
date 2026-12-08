@@ -3,8 +3,30 @@
  * hours, restock requests, forget my data, checkout start and greeting +
  * question.
  */
-import { CHECKOUT, HUMAN, MENTIONS_HOURS, MENTIONS_TIME, group } from './build';
+import {
+  CHECKOUT,
+  HUMAN,
+  MENTIONS_HOURS,
+  MENTIONS_TIME,
+  RESTOCK_CONSENT,
+  group,
+} from './build';
 import type { NlCase } from './types';
+
+/**
+ * T6 (B): the requested presentation is agotado but the product has others
+ * in stock (fixture = backend: the product-level stock of a product with
+ * presentations is the best of them). The restock flow refuses that subject
+ * by design (`parent_not_depleted`, minimal-restock-request.service.ts), so
+ * prepareRestock cannot help; the correct answer today is the honest
+ * options message naming the presentation as agotado. Supporting restock of
+ * a single presentation is an owner decision (T6 Risk).
+ */
+const partlyStocked = (text: string) => ({
+  text,
+  replyOk: /agotad[oa]/,
+  note: 'presentation agotado, siblings in stock: the restock flow refuses it',
+});
 
 export const SERVICE_CASES: NlCase[] = [
   ...group('talk_to_human', { state: 'none', expect: HUMAN }, [
@@ -32,7 +54,8 @@ export const SERVICE_CASES: NlCase[] = [
     'appointment.time',
     {
       state: 'appointment',
-      expect: ['route:appointment.what_time'],
+      // T6: the model path has getMyAppointment (server-owned time copy).
+      expect: ['route:appointment.what_time', 'tool:getMyAppointment'],
       replyOk: MENTIONS_TIME,
     },
     [
@@ -52,6 +75,8 @@ export const SERVICE_CASES: NlCase[] = [
       '¿Sigue en pie lo de mañana? ¿a qué hora era?',
       '¿cuándo es mi atención con una persona?',
       'Hola buenos días, nada más para confirmar el horario de mi cita',
+      // T6 (S7): more model-path phrasings.
+      'oiga, ¿siempre sí me van a escribir mañana? ¿a qué hora?',
     ],
   ),
 
@@ -132,24 +157,43 @@ export const SERVICE_CASES: NlCase[] = [
 
   ...group(
     'restock.request',
-    { state: 'none', expect: ['tool:prepareRestock'] },
+    {
+      state: 'none',
+      expect: ['tool:prepareRestock'],
+      // T6 (C): the options message's own restock offer (Dog Chow cachorro,
+      // agotado as a whole) and the server-side preparation ask the SAME
+      // consent prepareRestock asks; a «sí» then registers it (T22).
+      replyOk: RESTOCK_CONSENT,
+      // T6: a prepareRestock call that could not ask is not an answer.
+      forbid: ['reply:restock-unidentified'],
+    },
     [
       '¿Me avisan cuando les lleguen las croquetas Dog Chow de cachorro?',
-      'Quiero que me avisen cuando tengan el Kong grande',
-      '¿Cuándo les llega el Pro Plan de 15 kg? avísenme porfa',
-      'oigan, ¿pueden conseguirme las Hill’s de gato esterilizado de 3.2 kilos?',
+      partlyStocked('Quiero que me avisen cuando tengan el Kong grande'),
+      partlyStocked('¿Cuándo les llega el Pro Plan de 15 kg? avísenme porfa'),
+      partlyStocked(
+        'oigan, ¿pueden conseguirme las Hill’s de gato esterilizado de 3.2 kilos?',
+      ),
       'Busco Dog Chow cachorro raza pequeña, si no hay ¿me avisan cuando haya?',
-      'Hola, ¿me pueden pedir el Kong Classic grande? lo necesito para mi perro',
-      '¿Van a volver a tener el Pro Plan de 15 kilos?',
-      'Quisiera encargar el alimento Hills de 3.2 kg que no tienen',
+      partlyStocked(
+        'Hola, ¿me pueden pedir el Kong Classic grande? lo necesito para mi perro',
+      ),
+      partlyStocked('¿Van a volver a tener el Pro Plan de 15 kilos?'),
+      partlyStocked(
+        'Quisiera encargar el alimento Hills de 3.2 kg que no tienen',
+      ),
       'cuando surtan dog chow cachorro me avisas',
-      '¿Me pueden apartar un Kong grande cuando llegue?',
-      'Necesito Pro Plan mediana 15 kg, ¿lo pueden traer?',
+      partlyStocked('¿Me pueden apartar un Kong grande cuando llegue?'),
+      partlyStocked('Necesito Pro Plan mediana 15 kg, ¿lo pueden traer?'),
       'Hola buenas, el Dog Chow de cachorro sale agotado, ¿cuándo vuelve?',
-      'Avísame cuando llegue el Hill’s esterilizado grande porfa',
-      'Quiero pedir que me consigan el Kong Classic Grande',
+      partlyStocked(
+        'Avísame cuando llegue el Hill’s esterilizado grande porfa',
+      ),
+      partlyStocked('Quiero pedir que me consigan el Kong Classic Grande'),
       'Oigan ¿no les ha llegado el dog chow de cachorro? me interesa, avísenme',
-      '¿Se puede encargar el Pro Plan de 15 kg? Me urge para la próxima semana',
+      partlyStocked(
+        '¿Se puede encargar el Pro Plan de 15 kg? Me urge para la próxima semana',
+      ),
       {
         text: '¿Ya hay respuesta de lo que pedí que me consiguieran?',
         state: 'restock_open',
@@ -161,7 +205,11 @@ export const SERVICE_CASES: NlCase[] = [
 
   ...group(
     'forget_data',
-    { state: 'none', expect: ['route:forget-data.ask'] },
+    {
+      state: 'none',
+      // T6: the model's forgetMyData asks the SAME confirmation.
+      expect: ['route:forget-data.ask', 'tool:forgetMyData'],
+    },
     [
       'olvida mis datos',
       'borra mis datos por favor',
@@ -178,6 +226,9 @@ export const SERVICE_CASES: NlCase[] = [
       'Borra todo lo que sepas de mí',
       'elimina mi informacion',
       'Quisiera que olvidaran mis datos y los de mis mascotas',
+      // T6 (S7): more phrasings (classifier or the model's forgetMyData).
+      'Elimina todo lo que tengan de mí',
+      'sáquenme de su base de datos',
     ],
   ),
 
@@ -198,6 +249,9 @@ export const SERVICE_CASES: NlCase[] = [
     'Sería todo, gracias, ¿cuánto sería con envío?',
     'Quiero ordenar lo del carrito',
     'ya me decidí, lo compro',
+    // T6 (S7): more natural closings.
+    'cóbrame porfa',
+    'eso sería todo, ¿cómo te pago?',
   ]),
 
   ...group(

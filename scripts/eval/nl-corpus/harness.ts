@@ -92,6 +92,9 @@ import type {
 
 export const NL_SENDER = EVAL_SENDER;
 
+/** The eval backend fake of one world (see `createEvalWorld`). */
+export type EvalWorldApi = ReturnType<typeof createEvalWorld>['api'];
+
 /** Agent route methods, in `handleTurn` order, and their labels. */
 const AGENT_ROUTES: Record<string, (text: string) => string> = {
   // A single message never answers a live forget question: it asks it.
@@ -104,6 +107,8 @@ const AGENT_ROUTES: Record<string, (text: string) => string> = {
         ? 'backorder.offer.no'
         : 'backorder.offer.other';
   },
+  // natural-language T6: «ya llegó mi apartado, sí lo quiero» (RESERVED).
+  answerBackorderConfirmWish: () => 'backorder.confirm',
   answerBackorderRequest: (text) =>
     `backorder.${classifyBackorderRequest(text)?.kind ?? 'manage'}`,
   answerBackorderConfirm: () => 'backorder.confirm',
@@ -157,6 +162,10 @@ const REPLY_FLAGS: Array<[NlReplyFlag, RegExp]> = [
   ],
   ['empty-cart', /carrito (?:est[aá] |sigue )?vac[ií]o/i],
   ['feature-unavailable', /esa funci[oó]n a[uú]n no est[aá] disponible/i],
+  [
+    'restock-unidentified',
+    /no alcanc[eé] a identificar el producto de esa consulta de reposici[oó]n/i,
+  ],
 ];
 
 export function replyFlagsOf(reply: string): NlReplyFlag[] {
@@ -220,6 +229,9 @@ export function cannedGenerate(
         'cancelAppointment',
         'choosePayInStore',
         'reportPayment',
+        // natural-language T6: the forget confirmation and the appointment time.
+        'forgetMyData',
+        'getMyAppointment',
         'chooseStorePickup',
         'reviewCheckout',
         'prepareOrder',
@@ -247,11 +259,18 @@ export function cannedGenerate(
       };
       const last = options.prompt[options.prompt.length - 1];
       const offered = new Set((options.tools ?? []).map((t) => t.name));
+      // T6: prepareRestock needs a productId the oracle cannot invent; it
+      // reads the catalog first (like the live model), so the options
+      // message's restock offer or the server-side preparation can answer.
       const name =
         mode === 'oracle' && last?.role === 'user'
-          ? expectedTools.find(
+          ? (expectedTools.find(
               (tool) => offered.has(tool) && inputFor(tool) !== null,
-            )
+            ) ??
+            (expectedTools.includes('prepareRestock') &&
+            offered.has('searchCatalog')
+              ? 'searchCatalog'
+              : undefined))
           : undefined;
       if (name !== undefined)
         return Promise.resolve({
@@ -384,6 +403,12 @@ export async function buildNlWorld(
   stateName: NlStateName,
   generate: GenerateTextFn,
   llm: NlLlmConfig,
+  /**
+   * natural-language T6: specs only, a catalog the shared fixture does not
+   * have (e.g. a product agotado in every presentation). The corpus and the
+   * live eval never pass it.
+   */
+  options: { customizeApi?: (api: EvalWorldApi) => void } = {},
 ): Promise<NlWorld> {
   const now = Date.now();
   const fixture = stateFixture(stateName, now);
@@ -394,6 +419,7 @@ export async function buildNlWorld(
     pets: [EVAL_PET_MAX, EVAL_PET_BRUNO],
   });
   const { api } = world;
+  options.customizeApi?.(api);
   api.history = [...fixture.history, ...api.history];
   const effects = new Set<NlEffect>();
   // Pay in store S3: the hold the backend answers (spied as an effect).

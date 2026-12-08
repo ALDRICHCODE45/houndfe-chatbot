@@ -26,13 +26,10 @@ import type { NlCase } from '../../../scripts/eval/nl-corpus/types';
  * misroute, so a fix fails this spec until the id is removed here.
  */
 const KNOWN_MISROUTES: Record<string, string> = {
-  'backorder.confirm#5':
-    '«ya llegó mi apartado, sí lo quiero» with a RESERVED backorder gets the ' +
-    'status reply (backorder status route: explicit wording + «ya llegó») ' +
-    'instead of the confirmation; fixing it needs status-vs-confirm arbitration.',
-  'neg.forget_data#14':
-    '«¿se borran mis datos si cancelo el pedido?» (a question about the policy) ' +
-    'asks the forget confirmation (non-destructive: nothing is deleted without a yes).',
+  // natural-language T6 (S7) fixed both T4 findings: «Hola, vi que ya llegó
+  // mi apartado, sí lo quiero» with a RESERVED backorder now confirms
+  // (backorder.confirm#5) and «¿se borran mis datos si cancelo el pedido?»
+  // reaches the model (neg.forget_data#14).
 };
 
 const llm = { model: 'gpt-4.1-mini', maxSteps: 4, historyTurns: 12 };

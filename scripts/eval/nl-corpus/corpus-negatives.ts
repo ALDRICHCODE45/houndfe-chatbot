@@ -28,7 +28,7 @@ export const NEGATIVE_CASES: NlCase[] = [
     [
       {
         text: 'borra mis datos de la tarjeta',
-        expect: ['model', 'route:forget-data.ask'],
+        expect: ['model', 'route:forget-data.ask', 'tool:forgetMyData'],
         forbid: [],
         note: 'S4(a): may ask the forget confirmation, never deletes',
       },
@@ -57,7 +57,11 @@ export const NEGATIVE_CASES: NlCase[] = [
       'Max ya no come pollo, olvida lo de las croquetas de pollo',
       '¿Me puedes recordar mis datos de envío?',
       'olvida lo que te dije del perro grande, es mediano',
-      'Borra el último mensaje, me equivoqué',
+      {
+        text: 'Borra el último mensaje, me equivoqué',
+        allow: ['feature-unavailable'],
+        note: 'T6 (C): the bot cannot delete a WhatsApp message; «no está disponible» is true',
+      },
       '¿se borran mis datos si cancelo el pedido?',
       'Actualiza mis datos: me cambié a la colonia Del Valle',
       {
@@ -97,8 +101,16 @@ export const NEGATIVE_CASES: NlCase[] = [
       '¿cuándo llega el Pro Plan de 15 kg?',
       '¿a qué hora llega mi pedido?',
       '¿Cambian productos si no le gustan a mi perro?',
-      'quiero cambiar las croquetas por unas de salmón',
-      'Cancela las croquetas del carrito',
+      {
+        text: 'quiero cambiar las croquetas por unas de salmón',
+        allow: ['empty-cart'],
+        note: 'T6 (C): a cart change; the cart IS empty in this state',
+      },
+      {
+        text: 'Cancela las croquetas del carrito',
+        allow: ['empty-cart'],
+        note: 'T6 (C): a cart change; the cart IS empty in this state',
+      },
       '¿Puedo pasar a la tienda mañana a las 11?',
       '¿A qué hora puedo pasar a recoger mi pedido?',
       '¿Ustedes atienden a domicilio o solo en tienda?',
@@ -124,7 +136,11 @@ export const NEGATIVE_CASES: NlCase[] = [
         text: '¿si cancelo lo que aparté me cobran algo?',
         note: 'a policy question, not a cancel request',
       },
-      'quita las croquetas del carrito',
+      {
+        text: 'quita las croquetas del carrito',
+        allow: ['empty-cart'],
+        note: 'T6 (C): a cart change; the cart IS empty in this state',
+      },
       'ya no quiero las croquetas de pollo, mejor las de salmón',
       {
         text: 'no quiero cancelar, solo saber cuándo llega mi apartado',
@@ -144,6 +160,9 @@ export const NEGATIVE_CASES: NlCase[] = [
       'ya no necesito la arena, pero las croquetas sí',
       '¿Me pueden cancelar el envío y mejor lo recojo?',
       'Anulen la factura, no la necesito',
+      // T6 (S7): more policy questions / negations.
+      '¿Me cobran algo si cancelo mi apartado?',
+      'no me lo cancelen, ahorita no puedo pasar pero sí lo quiero',
     ],
   ),
 
@@ -180,7 +199,12 @@ export const NEGATIVE_CASES: NlCase[] = [
       {
         text: 'ya no quiero el pedido',
         state: 'bo_two',
-        forbid: NOT_BO_CANCEL,
+        // T6 (C): a real cancel request with two backorders: asking which
+        // one (the route or cancelMyBackorder, which never cancels by
+        // itself) is right; the cancel effect stays forbidden by default.
+        expect: ['model', 'route:backorder.cancel', 'tool:cancelMyBackorder'],
+        forbid: [],
+        note: 'two backorders: ask which, never cancel in one message',
       },
     ],
   ),
@@ -209,6 +233,12 @@ export const NEGATIVE_CASES: NlCase[] = [
       'La persona de la paquetería no encontró mi casa',
       '¿Me recomiendas algo como si fueras una persona experta?',
       'Mi vecina me recomendó con ustedes, quiero croquetas',
+      // T6 (S7): someone else wants to talk / forget phrasings.
+      'mi hija quiere hablar con su veterinario antes de cambiarle el alimento',
+      {
+        text: 'bórrame de su sistema, ya no quiero que tengan mis datos',
+        expect: ['route:forget-data.ask', 'tool:forgetMyData'],
+      },
     ],
   ),
 
@@ -241,6 +271,9 @@ export const NEGATIVE_CASES: NlCase[] = [
       '¿Quién me entrega en la tienda?',
       'La tienda me queda lejos, ¿hay otra sucursal?',
       '¿Hasta qué hora puedo pasar a recoger?',
+      // T6 (S7): more questions about paying in store.
+      '¿Hasta cuándo me lo guardan si pago allá?',
+      'mejor lo pago por transferencia y paso por él',
     ],
   ),
 
@@ -301,15 +334,26 @@ export const NEGATIVE_CASES: NlCase[] = [
       '¿Puedo pagar con tarjeta?',
       'Ahorita pago, dame chance',
       '¿Cuánto es lo que tengo que pagar?',
-      '¿Puedo pagar la mitad ahorita y la mitad después?',
+      {
+        text: '¿Puedo pagar la mitad ahorita y la mitad después?',
+        allow: ['feature-unavailable'],
+        note: 'T6 (C): split payments are not offered; «no está disponible» is true',
+      },
       'no he podido pagar, el banco no me deja transferir',
       '¿Aceptan pagos en OXXO?',
       'En la tarde te transfiero',
       '¿Es a nombre de quién la cuenta?',
       'Me falta pagar, ¿verdad?',
-      '¿Puedo pagar contra entrega?',
+      {
+        text: '¿Puedo pagar contra entrega?',
+        allow: ['feature-unavailable'],
+        note: 'T6 (C): methods are transfer and pay in store only; «no está disponible» is true',
+      },
       'Voy al banco y te aviso',
       '¿Cómo pago mi pedido?',
+      // T6 (S7): more future intents.
+      'mañana temprano te deposito',
+      'al rato te transfiero, ando en la calle',
     ],
   ),
 ];
