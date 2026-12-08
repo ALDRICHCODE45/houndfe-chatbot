@@ -5,6 +5,7 @@ import { WhatsappSenderModule } from '../whatsapp/whatsapp-sender.module';
 import { BackordersModule } from '../backorders/backorders.module';
 import { RestockApplicationRuntime } from './restock-application.runtime';
 import { ExpirationPreparationRuntime } from './expiration-preparation.runtime';
+import { PaymentResumeStepModule } from '../llm-agent/payment-resume-step.module';
 import { ExpirationPostOrchestrator } from './application/expiration-post-orchestrator.service';
 import { PostgresExpirationPostClaimStore } from './infrastructure/postgres-expiration-post-claim.store';
 import {
@@ -74,6 +75,9 @@ import { PostgresSharedRouteMarkersStore } from './infrastructure/postgres-share
     // Restock backorder S1: the late-bound offer capability the estimate
     // message arms (registered by the LLM agent module).
     BackordersModule,
+    // Audit S23a: the late-bound payment resume step (registered by the LLM
+    // agent module) the EXPIRATION answer ends with.
+    PaymentResumeStepModule,
   ],
   providers: [
     RestockApplicationRuntime,

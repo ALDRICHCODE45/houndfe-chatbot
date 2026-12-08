@@ -18,6 +18,12 @@ import {
 import type { HandoffModeService } from '../../conversation/application/handoff-mode.service';
 import type { CustomerStyle } from '../../customer-profile/domain/notice-style';
 import {
+  readPaymentResumeStep,
+  recordPaymentResumeSafely,
+  withPaymentResumeStep,
+  type PaymentResumeStepPort,
+} from '../../llm-agent/application/payment-resume-step';
+import {
   UnsupportedOutboundError,
   type WhatsappSenderPort,
 } from '../../whatsapp/domain/whatsapp-sender.port';
@@ -107,6 +113,9 @@ export interface HumanRequestDeliveryPorts {
   schedule?: {
     clearAppointment(senderId: string, requestId: string): Promise<void>;
   };
+  /** Audit S23a: the unpaid order's payment step a CLARIFICATION answer
+   *  ends with (late-bound; absent / null / failure = unchanged answer). */
+  paymentResume?: PaymentResumeStepPort;
 }
 
 export interface HumanRequestDeliveryOptions {
@@ -174,6 +183,9 @@ type Plan =
        *  over Meta's interactive limit. */
       buttons?: ReadonlyArray<BackorderNoticeButton>;
       shortBody?: string;
+      /** Audit S23a: a definite refusal of the buttons (no request reached
+       *  Meta or Meta refused it) sends the same `text` as plain text. */
+      textFallback?: boolean;
       /** Restock backorder reserved / reminder: a notice that cannot reach
        *  the customer is `PROVIDER_REJECTED` (the backend alerts staff),
        *  not `STALE`. */
@@ -948,13 +960,26 @@ export class HumanRequestDeliveryService {
       plan.buttons !== undefined &&
       plan.buttons.length > 0 &&
       sendInteractive !== undefined
-    )
-      return sendInteractive({
+    ) {
+      const sent = sendInteractive({
         to: plan.senderId,
         body: plan.text,
         interactive: { type: 'buttons', buttons: plan.buttons },
         ...(plan.shortBody === undefined ? {} : { shortBody: plan.shortBody }),
       });
+      return plan.textFallback !== true
+        ? sent
+        : sent.catch((error: unknown) => {
+            if (classifyRelaySendError(error) !== 'REFUSED') throw error;
+            return this.sendPlainNotice(plan);
+          });
+    }
+    return this.sendPlainNotice(plan);
+  }
+
+  private sendPlainNotice(
+    plan: Extract<Plan, { action: 'send' }>,
+  ): Promise<SendResult> {
     return this.ports.sender.sendText({
       to: plan.senderId,
       text: plan.text,
@@ -1235,15 +1260,43 @@ export class HumanRequestDeliveryService {
       const style = await this.readStyle(senderId);
       // The question is answered (the request is already RESOLVED upstream).
       await this.ports.store.closeRequest(item.requestId, 'RESOLVED');
+      const answer = withTeamPrefix(payload.text, payload.prefix, style);
+      // Audit S23a: an unpaid placed order (empty cart, nothing open) gets
+      // its payment step after the answer; a failure keeps the answer.
+      const resume = await readPaymentResumeStep(
+        this.ports.paymentResume,
+        senderId,
+        style,
+      );
+      const text =
+        resume === null ? answer : withPaymentResumeStep(answer, resume);
       return {
         action: 'send',
         decision: 'CLARIFICATION',
         senderId,
-        text: withTeamPrefix(payload.text, payload.prefix, style),
+        text,
         ...(payload.replyId === undefined
           ? {}
           : { staffReplyId: payload.replyId }),
         cancellation: false,
+        ...(resume === null
+          ? {}
+          : {
+              buttons: resume.buttons,
+              shortBody: resume.shortBody,
+              textFallback: true,
+              // Recorded only once Meta accepted the message.
+              after: (result: LiveSendResult) => {
+                if (result.kind === 'ACCEPTED')
+                  recordPaymentResumeSafely(
+                    this.ports.paymentResume,
+                    senderId,
+                    text,
+                    resume,
+                  );
+                return Promise.resolve();
+              },
+            }),
       };
     }
 

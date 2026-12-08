@@ -620,3 +620,162 @@ describe('MinimalCheckoutService.hasDraft (S6 semantics)', () => {
     ).resolves.toBe(true);
   });
 });
+
+describe('S23a payment resume step after a team answer (real services)', () => {
+  const FOLIO = 'A-202612-000003';
+  const placedSale = (patch: object = {}) => ({
+    saleId: SALE,
+    folio: FOLIO,
+    totalCents: 3000,
+    ...patch,
+  });
+  const withCart = async (
+    h: ReturnType<typeof setup>,
+    cart: object,
+  ): Promise<void> => {
+    await h.store.create(SENDER, {
+      lastMessageAt: new Date().toISOString(),
+      data: { minimalCart: cart },
+    });
+  };
+  /** Keeps whatever is open (summary / confirmation) but empties the cart. */
+  const emptyCartKeeping = async (h: ReturnType<typeof setup>) => {
+    const raw = (await h.store.get(SENDER))!.data.minimalCart as {
+      items: unknown[];
+    };
+    const saved = await h.store.commitMinimalCart(
+      SENDER,
+      raw,
+      { ...raw, items: [], placedSale: placedSale() },
+      new Date().toISOString(),
+    );
+    if (!saved) throw new Error('cart not emptied');
+  };
+
+  it('usted: unpaid order, empty cart → «Su pedido A-… sigue pendiente de pago. ¿Cómo desea pagar?» + [Transferencia], bound to the sale', async () => {
+    const h = setup();
+    await withCart(h, {
+      items: [],
+      idempotencyKey: '',
+      placedSale: placedSale(),
+    });
+    await expect(h.agent.paymentResumeStep(SENDER, null)).resolves.toEqual({
+      text: `Su pedido ${FOLIO} sigue pendiente de pago. ¿Cómo desea pagar?`,
+      buttons: [{ id: `pay:transfer:${SALE}`, title: 'Transferencia' }],
+      shortBody: '¿Cómo desea pagar?',
+      paymentOffer: { saleId: SALE },
+    });
+  });
+
+  it('tú: «Tu pedido A-… sigue pendiente de pago. ¿Cómo deseas pagar?»', async () => {
+    const h = setup();
+    await withCart(h, {
+      items: [],
+      idempotencyKey: '',
+      placedSale: placedSale(),
+    });
+    const step = await h.agent.paymentResumeStep(SENDER, {
+      register: 'tu',
+      emojis: false,
+      tone: 'casual',
+    });
+    expect(step?.text).toBe(
+      `Tu pedido ${FOLIO} sigue pendiente de pago. ¿Cómo deseas pagar?`,
+    );
+    expect(step?.shortBody).toBe('¿Cómo deseas pagar?');
+  });
+
+  it('an unpaid pickup order also offers «Pagar en tienda»', async () => {
+    const h = setup();
+    await withCart(h, {
+      items: [],
+      idempotencyKey: '',
+      placedSale: placedSale({
+        pickup: {
+          checkoutKey: '66666666-6666-4666-8666-666666666666',
+          location: null,
+        },
+      }),
+    });
+    const step = await h.agent.paymentResumeStep(SENDER, null);
+    expect(step?.buttons.map((b) => b.title)).toEqual([
+      'Transferencia',
+      'Pagar en tienda',
+    ]);
+  });
+
+  it('no folio: «Su pedido sigue pendiente de pago. ¿Cómo desea pagar?»', async () => {
+    const h = setup();
+    await withCart(h, {
+      items: [],
+      idempotencyKey: '',
+      placedSale: placedSale({ folio: null }),
+    });
+    const step = await h.agent.paymentResumeStep(SENDER, null);
+    expect(step?.text).toBe(
+      'Su pedido sigue pendiente de pago. ¿Cómo desea pagar?',
+    );
+  });
+
+  it.each<[string, (h: ReturnType<typeof setup>) => Promise<void>]>([
+    [
+      'a paid order',
+      (h) =>
+        withCart(h, {
+          items: [],
+          idempotencyKey: '',
+          placedSale: placedSale({ paid: true }),
+        }),
+    ],
+    ['no order', (h) => withCart(h, { items: [], idempotencyKey: '' })],
+    ['no conversation at all', () => Promise.resolve()],
+    [
+      'a non-empty cart',
+      (h) => withCart(h, { ...pickupCart(), placedSale: placedSale() }),
+    ],
+    [
+      'an open order summary',
+      async (h) => {
+        await h.pendingOrderSummary({
+          ...pickupCart(),
+          placedSale: placedSale(),
+        });
+        await emptyCartKeeping(h);
+      },
+    ],
+    [
+      'an open delivery-data confirmation',
+      async (h) => {
+        await h.pendingDeliveryConfirmation({
+          ...pickupCart(),
+          placedSale: placedSale(),
+        });
+        await emptyCartKeeping(h);
+      },
+    ],
+  ])('%s → no step', async (_label, arrange) => {
+    const h = setup();
+    await arrange(h);
+    await expect(h.agent.paymentResumeStep(SENDER, null)).resolves.toBeNull();
+  });
+
+  it('the recorded message carries the offer: a typed «transferencia» gets the bank details without the model', async () => {
+    const h = setup();
+    await withCart(h, {
+      items: [],
+      idempotencyKey: '',
+      placedSale: placedSale(),
+    });
+    const step = await h.agent.paymentResumeStep(SENDER, null);
+    if (step === null) throw new Error('no step');
+    const body = `Sobre la caducidad de Pro Plan:\nEl equipo de HoundFe indicó:\n2027\n\n${step.text}`;
+    h.agent.recordPaymentResume(SENDER, body, step);
+    const last = h.sessions.read(SENDER).at(-1)!;
+    expect(last.messages).toEqual([{ role: 'assistant', content: body }]);
+    expect(last.paymentOffer).toEqual({ saleId: SALE });
+    const decision = await h.turn('transferencia');
+    expect(reply(decision)).toContain('012180001234567891');
+    expect(reply(decision)).toContain(FOLIO);
+    expect(h.seen).toHaveLength(0);
+  });
+});

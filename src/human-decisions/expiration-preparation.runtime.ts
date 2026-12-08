@@ -18,6 +18,7 @@ import {
   WHATSAPP_SENDER,
   type WhatsappSenderPort,
 } from '../whatsapp/domain/whatsapp-sender.port';
+import { PaymentResumeStepRegistry } from '../llm-agent/application/payment-resume-step';
 import { ExpirationExistingDecisionService } from './application/expiration-existing-decision.service';
 import { ExpirationRecoveryPoller } from './application/expiration-recovery-poller';
 import { ExpirationDeliveryService } from './application/expiration-delivery.service';
@@ -50,6 +51,9 @@ export class ExpirationPreparationRuntime
     private readonly handoff: HandoffModeService,
     // S1: the customer notice in the recipient's stored style.
     @Optional() private readonly profiles?: CustomerProfileService,
+    // Audit S23a: the unpaid order's payment step the answer ends with
+    // (late-bound: registered by LlmAgentModule; empty = unchanged answer).
+    @Optional() private readonly resume?: PaymentResumeStepRegistry,
   ) {}
 
   onApplicationBootstrap(): void {
@@ -95,6 +99,12 @@ export class ExpirationPreparationRuntime
         readLatest: inbound.readLatest.bind(inbound),
         recordAcceptance: ledger.recordAcceptance.bind(ledger),
         sendText: this.sender.sendText.bind(this.sender),
+        ...(this.sender.sendInteractive === undefined
+          ? {}
+          : { sendInteractive: this.sender.sendInteractive.bind(this.sender) }),
+        ...(this.resume === undefined
+          ? {}
+          : { paymentResume: this.resume.lateBound() }),
         customerStyle: (senderId: string) =>
           this.profiles?.styleFor(senderId) ?? Promise.resolve(null),
         isHumanMode: (senderId: string) => this.handoff.isHumanMode(senderId),

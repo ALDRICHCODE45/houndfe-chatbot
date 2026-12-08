@@ -347,3 +347,136 @@ describe('EXPIRATION notice while the conversation is HUMAN (S7)', () => {
     expect(h.ports.sendText).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('EXPIRATION answer resumes an unpaid order (audit S23a)', () => {
+  const step = {
+    text: 'Su pedido A-202612-000003 sigue pendiente de pago. ¿Cómo desea pagar?',
+    buttons: [{ id: 'pay:transfer:sale-1', title: 'Transferencia' }],
+    shortBody: '¿Cómo desea pagar?',
+    paymentOffer: { saleId: 'sale-1' },
+  };
+  const withResume = (
+    paymentResumeStep: () => Promise<typeof step | null>,
+    sendInteractive = jest
+      .fn()
+      .mockResolvedValue({ providerMessageId: 'wamid.accepted' }),
+  ) => {
+    const h = setup();
+    const paymentResume = {
+      paymentResumeStep: jest.fn(paymentResumeStep),
+      recordPaymentResume: jest.fn(),
+    };
+    Object.assign(h.ports, { paymentResume, sendInteractive });
+    const candidate = buildCandidate();
+    const copy = prepareExpirationReply(candidate.decision);
+    if (copy.action !== 'prepared') throw new Error('copy fixture');
+    return { ...h, paymentResume, sendInteractive, candidate, copy };
+  };
+
+  it('unpaid order: the answer + a blank line + the step, with the payment buttons, recorded with the offer', async () => {
+    const h = withResume(() => Promise.resolve(step));
+    const result = await h.service.deliverOnce(h.candidate);
+    expect(result.action).toBe('accepted');
+    const body = `${h.copy.text}\n\n${step.text}`;
+    expect(h.sendInteractive).toHaveBeenCalledTimes(1);
+    expect(h.sendInteractive).toHaveBeenCalledWith({
+      to: senderId,
+      body,
+      interactive: { type: 'buttons', buttons: step.buttons },
+      shortBody: step.shortBody,
+    });
+    expect(h.ports.sendText).not.toHaveBeenCalled();
+    expect(h.paymentResume.paymentResumeStep).toHaveBeenCalledWith(
+      senderId,
+      null,
+    );
+    expect(h.paymentResume.recordPaymentResume).toHaveBeenCalledWith(
+      senderId,
+      body,
+      step,
+    );
+    expect(h.ports.recordAcceptance).toHaveBeenCalledTimes(1);
+  });
+
+  it('passes the stored style to the step', async () => {
+    const TU = { register: 'tu', emojis: false, tone: 'casual' } as const;
+    const h = withResume(() => Promise.resolve(step));
+    Object.assign(h.ports, { customerStyle: () => Promise.resolve(TU) });
+    await h.service.deliverOnce(h.candidate);
+    expect(h.paymentResume.paymentResumeStep).toHaveBeenCalledWith(
+      senderId,
+      TU,
+    );
+  });
+
+  it.each([
+    [
+      'no step (paid, no order, cart, open summary)',
+      () => Promise.resolve(null),
+    ],
+    ['a failing step port', () => Promise.reject(new Error('down'))],
+  ])('%s: the answer is sent unchanged', async (_label, read) => {
+    const h = withResume(read);
+    const result = await h.service.deliverOnce(h.candidate);
+    expect(result.action).toBe('accepted');
+    expect(h.ports.sendText).toHaveBeenCalledWith({
+      to: senderId,
+      text: h.copy.text,
+    });
+    expect(h.sendInteractive).not.toHaveBeenCalled();
+    expect(h.paymentResume.recordPaymentResume).not.toHaveBeenCalled();
+  });
+
+  it('a throwing record never affects the accepted send', async () => {
+    const h = withResume(() => Promise.resolve(step));
+    h.paymentResume.recordPaymentResume.mockImplementation(() => {
+      throw new Error('session');
+    });
+    await expect(h.service.deliverOnce(h.candidate)).resolves.toMatchObject({
+      action: 'accepted',
+    });
+  });
+
+  it('a refused interactive send falls back to the same text (still recorded)', async () => {
+    const refused = Object.assign(new Error('bad'), {
+      name: 'WhatsappSendError',
+      status: 400,
+    });
+    const h = withResume(
+      () => Promise.resolve(step),
+      jest.fn().mockRejectedValue(refused),
+    );
+    const result = await h.service.deliverOnce(h.candidate);
+    expect(result.action).toBe('accepted');
+    const body = `${h.copy.text}\n\n${step.text}`;
+    expect(h.ports.sendText).toHaveBeenCalledWith({ to: senderId, text: body });
+    expect(h.paymentResume.recordPaymentResume).toHaveBeenCalledWith(
+      senderId,
+      body,
+      step,
+    );
+  });
+
+  it('an uncertain interactive send holds (no second message)', async () => {
+    const h = withResume(
+      () => Promise.resolve(step),
+      jest.fn().mockRejectedValue(new Error('timeout')),
+    );
+    await expect(h.service.deliverOnce(h.candidate)).resolves.toEqual({
+      action: 'hold',
+    });
+    expect(h.ports.sendText).not.toHaveBeenCalled();
+    expect(h.ports.recordAcceptance).not.toHaveBeenCalled();
+    expect(h.paymentResume.recordPaymentResume).not.toHaveBeenCalled();
+  });
+
+  it('every existing hold still applies (HUMAN mode: no step read, nothing sent)', async () => {
+    const h = withResume(() => Promise.resolve(step));
+    Object.assign(h.ports, { isHumanMode: () => Promise.resolve(true) });
+    await expect(h.service.deliverOnce(h.candidate)).resolves.toEqual({
+      action: 'hold',
+    });
+    expect(h.sendInteractive).not.toHaveBeenCalled();
+    expect(h.ports.claimPending).not.toHaveBeenCalled();
+  });
+});

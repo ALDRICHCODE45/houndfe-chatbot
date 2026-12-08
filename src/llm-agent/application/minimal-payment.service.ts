@@ -60,6 +60,14 @@ export function minimalReceiptInReviewReply(folio: string | null): string {
   const order = folio === null ? 'del pedido' : `del pedido ${folio}`;
   return `Ya recibimos su comprobante ${order} y lo estamos revisando; no hace falta que vuelva a pagar. Le aviso en cuanto quede confirmado.`;
 }
+/**
+ * Audit S23a: the payment step a team answer ends with while the placed
+ * order is unpaid (usted base; tú via the customer-style pairs).
+ */
+export function minimalPaymentResumeText(folio: string | null): string {
+  const order = folio === null ? 'Su pedido' : `Su pedido ${folio}`;
+  return `${order} sigue pendiente de pago. ${MINIMAL_PAYMENT_BUTTONS_PROMPT}`;
+}
 export const MINIMAL_PAYMENT_UNAVAILABLE_REPLY =
   'No pude obtener los datos en este momento; ya le avisé al equipo y se los comparto en cuanto estén.';
 
@@ -102,6 +110,13 @@ export interface MinimalPaymentReply {
 /** The placed order as the customer sees it (S5); buttons only when unpaid. */
 export interface MinimalPlacedOrderStatus extends MinimalPaymentReply {
   interactive?: CustomerReplyInteractive;
+}
+
+/** Audit S23a: the unpaid order's payment step, always with its buttons. */
+export interface MinimalPaymentResume {
+  reply: string;
+  interactive: CustomerReplyInteractive;
+  paymentOffer: { saleId: string };
 }
 
 /** Where the request is anchored: the triggering inbound, when known. */
@@ -248,6 +263,26 @@ export class MinimalPaymentService {
     const payInStore = await this.showsPayInStore(senderId, sale);
     return {
       reply: `${paymentLead(sale)}\n\n${MINIMAL_PAYMENT_QUESTION}`,
+      interactive: paymentMethodButtons(
+        sale.saleId,
+        MINIMAL_PAYMENT_BUTTONS_PROMPT,
+        paymentMethodsFor({ payInStore }),
+      ),
+      paymentOffer: { saleId: sale.saleId },
+    };
+  }
+
+  /**
+   * Audit S23a: the resume step for the sender's UNPAID placed order (the
+   * placedOrderStatus buttons: «Pagar en tienda» hidden while a receipt is
+   * in review), bound to the sale; `null` with no placed order or paid.
+   */
+  async paymentResume(senderId: string): Promise<MinimalPaymentResume | null> {
+    const sale = (await this.read(senderId))?.cart.placedSale;
+    if (sale === undefined || sale.paid === true) return null;
+    const payInStore = await this.showsPayInStore(senderId, sale);
+    return {
+      reply: minimalPaymentResumeText(sale.folio),
       interactive: paymentMethodButtons(
         sale.saleId,
         MINIMAL_PAYMENT_BUTTONS_PROMPT,
