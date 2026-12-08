@@ -13,8 +13,29 @@ import type {
   RecordedRestockContext,
 } from '../infrastructure/postgres-restock-application-context.store';
 type Frozen<T> = { readonly [K in keyof T]: Frozen<T[K]> };
+/**
+ * S29a (2)/(3): why a poll held. `context_read_failed`, `decision_read_failed`
+ * and `decision_unparsable` are transient (the poller may retry); the others
+ * are final for this request.
+ */
+export type RestockCandidateHoldReason =
+  | 'invalid_sender'
+  | 'context_missing'
+  | 'context_hold'
+  | 'context_read_failed'
+  | 'context_mismatch'
+  | 'decision_read_failed'
+  | 'decision_unparsable'
+  | 'policy_hold'
+  | 'not_resolved'
+  | 'unexpected_error';
 export type RestockCandidateResult =
-  | { readonly action: 'hold' | 'pending' }
+  | {
+      readonly action: 'hold';
+      /** Absent only from older/synthetic ports. */
+      readonly reason?: RestockCandidateHoldReason;
+    }
+  | { readonly action: 'pending' }
   | {
       readonly action: 'candidate';
       readonly context: Frozen<RecordedRestockContext>;
@@ -22,7 +43,8 @@ export type RestockCandidateResult =
       readonly classification: Extract<Policy, { action: 'ready' | 'stale' }>;
       readonly checkedAt: string;
     };
-const HOLD = Object.freeze({ action: 'hold' as const });
+const hold = (reason: RestockCandidateHoldReason) =>
+  Object.freeze({ action: 'hold' as const, reason });
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** Unwired snapshot, NOT permission/ownership/provenance or a claim/ACK.
  * Not atomic: future transaction must lock/re-read/compare full context and
@@ -41,6 +63,7 @@ export class RestockApplicationCandidateService {
     senderId: string,
     expectedSourceRequestId?: string,
   ): Promise<RestockCandidateResult> {
+    let stage: 'context' | 'decision' | 'other' = 'other';
     try {
       if (
         typeof this.branchId !== 'string' ||
@@ -53,15 +76,18 @@ export class RestockApplicationCandidateService {
           return n <= 31 || (n >= 127 && n <= 159);
         })
       )
-        return HOLD;
+        return hold('invalid_sender');
       // One sender may hold several topics: narrow to the expected request.
+      stage = 'context';
       const read =
         expectedSourceRequestId === undefined
           ? await this.reader.readRecordedForSender(senderId)
           : await this.reader.readRecordedForSender(senderId, {
               requestKey: expectedSourceRequestId,
             });
-      if (read?.action !== 'recorded') return HOLD;
+      stage = 'other';
+      if (read?.action === 'missing') return hold('context_missing');
+      if (read?.action !== 'recorded') return hold('context_hold');
       // Trusted validated snapshot port; defensive binding, not a general parser.
       const reservation = { ...read.context.reservation };
       reservation.intake = { ...reservation.intake };
@@ -83,14 +109,17 @@ export class RestockApplicationCandidateService {
         typeof context.backendDecisionId !== 'string' ||
         !UUID.test(context.backendDecisionId)
       )
-        return HOLD;
+        return hold('context_mismatch');
       Object.freeze(reservation.intake);
       Object.freeze(reservation);
       Object.freeze(context);
-      const decision = normalizeRestockDecision(
-        await this.backend.getRestockDecision(context.backendDecisionId),
+      stage = 'decision';
+      const raw = await this.backend.getRestockDecision(
+        context.backendDecisionId,
       );
-      if (!decision) return HOLD;
+      stage = 'other';
+      const decision = normalizeRestockDecision(raw);
+      if (!decision) return hold('decision_unparsable');
       const checkedAt = Date.prototype.toISOString.call(this.clock());
       const classification = classifyRestockApplication({
         senderId,
@@ -100,10 +129,10 @@ export class RestockApplicationCandidateService {
         decision,
         now: checkedAt,
       });
-      if (classification.action === 'hold') return HOLD;
+      if (classification.action === 'hold') return hold('policy_hold');
       if (classification.action === 'pending')
         return Object.freeze({ action: 'pending' });
-      if (decision.status !== 'RESOLVED') return HOLD;
+      if (decision.status !== 'RESOLVED') return hold('not_resolved');
       Object.freeze(decision.snapshot);
       Object.freeze(decision.resolution);
       return Object.freeze({
@@ -114,7 +143,13 @@ export class RestockApplicationCandidateService {
         checkedAt,
       });
     } catch {
-      return HOLD;
+      return hold(
+        stage === 'context'
+          ? 'context_read_failed'
+          : stage === 'decision'
+            ? 'decision_read_failed'
+            : 'unexpected_error',
+      );
     }
   }
 }

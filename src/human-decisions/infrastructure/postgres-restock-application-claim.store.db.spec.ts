@@ -597,12 +597,15 @@ ddescribe('restock claim permission after real PostgreSQL COMMIT', () => {
     async (collision) => {
       const { candidate, pending } = await prepared();
       if (collision === 'receipt pointer presence') {
-        // Unsupported key presence is conservative even when null; this is not
-        // a claim that the fixture represents a legitimate receipt workflow.
+        // S29a (1): a present receipt pointer still marks the documented
+        // shipping/receipt collision; a null one is ordinary stored state.
         await observer.query(
           'UPDATE conversation_state SET data=$1 WHERE sender_id=$2',
           [
-            JSON.stringify({ messages: [], receiptAmountPointer: null }),
+            JSON.stringify({
+              messages: [],
+              receiptAmountPointer: { receiptMediaId: 'm', saleId: 's' },
+            }),
             SENDER,
           ],
         );
@@ -626,4 +629,92 @@ ddescribe('restock claim permission after real PostgreSQL COMMIT', () => {
       await idle(pools[0]);
     },
   );
+
+  // S29 (live F3): production keeps the cart, checkout draft, placed sale,
+  // appointment and an ended handoff in conversation_state; the claim must
+  // still start (the coordinator then sends the notice).
+  it('claims with the ordinary production conversation bag', async () => {
+    await observer.query(
+      'UPDATE conversation_state SET data=$1 WHERE sender_id=$2',
+      [
+        JSON.stringify({
+          messages: [{ role: 'user', content: 'quisiera 2' }],
+          agentRevision: 'synthetic-revision',
+          catalogReferences: null,
+          pendingHumanRequest: null,
+          minimalCart: { lines: [] },
+          minimalCheckoutDraft: { fulfilment: 'delivery' },
+          placedSaleId: 'sale',
+          scheduling: { appointment: null },
+          handoff: { mode: 'BOT', requestId: null, epoch: 1 },
+        }),
+        SENDER,
+      ],
+    );
+    const { candidate, pending } = await prepared();
+    expect(
+      await store(pools[0]).claimPending(candidate, pending, TOKENS[0]),
+    ).toMatchObject({ action: 'started', row: { state: 'SEND_STARTED' } });
+    await idle(pools[0]);
+  });
+
+  it('holds a live human session in the conversation bag', async () => {
+    await observer.query(
+      'UPDATE conversation_state SET data=$1 WHERE sender_id=$2',
+      [
+        JSON.stringify({
+          messages: [],
+          handoff: { mode: 'HUMAN', requestId: 'r', epoch: 2 },
+        }),
+        SENDER,
+      ],
+    );
+    const { candidate, pending } = await prepared();
+    expect(
+      await store(pools[0]).claimPending(candidate, pending, TOKENS[0]),
+    ).toEqual({ action: 'hold' });
+    expect((await ledger())[0].row_data).toEqual(pending);
+    await idle(pools[0]);
+  });
+
+  // S29a (4): boot recovery lists recent RESTOCK reservations whose
+  // application has not started a send; started/finished ones never return.
+  describe('boot recovery listing', () => {
+    const DAY_AGO = '2026-06-21T12:00:00.000Z';
+    const list = (since = DAY_AGO) =>
+      new PostgresRestockApplicationContextStore(observer).listRecentUnfinished(
+        since,
+        100,
+      );
+    const ENTRY = { senderId: SENDER, requestKey: evidence.sourceRequestId };
+
+    it('lists a recorded reservation without any application row', async () => {
+      expect(await list()).toEqual([ENTRY]);
+    });
+
+    it('lists a reservation whose application is still PENDING_DELIVERY', async () => {
+      await prepared();
+      expect(await list()).toEqual([ENTRY]);
+    });
+
+    it('excludes a reservation recorded before the 24 h horizon', async () => {
+      expect(await list('2026-06-22T12:00:00.001Z')).toEqual([]);
+    });
+
+    it('excludes a reservation whose send already started', async () => {
+      const { candidate, pending } = await prepared();
+      expect(
+        await store(pools[0]).claimPending(candidate, pending, TOKENS[0]),
+      ).toMatchObject({ action: 'started' });
+      expect(await list()).toEqual([]);
+    });
+
+    it('excludes a closed (finished) reservation', async () => {
+      await observer.query(
+        "UPDATE human_decision_reservations SET status='CLOSED' WHERE sender_id=$1",
+        [SENDER],
+      );
+      expect(await list()).toEqual([]);
+    });
+  });
 });

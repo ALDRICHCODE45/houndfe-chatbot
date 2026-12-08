@@ -526,6 +526,26 @@ describe('unwired guarded pending claim', () => {
     });
     expect(f.events).toEqual(PATH);
   });
+  it('starts a READY send with the ordinary production conversation bag (S29)', async () => {
+    const f = await setup();
+    replaceRead(f, 'conversation lock', {
+      sender_id: SENDER,
+      data: {
+        messages: [{ role: 'user', content: 'quisiera 2' }],
+        pendingHumanRequest: null,
+        minimalCart: { lines: [] },
+        minimalCheckoutDraft: { fulfilment: 'delivery' },
+        placedSaleId: 'sale',
+        scheduling: { appointment: null },
+        handoff: { mode: 'BOT', requestId: null, epoch: 1 },
+      },
+    });
+    expect(await f.claim()).toMatchObject({
+      action: 'started',
+      row: { state: 'SEND_STARTED' },
+    });
+    expect(f.events).toEqual(PATH);
+  });
   it('holds a READY decision whose original provider window has closed', async () => {
     // Exactly 48h-old original evidence while the row window is still open.
     const f = await setup(NOW, '', -48 * 3_600_000);

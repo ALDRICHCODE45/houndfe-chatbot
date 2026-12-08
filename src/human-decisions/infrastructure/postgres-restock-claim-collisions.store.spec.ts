@@ -113,11 +113,51 @@ describe('retained-transaction RESTOCK collision snapshot (not send ownership)',
     expectQueries(h.query, 1);
   });
 
+  // S29a (1): ordinary stored state never holds the notice. Production keeps
+  // the cart, checkout draft, placed sale, appointment and the (ended) handoff
+  // in the same bag; none of them is a flow the notice could collide with.
+  const PRODUCTION_BAG = {
+    messages: [{ role: 'user', content: 'quisiera 2' }],
+    agentRevision: 'synthetic-revision',
+    catalogReferences: null,
+    pendingHumanRequest: null,
+    minimalCart: { lines: [{ productId: 'p', quantity: 2 }] },
+    minimalCheckoutDraft: { fulfilment: 'delivery', addressId: 'a' },
+    placedSaleId: 'sale',
+    scheduling: { appointment: { at: '2026-12-09T15:30:00.000Z' } },
+    handoff: {
+      mode: 'BOT',
+      requestId: null,
+      epoch: 2,
+      updatedAt: '2026-12-08T10:00:00.000Z',
+      ending: { epoch: 2, until: '2026-12-08T10:05:00.000Z' },
+    },
+  };
+  it.each([
+    ['the production bag', PRODUCTION_BAG],
+    ['a cart', { minimalCart: { lines: [] } }],
+    ['a checkout draft', { minimalCheckoutDraft: {} }],
+    ['a placed sale', { placedSaleId: 'sale' }],
+    ['an appointment', { scheduling: { offer: null } }],
+    ['an ended handoff', { handoff: { mode: 'BOT', requestId: null } }],
+    ['a null handoff', { handoff: null }],
+    ['a legacy cart', { messages: [], agentRevision: 'r', cart: {} }],
+    ['an unknown key', { unknown: null }],
+    ['a null receipt pointer', { receiptAmountPointer: null }],
+    ['a non-string agent revision', { agentRevision: 42 }],
+    ['odd catalog references', { catalogReferences: [] }],
+  ])('clears ordinary stored state with own RESTOCK: %s', async (_n, data) => {
+    const h = harness(conversation(data));
+    const result = await h.store.readForSender(SENDER);
+    expect(result).toEqual({ action: 'clear' });
+    expect(Object.isFrozen(result)).toBe(true);
+    expectQueries(h.query, 2);
+  });
+
   it.each([
     null,
     [],
     'data',
-    { unknown: null },
     { messages: null },
     { messages: {} },
     { messages: undefined },
@@ -131,7 +171,12 @@ describe('retained-transaction RESTOCK collision snapshot (not send ownership)',
         customerNotifiedAt: 'date',
       },
     },
-    { receiptAmountPointer: null },
+    // S29a (1): a live human session is a genuinely active conflicting flow.
+    { ...PRODUCTION_BAG, handoff: { mode: 'HUMAN', requestId: 'r', epoch: 3 } },
+    { handoff: { mode: 'HUMAN' } },
+    { handoff: 'HUMAN' },
+    { handoff: { mode: 'OTHER' } },
+    { handoff: [] },
     {
       receiptAmountPointer: {
         receiptMediaId: 'media',
@@ -139,23 +184,9 @@ describe('retained-transaction RESTOCK collision snapshot (not send ownership)',
         receiptVersion: '1',
       },
     },
-    { agentRevision: 42 },
-    { agentRevision: null },
-    { catalogReferences: 'refs' },
-    { catalogReferences: [] },
+    { shippingApproval: { id: 's' } },
     {
-      messages: [],
-      agentRevision: 'synthetic-revision',
-      cart: {},
-    },
-    {
-      agentRevision: 'synthetic-revision',
-      catalogReferences: null,
-      receiptAmountPointer: null,
-    },
-    {
-      agentRevision: 'synthetic-revision',
-      catalogReferences: null,
+      ...PRODUCTION_BAG,
       pendingHumanRequest: {
         requestId: 'request',
         ref: 'ref',
@@ -164,13 +195,16 @@ describe('retained-transaction RESTOCK collision snapshot (not send ownership)',
       },
     },
     Object.create({ inherited: true }) as unknown,
-  ])('holds non-admitted data without reading markers: %j', async (data) => {
-    const h = harness(conversation(data));
-    await expect(h.store.readForSender(SENDER)).resolves.toEqual({
-      action: 'hold',
-    });
-    expectQueries(h.query, 1);
-  });
+  ])(
+    'holds an active conflicting flow without reading markers: %j',
+    async (data) => {
+      const h = harness(conversation(data));
+      await expect(h.store.readForSender(SENDER)).resolves.toEqual({
+        action: 'hold',
+      });
+      expectQueries(h.query, 1);
+    },
+  );
 
   it.each([
     markers({ legacy_pending: true }),

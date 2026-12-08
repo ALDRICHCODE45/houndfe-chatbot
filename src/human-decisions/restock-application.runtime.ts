@@ -1,6 +1,7 @@
 import {
   Inject,
   Injectable,
+  Logger,
   Optional,
   type OnApplicationBootstrap,
   type OnModuleDestroy,
@@ -19,6 +20,7 @@ import {
   type WhatsappSenderPort,
 } from '../whatsapp/domain/whatsapp-sender.port';
 import { BackorderOfferRegistry } from '../backorders/domain/backorder-offer';
+import { describeError } from '../common/log-safe';
 import { RestockApplicationCandidateService } from './application/restock-application-candidate.service';
 import { RestockApplicationCoordinator } from './application/restock-application-coordinator';
 import { RestockApplicationPoller } from './application/restock-application-poller';
@@ -28,9 +30,19 @@ import { PostgresRestockApplicationClaimStore } from './infrastructure/postgres-
 import { PostgresRestockApplicationLedgerStore } from './infrastructure/postgres-restock-application-ledger.store';
 import { PostgresRestockApplicationCompletionStore } from './infrastructure/postgres-restock-application-completion.store';
 
-/** Private module runtime. No scans/recovery; closes only after local ACK.
- * Configuration is latched at bootstrap; shutdown permanently closes admission.
- * Nest awaits the poller drain before closing the shared database pool. */
+/** S29a (4): boot recovery looks back this far (the provider window). */
+const RECOVERY_HORIZON_MS = 86_400_000;
+/** Bounded boot recovery: at most the poller's active capacity. */
+const RECOVERY_LIMIT = 100;
+/** Boot recovery runs one poll interval after bootstrap, off the init path. */
+const RECOVERY_DELAY_MS = 5_000;
+const logger = new Logger('RestockApplicationRuntime');
+
+/** Private module runtime; closes only after local ACK. On boot it re-enqueues
+ * the recent RESTOCK reservations whose application has not started a send
+ * (S29a (4)); the coordinator revalidates each one and the claim/ledger keep a
+ * single send. Configuration is latched at bootstrap; shutdown permanently
+ * closes admission. Nest awaits the poller drain before closing the pool. */
 @Injectable()
 export class RestockApplicationRuntime
   implements OnApplicationBootstrap, OnModuleDestroy
@@ -41,6 +53,8 @@ export class RestockApplicationRuntime
   private coordinator?: RestockApplicationCoordinator;
   private context?: PostgresRestockApplicationContextStore;
   private recovery?: Promise<void>;
+  private bootRecovery?: Promise<void>;
+  private recoveryTimer?: ReturnType<typeof setTimeout>;
   private stopping?: Promise<void>;
 
   constructor(
@@ -124,6 +138,34 @@ export class RestockApplicationRuntime
     this.context = context;
     this.poller = new RestockApplicationPoller(coordinator);
     this.poller.start();
+    this.recoveryTimer = setTimeout(() => {
+      this.recoveryTimer = undefined;
+      if (!this.stopped) this.bootRecovery = this.recoverRecent(context, clock);
+    }, RECOVERY_DELAY_MS);
+  }
+
+  /** S29a (4): re-enqueue recent unfinished reservations once per boot. */
+  private async recoverRecent(
+    context: PostgresRestockApplicationContextStore,
+    clock: () => Date,
+  ): Promise<void> {
+    try {
+      const since = new Date(
+        clock().getTime() - RECOVERY_HORIZON_MS,
+      ).toISOString();
+      const found = await context.listRecentUnfinished(since, RECOVERY_LIMIT);
+      let enqueued = 0;
+      for (const { senderId, requestKey } of found) {
+        if (this.stopped) break;
+        if (this.enqueue(senderId, requestKey)) enqueued++;
+      }
+      if (found.length > 0)
+        logger.log(
+          `restock notice recovery: found=${found.length} enqueued=${enqueued}`,
+        );
+    } catch (error) {
+      logger.warn(`restock notice recovery failed: ${describeError(error)}`);
+    }
   }
 
   enqueue(senderId: string, sourceRequestId: string): boolean {
@@ -185,8 +227,12 @@ export class RestockApplicationRuntime
 
   /** Drain the poller and any in-flight recovery before the pool closes. */
   private async drain(): Promise<void> {
+    if (this.recoveryTimer !== undefined) clearTimeout(this.recoveryTimer);
+    this.recoveryTimer = undefined;
     const recovery = this.recovery;
+    const bootRecovery = this.bootRecovery;
     await (this.poller?.stop() ?? Promise.resolve());
     if (recovery) await recovery;
+    if (bootRecovery) await bootRecovery;
   }
 }
