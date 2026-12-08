@@ -25,8 +25,10 @@ import { MinimalCatalogAgentService } from './minimal-catalog-agent.service';
  * getMyOrders with the deterministic status copy, whatever the phrasing.
  */
 const SENDER = '5215550001111';
+// A phrasing no deterministic route matches (the L43 phrase itself is now
+// matched by the backorder status classifier, natural-language T1).
 const LIVE_TEXT =
-  'Hola que tal, quisiera saber el estado de mi pedido apartado.';
+  'Buenas tardes, oiga y lo de los peces que les dije, ¿ya tienen fecha?';
 const NOW = new Date('2026-12-08T18:00:00.000Z');
 const CANONICAL_USTED =
   'Su pedido BO-000002 sigue en espera; llega aprox. el 11 de diciembre. Le aviso en cuanto llegue.';
