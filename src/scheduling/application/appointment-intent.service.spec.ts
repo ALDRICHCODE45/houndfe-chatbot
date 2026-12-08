@@ -1608,4 +1608,83 @@ describe('AppointmentIntentService (T4)', () => {
       });
     });
   });
+  // ------------------------------------------- natural-language T3 (S3)
+  describe('natural-language T3: change / cancel requested by the model', () => {
+    const context = (messageId = 'wamid.M1') => ({
+      senderId: SENDER,
+      text: 'se me atravesó algo, ¿lo vemos otro día?',
+      inboundAt: INBOUND,
+      messageId,
+    });
+
+    it('requestChange is the same change flow as the typed intent: the approved slot list and a stored reschedule offer', async () => {
+      const typed = setup();
+      const byText = await typed.handle('quiero cambiar mi cita');
+      const h = setup();
+      await h.ready;
+      const outcome = await h.service.requestChange(
+        context(),
+        await h.state.read(SENDER),
+      );
+      expect(outcome).toEqual(byText);
+      expect(outcome).toEqual({
+        kind: 'reply',
+        text: rescheduleOfferText(THREE.map((slot) => label(slot.startsAt))),
+        list: slotList(THREE.map((slot) => label(slot.startsAt))),
+      });
+      expect((await h.state.read(SENDER)).offer).toMatchObject({
+        rescheduleRequestId: 'req-77',
+      });
+    });
+
+    it('requestChange keeps the policy: at the cap it is a pass (nothing approved to say)', async () => {
+      const h = setup({ appointment: { ...APPOINTMENT, rescheduleCount: 3 } });
+      await h.ready;
+      await expect(
+        h.service.requestChange(context(), await h.state.read(SENDER)),
+      ).resolves.toEqual({ kind: 'pass' });
+      expect(h.listSlots).not.toHaveBeenCalled();
+    });
+
+    it('requestCancel asks the case-4 confirmation with its buttons and cancels nothing; a typed «sí» then cancels', async () => {
+      const h = setup();
+      await h.ready;
+      const outcome = await h.service.requestCancel(context());
+      expect(outcome).toEqual({
+        kind: 'reply',
+        text: cancelConfirmText(label(BOOKED_AT)),
+        buttons: cancelConfirmButtons('req-77'),
+      });
+      expect(h.cancelHumanRequest).not.toHaveBeenCalled();
+      await expect(h.handle('sí', 'wamid.YES')).resolves.toEqual({
+        kind: 'reply',
+        text: cancelledText(),
+      });
+      expect(h.cancelHumanRequest).toHaveBeenCalledTimes(1);
+    });
+
+    it('requestCancel / requestChange with no appointment anywhere: null', async () => {
+      const h = setup({ appointment: null });
+      await h.ready;
+      await expect(h.service.requestCancel(context())).resolves.toBeNull();
+      await expect(
+        h.service.requestChange(context(), await h.state.read(SENDER)),
+      ).resolves.toBeNull();
+      expect(h.cancelHumanRequest).not.toHaveBeenCalled();
+    });
+
+    it('requestCancel of an appointment closed in the registry: null (dropped)', async () => {
+      const h = setup({ registryStatus: 'CANCELLED' });
+      await h.ready;
+      await expect(h.service.requestCancel(context())).resolves.toBeNull();
+    });
+
+    it('existing behavior: the typed «cancela mi cita» still cancels directly', async () => {
+      const h = setup();
+      await expect(h.handle('cancela mi cita', 'wamid.C9')).resolves.toEqual({
+        kind: 'reply',
+        text: cancelledText(),
+      });
+    });
+  });
 });

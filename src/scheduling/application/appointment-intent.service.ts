@@ -154,6 +154,32 @@ export class AppointmentIntentService {
     return outcome;
   }
 
+  /**
+   * natural-language T3 (S3): the model understood a change request the
+   * anchored matchers missed. The SAME change flow as the typed intent (the
+   * reschedule cap, the free slots, the stored reschedule offer and its slot
+   * list). `null`: no appointment; `pass`: nothing approved to say.
+   */
+  async requestChange(
+    context: ReplyContext,
+    state: SchedulingState,
+  ): Promise<ReplyOutcome | null> {
+    return this.startChange(context, this.clock(), state);
+  }
+
+  /**
+   * natural-language T3 (S3): the model understood a cancel request. Never
+   * a direct cancel: the S15a case-4 confirmation «¿Quiere que cancele su
+   * cita de {día} a las {hora}?» with [Sí, cancelarla] [No, mantenerla] (the
+   * next typed «sí» or the tap cancels through the usual route). `null`: no
+   * OPEN appointment.
+   */
+  async requestCancel(context: ReplyContext): Promise<ReplyOutcome | null> {
+    const appointment = await this.openAppointment(context.senderId);
+    if (appointment === null) return null;
+    return this.askCancel(context, appointment, this.clock());
+  }
+
   private async route(
     context: ReplyContext,
     state: SchedulingState,

@@ -401,6 +401,13 @@ const TU_PHRASES: ReadonlyArray<readonly [string, string]> = [
     'no hace falta que vuelvas a pagar. Te aviso en cuanto quede confirmado.',
   ],
   ['Gracias por su compra', 'Gracias por tu compra'],
+  // natural-language T3 (S3): «ya pagué» answered from the order state.
+  ['Para confirmar su pago', 'Para confirmar tu pago'],
+  [
+    'envíe aquí la foto de su comprobante de transferencia.',
+    'envía aquí la foto de tu comprobante de transferencia.',
+  ],
+  ['Si pagó por transferencia,', 'Si pagaste por transferencia,'],
   // Third-person verbs that read as usted markers in the tú copy.
   ['en cuanto se confirme.', 'en cuanto quede confirmado.'],
   ['contados desde su confirmación', 'contados desde esa confirmación'],

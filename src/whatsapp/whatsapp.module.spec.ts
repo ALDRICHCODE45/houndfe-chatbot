@@ -29,6 +29,7 @@ import {
   RECEIPT_REVIEW_STATUS,
   ReceiptReviewStatusRegistry,
 } from '../llm-agent/domain/receipt-review-status';
+import { ConversationActionsRegistry } from '../llm-agent/domain/conversation-actions';
 import { bindRestockInboundEvidence } from '../human-decisions/domain/restock-inbound-evidence';
 import { RestockInboundCapture } from './application/restock-inbound-capture';
 import {
@@ -359,6 +360,16 @@ describe('WhatsappModule composition with ReceiptMediaModule (WU14D)', () => {
       expect((payment as unknown as { receipts: unknown }).receipts).toBe(
         registry,
       );
+    });
+  });
+
+  it('natural-language T3: registers the talk-to-human and appointment actions for the agent', async () => {
+    await withHostModule(RECEIPT_ENABLED_ENV, (moduleRef) => {
+      const port = moduleRef.get(ConversationActionsRegistry).port();
+      expect(port).not.toBeNull();
+      expect(typeof port?.talkToHuman).toBe('function');
+      expect(typeof port?.changeAppointment).toBe('function');
+      expect(typeof port?.cancelAppointment).toBe('function');
     });
   });
 

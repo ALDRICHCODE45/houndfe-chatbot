@@ -77,7 +77,8 @@ export interface SchedulingPolicyPorts {
   registry: Pick<HumanRequestFeedStore, 'recordOpenRequest' | 'getRequest'>;
   /** Unit 14 T4: "¿a qué hora quedé?", change and cancel, before the offer
    *  logic. Absent → those messages are not intercepted. */
-  appointments?: Pick<AppointmentIntentService, 'handle'>;
+  appointments?: Pick<AppointmentIntentService, 'handle'> &
+    Partial<Pick<AppointmentIntentService, 'requestChange' | 'requestCancel'>>;
 }
 
 export interface SchedulingPolicyOptions {
@@ -245,6 +246,39 @@ export class SchedulingOutOfHoursPolicy implements OutOfHoursPolicy {
       return await this.book(context, offer, choice.startsAt, now);
     } catch (error) {
       this.warn('offer handling failed, normal turn', senderId, error);
+      return PASS;
+    }
+  }
+
+  /**
+   * natural-language T3 (S3): the model asks to change the appointment.
+   * Delegates to the appointment intents (the same change flow as the typed
+   * intent). No appointment, nothing approved, no intents or any failure:
+   * `pass` (the model then never claims a change).
+   */
+  async requestAppointmentChange(context: ReplyContext): Promise<ReplyOutcome> {
+    const appointments = this.ports.appointments;
+    if (appointments?.requestChange === undefined) return PASS;
+    try {
+      const state = await this.ports.state.read(context.senderId);
+      return (await appointments.requestChange(context, state)) ?? PASS;
+    } catch (error) {
+      this.warn('appointment change request failed', context.senderId, error);
+      return PASS;
+    }
+  }
+
+  /**
+   * natural-language T3 (S3): the model asks to cancel the appointment: the
+   * confirmation question (never a direct cancel). `pass` as above.
+   */
+  async requestAppointmentCancel(context: ReplyContext): Promise<ReplyOutcome> {
+    const appointments = this.ports.appointments;
+    if (appointments?.requestCancel === undefined) return PASS;
+    try {
+      return (await appointments.requestCancel(context)) ?? PASS;
+    } catch (error) {
+      this.warn('appointment cancel request failed', context.senderId, error);
       return PASS;
     }
   }

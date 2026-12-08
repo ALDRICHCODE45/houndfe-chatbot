@@ -54,6 +54,7 @@ import { MinimalCheckoutService } from './application/minimal-checkout.service';
 import { MinimalOrderService } from './application/minimal-order.service';
 import { MinimalPaymentService } from './application/minimal-payment.service';
 import { ReceiptReviewStatusRegistry } from './domain/receipt-review-status';
+import { ConversationActionsRegistry } from './domain/conversation-actions';
 import { MinimalShippingService } from './application/minimal-shipping.service';
 import { DeliveryZonesModule } from '../delivery-zones/delivery-zones.module';
 import { ShippingChargeReviewsModule } from '../shipping-charge-reviews/shipping-charge-reviews.module';
@@ -276,6 +277,10 @@ const PAYMENT_RESUME_STEP_BINDING = Symbol('PAYMENT_RESUME_STEP_BINDING');
     // Retest S3: "receipt in review" read, registered late by WhatsappModule
     // (the receipt-media module is never imported here).
     ReceiptReviewStatusRegistry,
+    // natural-language T3 (S3): talk to a person and the appointment change /
+    // cancel for the model's action tools, registered late by WhatsappModule
+    // (the dispatcher and scheduling side are never imported here).
+    ConversationActionsRegistry,
     {
       // Always on: backend-signed quotes back every delivery order (S9).
       provide: MinimalShippingService,
@@ -476,6 +481,7 @@ const PAYMENT_RESUME_STEP_BINDING = Symbol('PAYMENT_RESUME_STEP_BINDING');
     MinimalRestockRequestService,
     MinimalExpirationRequestService,
     ReceiptReviewStatusRegistry,
+    ConversationActionsRegistry,
   ],
 })
 export class LlmAgentModule {}
