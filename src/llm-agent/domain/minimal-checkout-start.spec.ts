@@ -19,6 +19,16 @@ describe('isCheckoutStartRequest (retest S4, N15)', () => {
     'lo quiero comprar',
     'quiero hacer mi pedido',
     'continuar con la compra',
+    // S21: the new button wording, typed.
+    'Terminar mi compra',
+    'terminar la compra',
+    'terminamos',
+    'Terminamos.',
+    'ok, terminamos',
+    'sí, terminamos por favor',
+    'quiero terminar mi compra',
+    'terminamos la compra',
+    'terminamos mi compra',
   ])('«%s» starts checkout', (text) => {
     expect(isCheckoutStartRequest(text)).toBe(true);
   });
@@ -33,6 +43,14 @@ describe('isCheckoutStartRequest (retest S4, N15)', () => {
     'Recoger en tienda',
     'quiero pagar',
     'sí',
+    // S21: «terminamos» inside a sentence that is not about buying.
+    'no terminamos',
+    'terminamos mañana',
+    'terminamos de comer',
+    'ya terminamos el bulto de croquetas',
+    'cuando terminamos el tratamiento',
+    '¿a qué hora terminamos?',
+    'terminamos con el perro en el veterinario',
   ])('«%s» is not a bare checkout start', (text) => {
     expect(isCheckoutStartRequest(text)).toBe(false);
   });

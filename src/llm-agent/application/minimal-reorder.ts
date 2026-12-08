@@ -35,7 +35,7 @@ export const REORDER_DECLINE_REPLY =
 export const REORDER_CHANGE_REPLY =
   'Claro, ¿qué desea cambiar? Dígame qué productos y cuántos de cada uno.';
 export const REORDER_NEXT_STEP =
-  '¿Desea agregar algo más o seguimos con su compra?';
+  '¿Desea agregar algo más o terminamos su compra?';
 export const REORDER_BUTTONS_PROMPT = '¿Lo agrego a su carrito?';
 /**
  * T5b (S4): no order for that pet — the pet has no orders (`200 []`), the

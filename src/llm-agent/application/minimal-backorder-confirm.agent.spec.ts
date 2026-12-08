@@ -337,12 +337,12 @@ describe('restock backorder confirm through the customer turn', () => {
         '',
         '*Su carrito*\n• Croquetas Adulto 18 kg (pedido apartado BO-000012)\n   2 × $1,099.00 = *$2,198.00*\n\n*Total de productos: $2,198.00*\nNo incluye envío y no reserva existencias. Todavía no se ha creado un pedido.',
         '',
-        '¿Desea agregar algo más o seguimos con su compra?',
+        '¿Desea agregar algo más o terminamos su compra?',
       ].join('\n'),
     );
     expect(buttons(decision).map((b) => b.title)).toEqual([
-      'Seguir con la compra',
-      'Agregar algo más',
+      'Terminar mi compra',
+      'Elegir más productos',
     ]);
     expect(h.seen).toHaveLength(0);
     expect((await h.slot())?.items).toEqual([backorderCartLine()]);

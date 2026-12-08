@@ -214,8 +214,8 @@ const TU_NOTE = 'Te agregué 1 unidad; si quieres otra cantidad, dime cuántas.'
 const USTED_NOTE =
   'Le agregué 1 unidad; si desea otra cantidad, dígame cuántas.';
 // The existing tú copy of MINIMAL_CART_NEXT_STEP_QUESTION (S2 quotes «¿Deseas…»).
-const TU_NEXT = '¿Quieres agregar algo más o seguimos con tu compra?';
-const USTED_NEXT = '¿Desea agregar algo más o seguimos con su compra?';
+const TU_NEXT = '¿Quieres agregar algo más o terminamos tu compra?';
+const USTED_NEXT = '¿Desea agregar algo más o terminamos su compra?';
 const CART_TAIL =
   'No incluye envío y no reserva existencias. Todavía no se ha creado un pedido.';
 

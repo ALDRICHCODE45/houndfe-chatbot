@@ -232,7 +232,7 @@ describe('cancel from the chat (S8)', () => {
   it('another button spends the question too', async () => {
     const w = world();
     await w.say('cancela lo que aparté');
-    expect(await w.say('Seguir con la compra', 'cart_continue:abc')).toBeNull();
+    expect(await w.say('Terminar mi compra', 'cart_continue:abc')).toBeNull();
     expect(await w.say('sí')).toBeNull();
     expect(w.client.cancelBackorder).not.toHaveBeenCalled();
   });

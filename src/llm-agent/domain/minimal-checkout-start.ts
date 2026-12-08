@@ -3,8 +3,10 @@
  * question.
  *
  * `isCheckoutStartRequest` recognizes ONLY a bare request to buy («quiero
- * comprar», «Seguir con la compra», «quiero hacer mi pedido»), optionally
- * with a leading «sí/ok» and a trailing «por favor». A message that already
+ * comprar», «Seguir con la compra», «quiero hacer mi pedido»; S21: «Terminar
+ * mi compra», «terminamos»), optionally with a leading «sí/ok» and a trailing
+ * «por favor». The whole message must be the request, so «terminamos» inside
+ * another sentence («terminamos mañana», «no terminamos») never matches. A message that already
  * says how the customer wants the order («quiero comprar para recoger en
  * tienda», «envíamelo a mi casa») or names a product («quiero comprar
  * croquetas») is not a bare request: it keeps today's route. Pure, no I/O.
@@ -31,7 +33,7 @@ const OBJECT = '(?:(?:lo|la|los|las) )';
 const ACTION =
   '(?:comprar(?:lo|la|los|las)?|hacer (?:mi|el) pedido|realizar (?:mi|el) pedido|(?:seguir|continuar|proceder) con (?:la|mi) compra|finalizar (?:la|mi) compra|terminar (?:la|mi) compra)';
 const CHECKOUT_START = new RegExp(
-  `^${LEAD}(?:${WANT}?${ACTION}|${OBJECT}${WANT}comprar|seguimos con (?:la|mi) compra)${TAIL}$`,
+  `^${LEAD}(?:${WANT}?${ACTION}|${OBJECT}${WANT}comprar|seguimos con (?:la|mi) compra|terminamos(?: (?:la|mi) compra)?)${TAIL}$`,
 );
 
 /** True for a bare request to start buying the current cart. */

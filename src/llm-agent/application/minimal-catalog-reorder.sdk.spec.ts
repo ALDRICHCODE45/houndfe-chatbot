@@ -372,7 +372,7 @@ describe('S2 reorder: accepting or declining', () => {
     expect(added.reply).toContain('*Su carrito*');
     expect(added.reply).toContain('*Total de productos: $2,657.00*');
     expect(added.reply).toMatch(
-      /¿Desea agregar algo más o seguimos con su compra\?$/,
+      /¿Desea agregar algo más o terminamos su compra\?$/,
     );
     // S2: the reorder result closes with the same two cart buttons.
     expect(added.interactive).toMatchObject({

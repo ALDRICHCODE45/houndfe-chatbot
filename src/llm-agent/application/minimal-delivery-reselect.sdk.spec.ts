@@ -287,7 +287,7 @@ const buttonByTitle = (decision: Decision, title: string): string => {
   return id;
 };
 
-/** «Seguir con la compra» → fulfilment question → [Envío a domicilio]. */
+/** «quiero comprar» → fulfilment question → [Envío a domicilio]. */
 async function tapDelivery(h: Awaited<ReturnType<typeof setup>>, tu = false) {
   if (tu) await h.send('hola, tienes croquetas?', [say('Sí, tenemos.')]);
   const asked = await h.send(tu ? 'quiero comprar porfa' : 'quiero comprar');

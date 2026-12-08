@@ -424,7 +424,7 @@ describe('S4 order summary buttons', () => {
   });
 });
 
-const CART_QUESTION = '¿Desea agregar algo más o seguimos con su compra?';
+const CART_QUESTION = '¿Desea agregar algo más o terminamos su compra?';
 const CART_TAIL =
   'No incluye envío y no reserva existencias. Todavía no se ha creado un pedido.';
 
@@ -446,11 +446,11 @@ describe('S2 cart summary invites the customer to continue', () => {
       buttons: [
         {
           id: expect.stringMatching(/^cart_continue:.+/) as string,
-          title: 'Seguir con la compra',
+          title: 'Terminar mi compra',
         },
         {
           id: expect.stringMatching(/^cart_add:.+/) as string,
-          title: 'Agregar algo más',
+          title: 'Elegir más productos',
         },
       ],
       prompt: CART_QUESTION,
@@ -462,16 +462,14 @@ describe('S2 cart summary invites the customer to continue', () => {
     await h.unconfirmed();
     const view = await viewCart(h, 'oye, ¿me puedes mostrar mi carrito?', 'c1');
     expect(
-      view.reply.endsWith(
-        '¿Quieres agregar algo más o seguimos con tu compra?',
-      ),
+      view.reply.endsWith('¿Quieres agregar algo más o terminamos tu compra?'),
     ).toBe(true);
     expect(view.interactive).toMatchObject({
       type: 'buttons',
-      prompt: '¿Quieres agregar algo más o seguimos con tu compra?',
+      prompt: '¿Quieres agregar algo más o terminamos tu compra?',
       buttons: [
-        { title: 'Seguir con la compra' },
-        { title: 'Agregar algo más' },
+        { title: 'Terminar mi compra' },
+        { title: 'Elegir más productos' },
       ],
     });
   });
@@ -485,7 +483,7 @@ describe('S2 cart summary invites the customer to continue', () => {
     expect(other.interactive).toBeUndefined();
   });
 
-  it('tapping «Seguir con la compra» starts checkout exactly like «quiero comprar»', async () => {
+  it('tapping «Terminar mi compra» starts checkout exactly like «quiero comprar»', async () => {
     const lookup = [
       call('lookupCheckoutCustomer', { nextPageRef: null }),
       say('Veo su dirección guardada en Av. Juárez. ¿La usamos?'),
@@ -521,7 +519,7 @@ describe('S2 cart summary invites the customer to continue', () => {
     );
   });
 
-  it('tapping «Agregar algo más» invites naming a product without calling the model', async () => {
+  it('tapping «Elegir más productos» invites naming a product without calling the model', async () => {
     const h = orderHarness();
     await h.unconfirmed();
     const view = await viewCart(h, '¿Qué llevo en mi carrito?', 'c1');
@@ -529,7 +527,7 @@ describe('S2 cart summary invites the customer to continue', () => {
     const calls = h.seen.length;
     const lookups = h.api.getCustomerCheckoutContext.mock.calls.length;
     const added = await h.turn(
-      'Agregar algo más',
+      'Elegir más productos',
       [say('no debería usarse')],
       'c2',
       buttonIds(view)[1],
@@ -546,7 +544,7 @@ describe('S2 cart summary invites the customer to continue', () => {
     await h.unconfirmed();
     const view = await viewCart(h, 'oye, ¿me puedes mostrar mi carrito?', 'c1');
     const added = await h.turn(
-      'Agregar algo más',
+      'Elegir más productos',
       [say('x')],
       'c2',
       buttonIds(view)[1],
@@ -577,9 +575,9 @@ describe('S2 cart summary invites the customer to continue', () => {
     expect(current).toHaveLength(2);
     expect(current).not.toContain(buttonIds(first)[0]);
 
-    // The same stale «Agregar algo más» does not act either.
+    // The same stale «Elegir más productos» does not act either.
     const staleAdd = await h.turn(
-      'Agregar algo más',
+      'Elegir más productos',
       [say('x')],
       'c3',
       buttonIds(first)[1],
@@ -587,7 +585,12 @@ describe('S2 cart summary invites the customer to continue', () => {
     expect(staleAdd.reply).toMatch(/^Ese botón ya no está vigente\./);
 
     // The fresh button works.
-    const ok = await h.turn('Agregar algo más', [say('x')], 'c4', current[1]);
+    const ok = await h.turn(
+      'Elegir más productos',
+      [say('x')],
+      'c4',
+      current[1],
+    );
     expect(ok.reply).toBe('Claro, ¿qué producto desea agregar?');
   });
 });

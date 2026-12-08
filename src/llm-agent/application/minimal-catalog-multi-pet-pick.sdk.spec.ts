@@ -331,7 +331,7 @@ const buttons = (interactive: CustomerReplyInteractive | undefined) =>
     : [];
 
 const GENERIC = /No pude confirmar esa operación/;
-const TU_NEXT = '¿Quieres agregar algo más o seguimos con tu compra?';
+const TU_NEXT = '¿Quieres agregar algo más o terminamos tu compra?';
 const ASK_LUNA = `Listo, te agregué lo de Max. Para Luna tengo dos opciones: ${P_CHICA.name} o ${P_PROPLAN.name}. ¿Cuál prefieres?`;
 
 beforeEach(() => {
