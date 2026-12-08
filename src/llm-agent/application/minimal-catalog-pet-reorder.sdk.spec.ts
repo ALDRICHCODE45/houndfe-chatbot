@@ -402,7 +402,7 @@ describe('T5b: «lo mismo de siempre para Max» (S4, S14, S15)', () => {
     ]);
     expect(added.reply).toContain('(para Max)');
     expect(added.reply).toMatch(
-      /¿Desea agregar algo más o seguimos con su compra\?$/,
+      /¿Desea agregar algo más o terminamos su compra\?$/,
     );
   });
 

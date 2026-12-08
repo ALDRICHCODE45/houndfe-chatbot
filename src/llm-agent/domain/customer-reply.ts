@@ -200,7 +200,7 @@ export const INTERACTIVE_BACKORDER_WAIT_TEXT = 'Seguir esperando';
 /** Change intents: never an affirmative for the confirmation gates. */
 export const INTERACTIVE_ORDER_CHANGE_TEXT = 'Quiero cambiar algo';
 export const INTERACTIVE_CHECKOUT_CHANGE_TEXT = 'Quiero corregir mis datos';
-/** «Seguir con la compra» is the customer asking to buy (starts checkout). */
+/** [Terminar mi compra] (formerly «Seguir con la compra») is the customer asking to buy (starts checkout). */
 export const INTERACTIVE_CART_CONTINUE_TEXT = 'Quiero comprar';
 /** Retest S4 (N15): the two answers to the delivery-or-pickup question. */
 export const INTERACTIVE_FULFIL_DELIVERY_TEXT = 'Envío a domicilio';
@@ -840,7 +840,9 @@ function petChoiceButtonsWith(
 
 /**
  * S2 (N1): buttons under the server-owned cart summary, bound to the cart
- * they were sent with. Titles are the same in usted and tú.
+ * they were sent with. Titles are the same in usted and tú. S21: titles
+ * «Terminar mi compra» / «Elegir más productos» (formerly «Seguir con la
+ * compra» / «Agregar algo más»); the ids are unchanged so old taps still work.
  */
 export function cartNextStepButtons(
   reference: string,
@@ -849,8 +851,8 @@ export function cartNextStepButtons(
   return {
     type: 'buttons',
     buttons: [
-      { id: `${CART_CONTINUE}:${reference}`, title: 'Seguir con la compra' },
-      { id: `${CART_ADD_MORE}:${reference}`, title: 'Agregar algo más' },
+      { id: `${CART_CONTINUE}:${reference}`, title: 'Terminar mi compra' },
+      { id: `${CART_ADD_MORE}:${reference}`, title: 'Elegir más productos' },
     ],
     prompt,
   };

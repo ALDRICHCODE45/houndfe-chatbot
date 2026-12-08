@@ -480,7 +480,7 @@ export const CHECKOUT_CHANGE_REPLY = '¿Qué dato quiere corregir?';
 /** Lead for a tap on a button whose summary is no longer the current one. */
 export const STALE_BUTTON_LEAD = 'Ese botón ya no está vigente.';
 const STALE_BUTTON_FALLBACK = `${STALE_BUTTON_LEAD} ¿Qué desea hacer?`;
-/** S2: reply to «Agregar algo más» (no model call). */
+/** S2: reply to [Elegir más productos] (formerly «Agregar algo más»; no model call). */
 export const CART_ADD_MORE_REPLY = 'Claro, ¿qué producto desea agregar?';
 const CHECKOUT_BUTTONS_PROMPT = '¿Son correctos sus datos de entrega?';
 const CHOICE_LIST_PROMPT = 'Elija una opción de la lista.';
@@ -2062,7 +2062,7 @@ export class MinimalCatalogAgentService implements AssistantNoticeRecorder {
   }
 
   /**
-   * Retest S4 (N15): «quiero comprar» / [Seguir con la compra] with a cart,
+   * Retest S4 (N15): «quiero comprar» / [Terminar mi compra] with a cart,
    * store pickup available and no delivery/pickup choice or pending summary
    * yet: ask «¿Se lo enviamos a su dirección o prefiere recogerlo en tienda?»
    * with two buttons bound to the current cart, without the model. `null`
@@ -2534,7 +2534,7 @@ export class MinimalCatalogAgentService implements AssistantNoticeRecorder {
         this.order?.dismiss(senderId);
         if (intent.kind === 'cart_add_more')
           return answer({ reply: CART_ADD_MORE_REPLY });
-        // «Seguir con la compra» is the customer asking to buy: the turn
+        // [Terminar mi compra] is the customer asking to buy: the turn
         // continues exactly like the typed «quiero comprar».
         return {
           input: {

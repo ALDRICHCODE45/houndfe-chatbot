@@ -340,8 +340,8 @@ const TU_PHRASES: ReadonlyArray<readonly [string, string]> = [
   ['Lo último que pidió para ', 'Lo último que pediste para '],
   ['Sí, agréguelo', 'Sí, agrégalo'],
   [
-    '¿Desea agregar algo más o seguimos con su compra?',
-    '¿Quieres agregar algo más o seguimos con tu compra?',
+    '¿Desea agregar algo más o terminamos su compra?',
+    '¿Quieres agregar algo más o terminamos tu compra?',
   ],
   ['¿Qué producto busca?', '¿Qué producto buscas?'],
   // S13 code-rendered catalog options: closing and restock offer.
@@ -358,7 +358,7 @@ const TU_PHRASES: ReadonlyArray<readonly [string, string]> = [
     '¿Quieres que le pregunte al equipo si lo pueden conseguir, o te busco otra cosa?',
   ],
   ['¿Quiere que le pregunte al equipo', '¿Quieres que le pregunte al equipo'],
-  // S2 cart summary «Agregar algo más» reply.
+  // S2 cart summary [Elegir más productos] reply (S21; formerly «Agregar algo más»).
   [
     'Claro, ¿qué producto desea agregar?',
     'Claro, ¿qué producto quieres agregar?',

@@ -4,6 +4,8 @@ import {
   parseInteractiveReplyId,
 } from './customer-reply';
 import { applyCustomerStyle, DEFAULT_CUSTOMER_STYLE } from './customer-style';
+import { MINIMAL_CART_NEXT_STEP_QUESTION } from '../application/minimal-cart.service';
+import { REORDER_NEXT_STEP } from '../application/minimal-reorder';
 
 /**
  * S2 (N1): the cart summary invites the customer to continue. Two reply
@@ -14,8 +16,8 @@ describe('cart next-step buttons (S2)', () => {
     expect(cartNextStepButtons('abc123', '¿Seguimos?')).toEqual({
       type: 'buttons',
       buttons: [
-        { id: 'cart_continue:abc123', title: 'Seguir con la compra' },
-        { id: 'cart_add:abc123', title: 'Agregar algo más' },
+        { id: 'cart_continue:abc123', title: 'Terminar mi compra' },
+        { id: 'cart_add:abc123', title: 'Elegir más productos' },
       ],
       prompt: '¿Seguimos?',
     });
@@ -49,7 +51,27 @@ describe('cart next-step buttons (S2)', () => {
       expect(parseInteractiveReplyId(id)).toBeNull();
   });
 
-  it('a tap on «Seguir con la compra» stands for «Quiero comprar»; «Agregar algo más» for its title', () => {
+  it('S21: the cart question says «terminamos» (usted and tú)', () => {
+    const tu = { ...DEFAULT_CUSTOMER_STYLE, register: 'tu' as const };
+    expect(MINIMAL_CART_NEXT_STEP_QUESTION).toBe(
+      '¿Desea agregar algo más o terminamos su compra?',
+    );
+    expect(REORDER_NEXT_STEP).toBe(MINIMAL_CART_NEXT_STEP_QUESTION);
+    expect(applyCustomerStyle(MINIMAL_CART_NEXT_STEP_QUESTION, tu)).toBe(
+      '¿Quieres agregar algo más o terminamos tu compra?',
+    );
+  });
+
+  it('a tap on «Terminar mi compra» stands for «Quiero comprar»; «Elegir más productos» for its title', () => {
+    expect(
+      interactiveReplyText('cart_continue:abc123', 'Terminar mi compra'),
+    ).toBe('Quiero comprar');
+    expect(
+      interactiveReplyText('cart_add:abc123', 'Elegir más productos'),
+    ).toBe('Elegir más productos');
+  });
+
+  it('old taps (previous titles, same ids) keep working', () => {
     expect(
       interactiveReplyText('cart_continue:abc123', 'Seguir con la compra'),
     ).toBe('Quiero comprar');

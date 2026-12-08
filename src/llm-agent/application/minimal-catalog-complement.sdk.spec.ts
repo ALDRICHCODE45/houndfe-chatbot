@@ -42,7 +42,7 @@ const LINE_USTED =
   'Por si le sirve: *Arena para Gato de Sílice 3.8 L* ($179.00) suele ir bien con lo que eligió.';
 const LINE_TU =
   '💡 Por si te sirve: *Arena para Gato de Sílice 3.8 L* ($179.00) suele ir bien con lo que elegiste.';
-const QUESTION_TU = '¿Quieres agregar algo más o seguimos con tu compra?';
+const QUESTION_TU = '¿Quieres agregar algo más o terminamos tu compra?';
 
 const step = (content: unknown[], finish = 'tool-calls') => ({
   content,

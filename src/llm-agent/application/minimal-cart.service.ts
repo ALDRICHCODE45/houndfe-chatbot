@@ -994,7 +994,7 @@ export const MINIMAL_CART_SUMMARY_TAIL =
 
 /** S2: the question that closes a cart summary (usted; styled per customer). */
 export const MINIMAL_CART_NEXT_STEP_QUESTION =
-  '¿Desea agregar algo más o seguimos con su compra?';
+  '¿Desea agregar algo más o terminamos su compra?';
 
 /** Server-owned acknowledgement: failed persistence must never look successful. */
 export function minimalCartReply(result: MinimalCartResult): string {

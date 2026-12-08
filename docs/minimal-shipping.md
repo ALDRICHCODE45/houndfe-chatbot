@@ -48,7 +48,7 @@ The customer can choose store pickup at any time, and the bot offers it when the
 
 ### Delivery or pickup at checkout start (retest 2026-11-18 S4, N15)
 
-When checkout starts — a bare typed request to buy (`quiero comprar`, `Seguir con la compra`, `quiero hacer mi pedido`, optionally with a leading `sí/ok` and a trailing `por favor`; `isCheckoutStartRequest` in `src/llm-agent/domain/minimal-checkout-start.ts`) or a tap on the cart summary's [Seguir con la compra] — and store pickup is available (shipping and orders enabled), the cart has lines, no delivery/pickup choice is stored yet and no delivery-data or order summary is pending, the bot first asks, without the model:
+When checkout starts — a bare typed request to buy (`quiero comprar`, `Seguir con la compra`, `quiero hacer mi pedido`, `terminar mi compra`, `terminar la compra`, `terminamos`, optionally with a leading `sí/ok` and a trailing `por favor`; the whole message must be the request, so `terminamos mañana` or `no terminamos` do not count; `isCheckoutStartRequest` in `src/llm-agent/domain/minimal-checkout-start.ts`) or a tap on the cart summary's [Terminar mi compra] — and store pickup is available (shipping and orders enabled), the cart has lines, no delivery/pickup choice is stored yet and no delivery-data or order summary is pending, the bot first asks, without the model:
 
 - usted: `¿Se lo enviamos a su dirección o prefiere recogerlo en tienda?`
 - tú: `¿Te lo enviamos a tu dirección o prefieres recogerlo en tienda?`

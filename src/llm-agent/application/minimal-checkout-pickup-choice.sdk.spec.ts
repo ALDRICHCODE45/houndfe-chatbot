@@ -17,7 +17,7 @@ import { MinimalShippingService } from './minimal-shipping.service';
 
 /**
  * Retest 2026-11-18 S4 (N15): when checkout starts («quiero comprar» or
- * [Seguir con la compra]) and store pickup is available, the bot first asks
+ * [Terminar mi compra]) and store pickup is available, the bot first asks
  * how the customer wants the order, with two buttons. «Envío a domicilio»
  * continues with today's delivery-data flow; «Recoger en tienda» goes to the
  * pickup summary. Explicit wording skips the question; without pickup the
@@ -260,7 +260,13 @@ const titles = (decision: Decision) =>
     : [];
 
 describe('S4 (N15) checkout start asks delivery or store pickup', () => {
-  it.each(['quiero comprar', 'Quiero comprar.', 'Seguir con la compra'])(
+  it.each([
+    'quiero comprar',
+    'Quiero comprar.',
+    'Seguir con la compra',
+    'Terminar mi compra',
+    'terminamos',
+  ])(
     'typed «%s» asks the question with two buttons, no model run',
     async (text) => {
       const h = await setup();
@@ -275,7 +281,7 @@ describe('S4 (N15) checkout start asks delivery or store pickup', () => {
     },
   );
 
-  it('the [Seguir con la compra] button asks the question', async () => {
+  it('the [Terminar mi compra] button asks the question', async () => {
     const h = await setup();
     const reference = await h.cart.fingerprint(SENDER);
     const asked = await h.send(
