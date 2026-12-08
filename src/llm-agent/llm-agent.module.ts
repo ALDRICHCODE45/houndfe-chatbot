@@ -47,6 +47,8 @@ import {
   type AssistantNoticeRecorderRef,
 } from './application/assistant-notice-recorder';
 import { MinimalCatalogAgentService } from './application/minimal-catalog-agent.service';
+import { PaymentResumeStepRegistry } from './application/payment-resume-step';
+import { PaymentResumeStepModule } from './payment-resume-step.module';
 import { MinimalCartService } from './application/minimal-cart.service';
 import { MinimalCheckoutService } from './application/minimal-checkout.service';
 import { MinimalOrderService } from './application/minimal-order.service';
@@ -119,6 +121,10 @@ import { composeSaleFlowSystemPrompt } from '../sale-flow/domain/sale-flow-instr
  * registry is a one-line binding change:
  *   TOOL_REGISTRY: { useExisting: RealToolRegistry }  -> useClass: InMemoryToolRegistry
  */
+/** DI token of the provider that registers the agent's payment resume step
+ *  into the shared registry at boot (audit S23a). */
+const PAYMENT_RESUME_STEP_BINDING = Symbol('PAYMENT_RESUME_STEP_BINDING');
+
 @Module({
   imports: [
     ConfigModule,
@@ -147,6 +153,9 @@ import { composeSaleFlowSystemPrompt } from '../sale-flow/domain/sale-flow-instr
     HumanRequestsServicesModule,
     // S15b: the open appointment (read-only) as agent turn context.
     SchedulingStateModule,
+    // Audit S23a: the late-bound holder the team answers read the payment
+    // resume step from (this module registers the agent into it).
+    PaymentResumeStepModule,
   ],
   providers: [
     {
@@ -200,6 +209,20 @@ import { composeSaleFlowSystemPrompt } from '../sale-flow/domain/sale-flow-instr
       ): AssistantNoticeRecorderRef => {
         ref.current = agent;
         return ref;
+      },
+    },
+    {
+      // Audit S23a: the EXPIRATION / CLARIFICATION team answers (human
+      // decisions / human requests, which this module imports) end with
+      // the unpaid order's payment step through the late-bound registry.
+      provide: PAYMENT_RESUME_STEP_BINDING,
+      inject: [MinimalCatalogAgentService, PaymentResumeStepRegistry],
+      useFactory: (
+        agent: MinimalCatalogAgentService,
+        registry: PaymentResumeStepRegistry,
+      ): PaymentResumeStepRegistry => {
+        registry.register(agent);
+        return registry;
       },
     },
     {

@@ -225,8 +225,12 @@ Cada pedido que confirmes crea una venta real CONFIRMED en el POS (`AGENTS.md`, 
    - Bot: «Ya le pregunté al equipo, le aviso por aquí en cuanto me respondan.» (`src/human-requests/domain/human-request-create.ts:16`). Lo decide el modelo (herramienta askTeam): si contesta solo, anotalo, porque no tiene que dar respuestas técnicas por su cuenta.
    - POS: «Aclaración» en la bandeja. El equipo escribe la respuesta.
    - Bot: «Le comparto la respuesta del equipo:» y en el renglón siguiente el texto tal cual (`src/human-requests/domain/human-request-feed.ts:324`, `:375`).
+3. Respuesta del equipo con un pedido sin pagar (audit S23a): hacé un pedido, no pagues (carrito vacío, sin resumen abierto) y repetí el paso 1 o el 2.
+   - Bot: la respuesta del equipo, un renglón en blanco y «Su pedido {folio} sigue pendiente de pago. ¿Cómo desea pagar?» (tú: «Tu pedido {folio} sigue pendiente de pago. ¿Cómo deseas pagar?») con [Transferencia] (y [Pagar en tienda] si es para recoger y no hay comprobante en revisión).
+   - Escribí «transferencia» (sin tocar el botón): el bot manda los datos bancarios del pedido.
+   - Con el pedido pagado, sin pedido o con productos en el carrito: la respuesta del equipo sale sola, como antes.
 
-**✅/❌ y notas:** caducidad __ / sin respuesta del equipo __ / askTeam __
+**✅/❌ y notas:** caducidad __ / sin respuesta del equipo __ / askTeam __ / retoma el pago __
 
 ---
 

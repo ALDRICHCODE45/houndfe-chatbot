@@ -83,6 +83,10 @@ import {
 } from '../../customer-profile/domain/customer-profile-signals';
 import type { AssistantNoticeRecorder } from './assistant-notice-recorder';
 import type {
+  PaymentResumeStep,
+  PaymentResumeStepPort,
+} from './payment-resume-step';
+import type {
   ComplementPrice,
   MinimalCatalogTurn,
   ReorderOfferContext,
@@ -1620,7 +1624,9 @@ function backendCartPet(
 }
 
 @Injectable()
-export class MinimalCatalogAgentService implements AssistantNoticeRecorder {
+export class MinimalCatalogAgentService
+  implements AssistantNoticeRecorder, PaymentResumeStepPort
+{
   private readonly model: string;
   private readonly maxSteps: number;
   private readonly historyTurns: number;
@@ -4630,7 +4636,11 @@ export class MinimalCatalogAgentService implements AssistantNoticeRecorder {
    * drops the pending cart intent; the cart selections, the stored cart and
    * the checkout draft stay, so a purchase in progress still wins.
    */
-  recordAssistantNotice(senderId: string, text: string): void {
+  recordAssistantNotice(
+    senderId: string,
+    text: string,
+    extras: { paymentOffer?: { saleId: string } } = {},
+  ): void {
     if (text.trim().length === 0) return;
     const cartContext = this.sessionStore.read(senderId).at(-1)?.cartContext;
     this.recordTurn(
@@ -4638,7 +4648,61 @@ export class MinimalCatalogAgentService implements AssistantNoticeRecorder {
       [{ role: 'assistant', content: text }],
       [],
       cartContext === undefined ? undefined : { ...cartContext, pending: null },
+      undefined,
+      // S23a: a notice that ends with the payment question keeps its offer,
+      // so a typed method answers it like the buttons.
+      extras.paymentOffer === undefined
+        ? {}
+        : { paymentOffer: extras.paymentOffer },
     );
+  }
+
+  /**
+   * Audit S23a (PaymentResumeStepPort): the payment step a team answer ends
+   * with. Only for an unpaid placed order with an empty cart and no order
+   * summary or delivery-data confirmation open (those steps win); an
+   * unreadable cart is no step. `style` null → usted.
+   */
+  async paymentResumeStep(
+    senderId: string,
+    style: CustomerStyle | null,
+  ): Promise<PaymentResumeStep | null> {
+    if (this.payment === undefined) return null;
+    if (this.orderAvailable() && this.order!.offerStatus(senderId) !== null)
+      return null;
+    if (
+      this.checkoutAvailable() &&
+      this.checkout!.confirmationStatus(senderId)?.stage === 'pending'
+    )
+      return null;
+    const lines =
+      this.cart === undefined ? [] : await this.cart.storedLines(senderId);
+    if (lines === null || lines.length > 0) return null;
+    const resume = await this.payment.paymentResume(senderId);
+    if (resume === null || resume.interactive.type !== 'buttons') return null;
+    const styled = (text: string) =>
+      style === null ? text : applyCustomerStyle(text, style);
+    return {
+      text: styled(resume.reply),
+      buttons: resume.interactive.buttons.map(({ id, title }) => ({
+        id,
+        title,
+      })),
+      shortBody: styled(resume.interactive.prompt ?? resume.reply),
+      paymentOffer: resume.paymentOffer,
+    };
+  }
+
+  /** Audit S23a: the delivered answer + step as the last bot message, with
+   *  its payment offer. */
+  recordPaymentResume(
+    senderId: string,
+    text: string,
+    step: PaymentResumeStep,
+  ): void {
+    this.recordAssistantNotice(senderId, text, {
+      paymentOffer: step.paymentOffer,
+    });
   }
 
   /**

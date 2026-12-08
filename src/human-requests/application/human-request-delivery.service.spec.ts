@@ -1584,3 +1584,173 @@ describe('HumanRequestDeliveryService', () => {
     });
   });
 });
+
+describe('CLARIFICATION answer resumes an unpaid order (audit S23a)', () => {
+  const step = {
+    text: 'Su pedido A-202612-000003 sigue pendiente de pago. ¿Cómo desea pagar?',
+    buttons: [{ id: 'pay:transfer:sale-1', title: 'Transferencia' }],
+    shortBody: '¿Cómo desea pagar?',
+    paymentOffer: { saleId: 'sale-1' },
+  };
+  const ANSWER = 'Le comparto la respuesta del equipo:\nCaduca en 2027.';
+  const BODY = `${ANSWER}\n\n${step.text}`;
+
+  const harness = (
+    read: () => Promise<typeof step | null>,
+    interactive: Array<Error | string> = [],
+  ) => {
+    const store = new InMemoryHumanRequestFeedStore();
+    const client = new FakeClient();
+    const sender = new FakeSender();
+    const interactiveSent: unknown[] = [];
+    const human = { value: false };
+    let attempt = 0;
+    const paymentResume = {
+      paymentResumeStep: jest.fn(read),
+      recordPaymentResume: jest.fn(),
+    };
+    const service = new HumanRequestDeliveryService(
+      {
+        store,
+        client,
+        sender: Object.assign(sender, {
+          sendInteractive: (message: unknown) => {
+            interactiveSent.push(message);
+            const next = interactive.shift();
+            return next instanceof Error
+              ? Promise.reject(next)
+              : Promise.resolve({
+                  providerMessageId: next ?? 'wamid.i1',
+                  providerMessageIds: [next ?? 'wamid.i1'],
+                });
+          },
+        }),
+        handoff: { isHumanMode: () => Promise.resolve(human.value) },
+        isWindowOpen: () => Promise.resolve(true),
+        customerStyle: () => Promise.resolve(null),
+        paymentResume,
+      },
+      {
+        clock: () => NOW,
+        random: () => 1,
+        newAttemptId: () => {
+          attempt += 1;
+          return attemptId(attempt);
+        },
+      },
+    );
+    return {
+      store,
+      client,
+      sender,
+      interactiveSent,
+      human,
+      paymentResume,
+      service,
+    };
+  };
+  beforeEach(() => {
+    jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  it('unpaid order: answer + blank line + step with the payment buttons; ACK and the offer recorded', async () => {
+    const h = harness(() => Promise.resolve(step));
+    await h.service.accept(clarification('p1', 'Caduca en 2027.', REPLY_ID));
+    expect(h.paymentResume.paymentResumeStep).toHaveBeenCalledWith(
+      SENDER,
+      null,
+    );
+    expect(h.interactiveSent).toEqual([
+      {
+        to: SENDER,
+        body: BODY,
+        interactive: { type: 'buttons', buttons: step.buttons },
+        shortBody: step.shortBody,
+      },
+    ]);
+    expect(h.sender.sent).toEqual([]);
+    expect(h.client.acks).toEqual([
+      {
+        deliveryId: 'p1',
+        body: {
+          outcome: 'PROVIDER_ACCEPTED',
+          attemptId: attemptId(1),
+          providerMessageId: 'wamid.i1',
+          attemptedAt: NOW.toISOString(),
+        },
+      },
+    ]);
+    expect(h.paymentResume.recordPaymentResume).toHaveBeenCalledWith(
+      SENDER,
+      BODY,
+      step,
+    );
+  });
+
+  it.each([
+    [
+      'no step (paid, no order, cart, open summary)',
+      () => Promise.resolve(null),
+    ],
+    ['a failing step port', () => Promise.reject(new Error('down'))],
+  ])('%s: the answer is sent unchanged', async (_label, read) => {
+    const h = harness(read);
+    await h.service.accept(clarification('p2', 'Caduca en 2027.', REPLY_ID));
+    expect(h.interactiveSent).toEqual([]);
+    expect(h.sender.sent).toEqual([
+      { to: SENDER, text: ANSWER, staffReplyId: REPLY_ID },
+    ]);
+    expect(h.client.acks[0].body.outcome).toBe('PROVIDER_ACCEPTED');
+    expect(h.paymentResume.recordPaymentResume).not.toHaveBeenCalled();
+  });
+
+  it('a refused interactive send falls back to the same text (staffReplyId kept), recorded', async () => {
+    const h = harness(
+      () => Promise.resolve(step),
+      [new WhatsappSendError(400, '100', 'Invalid parameter')],
+    );
+    await h.service.accept(clarification('p3', 'Caduca en 2027.', REPLY_ID));
+    expect(h.sender.sent).toEqual([
+      { to: SENDER, text: BODY, staffReplyId: REPLY_ID },
+    ]);
+    expect(h.client.acks[0].body.outcome).toBe('PROVIDER_ACCEPTED');
+    expect(h.paymentResume.recordPaymentResume).toHaveBeenCalledWith(
+      SENDER,
+      BODY,
+      step,
+    );
+  });
+
+  it("a closed window keeps today's deferral (no text fallback, nothing recorded)", async () => {
+    const h = harness(
+      () => Promise.resolve(step),
+      [new WhatsappSendError(400, '131047', 'Re-engagement')],
+    );
+    await h.service.accept(clarification('p4', 'Caduca en 2027.'));
+    expect(h.sender.sent).toEqual([]);
+    expect(h.client.acks[0].body.outcome).toBe('DEFERRED_WINDOW_CLOSED');
+    expect(h.paymentResume.recordPaymentResume).not.toHaveBeenCalled();
+  });
+
+  it('HUMAN mode still holds it: nothing sent, nothing recorded', async () => {
+    const h = harness(() => Promise.resolve(step));
+    h.human.value = true;
+    await h.service.accept(clarification('p5', 'Caduca en 2027.'));
+    expect(h.interactiveSent).toEqual([]);
+    expect(h.sender.sent).toEqual([]);
+    expect(h.paymentResume.recordPaymentResume).not.toHaveBeenCalled();
+  });
+
+  it('a throwing record never changes the accepted outcome', async () => {
+    const h = harness(() => Promise.resolve(step));
+    h.paymentResume.recordPaymentResume.mockImplementation(() => {
+      throw new Error('session');
+    });
+    await h.service.accept(clarification('p6', 'Caduca en 2027.'));
+    await expect(h.store.getDelivery('p6')).resolves.toMatchObject({
+      localState: 'SENT',
+      ackState: 'ACKED',
+    });
+  });
+});

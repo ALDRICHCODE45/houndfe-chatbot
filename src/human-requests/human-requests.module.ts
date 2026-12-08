@@ -38,6 +38,8 @@ import {
   type AssistantNoticeRecorderRef,
 } from '../llm-agent/application/assistant-notice-recorder';
 import { readPayInStoreSale } from '../llm-agent/application/minimal-pay-in-store-sale';
+import { PaymentResumeStepRegistry } from '../llm-agent/application/payment-resume-step';
+import { PaymentResumeStepModule } from '../llm-agent/payment-resume-step.module';
 import { LIVE_CONVERSATION_CLIENT } from '../chatbot-api/domain/live-conversation.port';
 import type { LiveConversationClient } from '../chatbot-api/domain/live-conversation.port';
 import { HandoffModeService } from '../conversation/application/handoff-mode.service';
@@ -267,6 +269,8 @@ const CUSTOMER_PORT_TOKENS = [
     SchedulingStateModule,
     // Restock backorder T5a: BACKORDER_FEED_HANDLER (the backorder.* notices).
     BackordersModule,
+    // Audit S23a: the late-bound payment resume step (LlmAgentModule).
+    PaymentResumeStepModule,
   ],
   providers: [
     {
@@ -314,6 +318,7 @@ const CUSTOMER_PORT_TOKENS = [
         conversations?: ConversationStore,
         backorder?: BackorderFeedHandler,
         notices?: AssistantNoticeRecorderRef,
+        resume?: PaymentResumeStepRegistry,
       ) => {
         const ports = customerPorts(handoff, config, pool, profiles);
         // Pay in store S3: the sale.pickup_* notices are always handled
@@ -357,6 +362,11 @@ const CUSTOMER_PORT_TOKENS = [
           }),
           // A staff cancel drops the request's stored appointment.
           ...(scheduling === undefined ? {} : { schedule: scheduling }),
+          // Audit S23a: a CLARIFICATION answer resumes an unpaid order's
+          // payment step (resolved at call time; empty until bound).
+          ...(resume === undefined
+            ? {}
+            : { paymentResume: resume.lateBound() }),
           // Live conversation T4/T5: started / reassigned / ended and the
           // staff message / template relays.
           live: new LiveConversationService({
@@ -405,6 +415,7 @@ const CUSTOMER_PORT_TOKENS = [
         { token: CONVERSATION_STORE, optional: true },
         { token: BACKORDER_FEED_HANDLER, optional: true },
         { token: ASSISTANT_NOTICE_RECORDER_REF, optional: true },
+        { token: PaymentResumeStepRegistry, optional: true },
       ],
     },
     {
