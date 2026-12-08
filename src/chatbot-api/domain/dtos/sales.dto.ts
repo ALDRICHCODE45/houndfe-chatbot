@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { parseTolerantRead, type TolerantRead } from './tolerant-read';
+import { salePaymentStateField, type SalePaymentState } from './checkout.dto';
 
 /**
  * Zod schema for `CancelSaleInput` (chatbot-api
@@ -173,6 +174,13 @@ export interface OrderHistoryResponse {
     street: string | null;
     zipCode: string | null;
   } | null;
+  /** Audit S25a (backend contract v0.3, additive): `Sale.paymentDueAt`
+   *  (ISO; null for sales confirmed before the release or pay in store).
+   *  Absent from older backends (and when malformed). */
+  paymentDueAt?: string | null;
+  /** Audit S25a (additive): the live payment state; absent from older
+   *  backends and when the value is unknown to this bot. */
+  paymentState?: SalePaymentState;
 }
 
 /** `status` is the pet's CURRENT status; the rest is the frozen snapshot. */
@@ -246,6 +254,9 @@ const orderHistorySchema = z.array(
         zipCode: z.string().nullable(),
       })
       .nullable(),
+    // Audit S25a (additive, tolerant): a malformed value reads as absent.
+    paymentDueAt: z.string().nullable().optional().catch(undefined),
+    paymentState: salePaymentStateField,
   }),
 );
 
@@ -287,5 +298,18 @@ export function dropInvalidHistoryLinePets(body: unknown): {
 export function parseOrderHistoryResponse(
   body: unknown,
 ): TolerantRead<OrderHistoryResponse[]> | null {
-  return parseTolerantRead(orderHistorySchema, body);
+  const read = parseTolerantRead(orderHistorySchema, body);
+  if (read === null) return null;
+  // Absent (or tolerated-away) payment fields leave no `undefined` key.
+  return {
+    ...read,
+    value: read.value.map((order) => {
+      const { paymentDueAt, paymentState, ...rest } = order;
+      return {
+        ...rest,
+        ...(paymentDueAt === undefined ? {} : { paymentDueAt }),
+        ...(paymentState === undefined ? {} : { paymentState }),
+      };
+    }),
+  };
 }

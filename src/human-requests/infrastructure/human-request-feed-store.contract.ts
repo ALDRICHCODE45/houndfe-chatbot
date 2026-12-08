@@ -193,6 +193,32 @@ export const BACKORDER_DECISIONS: DeliveryDecision[] = [
   'TEMPLATE_NOT_APPROVED',
 ];
 
+/** Decisions of the payment reminders (audit S25a, migration 6100). */
+export const PAYMENT_REMINDER_DECISIONS: DeliveryDecision[] = [
+  'PAYMENT_REMINDER',
+  'PAYMENT_NOT_PENDING',
+  'CUSTOMER_REPLIED',
+];
+
+/** A typed payment reminder (requestId null, a saleId). */
+export const paymentReminderItem = (deliveryId: string): FeedItem => ({
+  type: 'sale.payment_reminder',
+  cursor: '000000006110',
+  deliveryId,
+  requestId: null,
+  saleId: '8c1d0000-1111-4222-8333-444455556666',
+  conversationRef: REF,
+  notBefore: null,
+  expiresAt: null,
+  payload: {
+    saleId: '8c1d0000-1111-4222-8333-444455556666',
+    folio: 'A-202612-000003',
+    totalCents: 71900,
+    dueAt: '2026-12-10T18:30:00.000Z',
+    kind: 'BEFORE_DUE',
+  },
+});
+
 /** A typed restock backorder item (requestId null, no saleId). */
 export const backorderItem = (deliveryId: string): FeedItem => ({
   type: 'backorder.reserved',
@@ -559,6 +585,31 @@ export function runHumanRequestFeedStoreContract(
         expect(next).toMatchObject({ decision, localState: 'STALE' });
         await expect(store.getDelivery('sale-d')).resolves.toMatchObject({
           decision,
+        });
+      },
+    );
+
+    it.each(PAYMENT_REMINDER_DECISIONS)(
+      'records the payment reminder decision %s on a transition (and keeps the typed item)',
+      async (decision) => {
+        await store.insertDelivery(paymentReminderItem('pay-d'));
+        const next = await store.transition(
+          'pay-d',
+          { localState: 'RECEIVED', attemptId: null },
+          {
+            localState: 'STALE',
+            decision,
+            attemptId: ATTEMPT_A,
+            attemptedAt: AT,
+            providerMessageId: null,
+            ack: 'STALE',
+          },
+        );
+        expect(next).toMatchObject({ decision, localState: 'STALE' });
+        await expect(store.getDelivery('pay-d')).resolves.toMatchObject({
+          decision,
+          requestId: null,
+          item: paymentReminderItem('pay-d'),
         });
       },
     );

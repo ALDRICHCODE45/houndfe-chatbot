@@ -83,6 +83,7 @@ import { StoredAppointmentReader } from '../scheduling/application/stored-appoin
 import { SchedulingStateModule } from '../scheduling/scheduling-state.module';
 import { HumanRequestMaintenanceWorker } from './application/human-request-maintenance.worker';
 import { SalePickupNoticeService } from './application/sale-pickup-notice.service';
+import { SalePaymentReminderService } from './application/sale-payment-reminder.service';
 import {
   HUMAN_REQUEST_FEED_STORE,
   type HumanRequestFeedStore,
@@ -237,6 +238,22 @@ function customerPorts(
   };
 }
 
+/** Audit S25a: provider time of the sender's latest inbound message (the
+ *  same observations as the 24 h window); `null` when none is readable.
+ *  Rejects when the receiving phone identity is missing or the read fails. */
+function lastCustomerMessageAt(config: ConfigService, pool: Pool) {
+  const inbound = new PostgresCustomerInboundObservationStore(pool);
+  return async (senderId: string): Promise<Date | null> => {
+    const phone = config.get<string>('meta.phoneNumberId');
+    if (typeof phone !== 'string' || !phone.trim())
+      throw new Error('the Meta receiving phone identity is missing');
+    const latest = await inbound.readLatest(senderId, phone);
+    if (latest.kind !== 'found') return null;
+    const ms = Number(latest.observation.providerTimestampSeconds) * 1000;
+    return Number.isSafeInteger(ms) ? new Date(ms) : null;
+  };
+}
+
 const CUSTOMER_PORT_TOKENS = [
   // S4: required, so a missing provider fails the boot.
   HandoffModeService,
@@ -345,6 +362,21 @@ const CUSTOMER_PORT_TOKENS = [
                   ...(ports.customerStyle === undefined
                     ? {}
                     : { customerStyle: ports.customerStyle }),
+                }),
+                // Audit S25a: sale.payment_reminder (re-checked through the
+                // order history; recorded with its payment offer).
+                salePaymentReminder: new SalePaymentReminderService({
+                  placedSale: (senderId: string) =>
+                    readPayInStoreSale(conversations, senderId),
+                  api,
+                  isWindowOpen: ports.isWindowOpen,
+                  lastCustomerMessageAt: lastCustomerMessageAt(config, pool),
+                  ...(ports.customerStyle === undefined
+                    ? {}
+                    : { customerStyle: ports.customerStyle }),
+                  ...(resume === undefined
+                    ? {}
+                    : { paymentResume: resume.lateBound() }),
                 }),
               }
             : {}),

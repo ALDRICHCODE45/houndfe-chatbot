@@ -88,3 +88,39 @@ describe('parseOrderHistoryResponse', () => {
     expect(parseOrderHistoryResponse(body)).toBeNull();
   });
 });
+
+describe('parseOrderHistoryResponse: payment reminders (audit S25a, additive)', () => {
+  it.each(['PENDING', 'RECEIPT_PENDING', 'PARTIALLY_PAID', 'PAID', 'CANCELED'])(
+    'reads paymentState %s and paymentDueAt when present',
+    (paymentState) => {
+      const body = {
+        ...order(),
+        paymentDueAt: '2026-12-10T18:30:00.000Z',
+        paymentState,
+      };
+      const parsed = parseOrderHistoryResponse([body]);
+      expect(parsed?.value).toEqual([body]);
+      expect(parsed?.unknownKeys).toEqual([]);
+    },
+  );
+
+  it('a null paymentDueAt is kept as null', () => {
+    const body = { ...order(), paymentDueAt: null, paymentState: 'PENDING' };
+    expect(parseOrderHistoryResponse([body])?.value).toEqual([body]);
+  });
+
+  it('absent fields keep today’s shape (no keys added)', () => {
+    const [row] = parseOrderHistoryResponse([order()])!.value;
+    expect('paymentState' in row).toBe(false);
+    expect('paymentDueAt' in row).toBe(false);
+  });
+
+  it('an unknown paymentState or a malformed paymentDueAt never breaks the history', () => {
+    const parsed = parseOrderHistoryResponse([
+      { ...order(), paymentState: 'REFUNDED', paymentDueAt: 42 },
+    ]);
+    expect(parsed).not.toBeNull();
+    expect(parsed?.value[0].paymentState).toBeUndefined();
+    expect(parsed?.value[0].paymentDueAt).toBeUndefined();
+  });
+});

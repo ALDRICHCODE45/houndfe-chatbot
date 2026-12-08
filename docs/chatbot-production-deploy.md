@@ -62,6 +62,8 @@ The chatbot always sends the conversation mirror (messages, media and delivery s
 
 «Pagar en tienda» is always offered on pickup orders, and the `sale.pickup_*` feed notices are always handled. Outside the 24 h window, the reminder, expiry and deadline-change notices are sent as the Meta templates `apartado_recordatorio`, `apartado_vencido` and `apartado_plazo_actualizado` (`es_MX`). A template Meta refuses ends `STALE` / `WINDOW_CLOSED`. This needs the backend's pay-in-store deploy and chatbot migrations 5200 and 5300 ([minimal order placement](minimal-order-placement.md), "Pay in store").
 
+Payment reminders (audit S25a): the `sale.payment_reminder` feed items are always handled. Deploy this chatbot (migration 6100) before the backend emits them; the backend switch `paymentRemindersEnabled` stays off until then. Outside the 24 h window the BEFORE_DUE reminder is sent as the Meta template `pedido_pago_pendiente` (`es_MX`, body in [human request feed](human-request-feed.md), "Payment reminders"); until Meta approves it the item ends `STALE` / `WINDOW_CLOSED`.
+
 ### LLM cost protection (migration 5100)
 
 `5100000000000_llm_cost_guard` creates the spend ledger (`llm_usage_ledger`, `llm_spend_periods`) and the per-number windows (`llm_sender_turns`, `llm_guard_notices`). It is additive; its down migration refuses while any LLM call of the last 32 days is booked (dropping it would reset the month's budget).
