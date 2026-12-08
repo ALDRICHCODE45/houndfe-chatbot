@@ -24,7 +24,8 @@ export type BackorderRequest = {
   readonly explicit: boolean;
 };
 
-const MAX_LENGTH = 140;
+// S4(c): room for a greeting before the question.
+const MAX_LENGTH = 200;
 
 /** Lower case, no accents; punctuation becomes `|` so a clause never leaks. */
 const normalize = (text: string): string =>
@@ -44,9 +45,11 @@ const PREVIOUS_ORDER =
 /** The customer names the restock / apartado order. */
 const EXPLICIT: readonly RegExp[] = [
   /\b(?:por|de|en|a)\s+(?:la\s+)?reposicion\b/,
-  /\b(?:lo|el|la|los|las)\s+(?:pedido\s+)?que\s+(?:\w+\s+){0,2}?(?:aparte|apartaste|apartaron|apartamos|aparto|agende|agendaste|agendaron|agendamos|programe|programaron|reserve|reservaron)\b/,
+  /\b(?:lo|el|la|los|las)\s+(?:pedido\s+)?que\s+(?:\w+\s+){0,2}?(?:aparte|apartaste|apartaron|apartamos|aparto|agende|agendaste|agendaron|agendamos|programe|programaron|reserve|reservaron|encargue|encargaste|encargaron|encargamos)\b/,
   /\b(?:pedido|orden)\s+(?:apartad[oa]|agendad[oa]|programad[oa])\b/,
   /\b(?:lo|el|mi|su)\s+(?:apartad[oa]|agendad[oa]|programad[oa])\b/,
+  // S4(c): «mi encargo».
+  /\b(?:el|mi|su)\s+encargo\b/,
   /\bbo\s*\d{3,}\b/,
 ];
 
@@ -64,8 +67,12 @@ const STATUS_PHRASE: readonly RegExp[] = [
   /\bya\s+(?:llego|llegaron|esta\s+listo|esta\s+lista)\b/,
   /\bcuando\s+(?:llega|llegan|llegara|llegaran|me\s+llega|va\s+a\s+llegar)\b/,
   /\b(?:estatus|status|seguimiento)\b/,
-  /\bque\s+paso\s+con\b/,
+  /\b(?:que|qe|q)\s+paso\s+con\b/,
   /\bpara\s+cuando\b/,
+  // S4(c): paraphrases («quisiera saber el estado…», «¿sigue en pie?»).
+  /\bestado\b/,
+  /\bsaber\b/,
+  /\bsigue\s+en\s+pie\b/,
 ];
 
 /**

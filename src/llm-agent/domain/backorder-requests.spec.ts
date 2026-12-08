@@ -128,6 +128,64 @@ describe('classifyBackorderRequest (restock backorder S8: cancel and status)', (
   });
 });
 
+/**
+ * natural-language T1 S4(c): paraphrases of the status question that name the
+ * apartado / reposición / encargo reach the backorder status (live L43:
+ * «Hola que tal, quisiera saber el estado de mi pedido apartado.»).
+ */
+describe('S4c: explicit status paraphrases', () => {
+  it.each([
+    'Hola que tal, quisiera saber el estado de mi pedido apartado.',
+    'hola que tal quisiera saber el estado de mi pedido apartado',
+    'Buenas tardes, me gustaría saber de mi pedido apartado',
+    '¿Cuál es el estado de lo que aparté?',
+    'oye, ¿qué pasó con lo que encargué?',
+    '¿para cuándo llega lo que encargué?',
+    'Hola! ¿Sigue en pie mi apartado?',
+    'quiero saber como va mi pedido de reposicion',
+    'buen dia, ya llego mi pedido apartado?',
+    'Disculpe, ¿me puede decir el estado de mi encargo?',
+    'hola, cómo va lo que te encargué',
+    'qe paso con mi pedido apartado',
+  ])('%s', (text) => {
+    expect(classifyBackorderRequest(text)).toEqual({
+      kind: 'status',
+      explicit: true,
+    });
+  });
+
+  it.each([
+    'hola que tal',
+    'quiero apartar unas croquetas',
+    'apártame otro por reposición',
+    '¿cuánto cuesta apartar?',
+    '¿qué es un pedido apartado?',
+    'quiero saber el precio de las croquetas',
+    '¿cuál es el estado de la república donde están?',
+    'quiero encargar unas croquetas',
+    '¿se puede apartar?',
+    'quisiera saber si tienen arena para gato',
+  ])('%j is not a backorder status', (text) => {
+    expect(classifyBackorderRequest(text)).toBeNull();
+  });
+
+  it.each([
+    '¿para cuándo llega mi pedido?',
+    'Hola, quisiera saber el estado de mi pedido',
+    '¿Qué pasó con mi pedido?',
+    'buenas, cómo va mi pedido?',
+    'ya llego mi pedido?',
+    '¿Mi pedido sigue en pie?',
+    'hola que tal, me gustaría saber de mi pedido',
+    'cual es el estado de mi pedido',
+  ])('generic %j stays generic (the caller rules out other orders)', (text) => {
+    expect(classifyBackorderRequest(text)).toEqual({
+      kind: 'status',
+      explicit: false,
+    });
+  });
+});
+
 describe('backorderFolioIn', () => {
   it.each([
     ['cancela el BO-000012', 'BO-000012'],

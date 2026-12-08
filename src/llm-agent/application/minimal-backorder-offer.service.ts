@@ -30,8 +30,10 @@ import {
   backorderStatusReply,
   isActiveBackorder,
 } from '../domain/backorder-copy';
-import { isSetAsideRequest } from '../domain/backorder-set-aside';
-import { classifyConfirmationReply } from '../domain/confirmation-reply';
+import {
+  parseBackorderOfferReply,
+  type BackorderOfferReply,
+} from '../domain/backorder-offer-reply';
 import {
   parseInteractiveReplyId,
   type CustomerReplyInteractive,
@@ -154,7 +156,8 @@ function firstNameOf(display: string | undefined): string | null {
  *   - answers the customer's next message deterministically (no model):
  *     a tap or a bare yes schedules the backorder (asking the count, and the
  *     name of a new customer, first when they are missing); a tap or a bare no
- *     declines; anything else spends the offer and the turn goes on.
+ *     declines; S4(b): anything else keeps the offer (held) and the turn goes
+ *     on to the model.
  *
  * The backend is the source of truth: the reply states what the created
  * backorder says (folio, count, price, estimate), and a failure is reported
@@ -214,6 +217,12 @@ export class MinimalBackorderOfferService implements BackorderOfferCapability {
     senderId: string;
     text: string;
     interactiveReplyId?: string;
+    /**
+     * natural-language T1 S4(b): the bot's latest turn asked something else
+     * (an order summary, a payment question, a pick, a cancel question…).
+     * Read only for a typed reply to a KEPT offer; a failing check yields.
+     */
+    otherQuestionPending?: () => Promise<boolean>;
   }): Promise<MinimalBackorderTurn | null> {
     const { senderId } = input;
     const intent =
@@ -228,44 +237,82 @@ export class MinimalBackorderOfferService implements BackorderOfferCapability {
     // Another button is another message: it spends the offer.
     if (input.interactiveReplyId !== undefined && tap === null)
       return this.spend(senderId, offer);
-    // T26 (S32): the button title typed out («sí, apártamelo») is a yes.
-    const verdict =
+    // S4(b): once kept, a typed reply belongs to a newer question first.
+    if (
+      tap === null &&
+      offer.held === true &&
+      (await this.otherQuestion(input.otherQuestionPending))
+    )
+      return null;
+    // T26 (S32): the button title typed out («sí, apártamelo») is a yes;
+    // S4(b): a yes with one count («sí pero solo 2») carries it.
+    const answer: BackorderOfferReply | null =
       tap === null
-        ? isSetAsideRequest(input.text)
-          ? 'accept'
-          : classifyConfirmationReply(input.text)
+        ? parseBackorderOfferReply(input.text)
         : tap.action === 'schedule'
-          ? 'accept'
-          : 'decline';
-    if (verdict === 'decline') return this.decline(senderId, offer);
+          ? { kind: 'accept', quantity: null }
+          : { kind: 'decline' };
+    if (answer?.kind === 'decline') return this.decline(senderId, offer);
     switch (offer.stage) {
-      case 'offer':
-        if (verdict !== 'accept') return this.spend(senderId, offer);
-        return offer.statedQuantity === null
-          ? this.askQuantity(senderId)
-          : this.schedule(senderId, offer, offer.statedQuantity, null);
-      case 'ask_quantity': {
-        // A second tap of the button re-asks; only a number answers.
-        if (tap !== null) return this.reply(BACKORDER_ASK_QUANTITY_REPLY);
-        const quantity = parseAnsweredCount(input.text);
+      case 'offer': {
+        if (answer?.kind !== 'accept') return this.hold(senderId, offer);
+        const quantity = answer.quantity ?? offer.statedQuantity;
         return quantity === null
-          ? this.spend(senderId, offer)
+          ? this.askQuantity(senderId)
           : this.schedule(senderId, offer, quantity, null);
+      }
+      case 'ask_quantity': {
+        // A second tap of the button (or a bare yes) re-asks.
+        if (tap !== null) return this.reply(BACKORDER_ASK_QUANTITY_REPLY);
+        const quantity = /[?¿]/.test(input.text)
+          ? null
+          : parseAnsweredCount(input.text);
+        if (quantity !== null)
+          return this.schedule(senderId, offer, quantity, null);
+        if (answer?.kind === 'accept')
+          return this.reply(BACKORDER_ASK_QUANTITY_REPLY);
+        return this.hold(senderId, offer);
       }
       case 'ask_name': {
         if (tap !== null) return this.reply(BACKORDER_ASK_NAME_REPLY);
         const name = parseBackorderName(input.text);
         if (name === null || offer.quantity === null)
-          return this.spend(senderId, offer);
+          return this.hold(senderId, offer);
         return this.schedule(senderId, offer, offer.quantity, name);
       }
       case 'retry':
-        // The request was already built: a yes replays it unchanged.
-        return verdict === 'accept' &&
+        // The request was already built: a yes replays it unchanged (a
+        // different count can never travel under the same key).
+        return answer?.kind === 'accept' &&
+          (answer.quantity === null || answer.quantity === offer.quantity) &&
           offer.quantity !== null &&
           offer.customer !== null
           ? this.schedule(senderId, offer, offer.quantity, null)
-          : this.spend(senderId, offer);
+          : this.hold(senderId, offer);
+    }
+  }
+
+  /**
+   * S4(b): the message did not answer the offer. It is kept (marked as held,
+   * expiry unchanged) and the turn goes on to the model.
+   */
+  private hold(senderId: string, offer: BackorderOfferState): null {
+    if (offer.held !== true) {
+      this.gates.offers.update(senderId, { held: true });
+      this.gates.gates.touch(senderId);
+    }
+    return null;
+  }
+
+  /** Fails toward yielding: an unreadable check never hijacks the reply. */
+  private async otherQuestion(
+    check: (() => Promise<boolean>) | undefined,
+  ): Promise<boolean> {
+    if (check === undefined) return false;
+    try {
+      return await check();
+    } catch {
+      return true;
     }
   }
 

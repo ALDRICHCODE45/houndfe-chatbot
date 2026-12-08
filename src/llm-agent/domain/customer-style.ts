@@ -183,6 +183,17 @@ export function customerStyleDirective(style: CustomerStyle): string {
  * a missing pair degrades to the safe default, never to broken grammar.
  */
 const TU_PHRASES: ReadonlyArray<readonly [string, string]> = [
+  // natural-language T1 S4(a): the forget-data confirmation (whole copy, so
+  // no partial rule below leaves a mixed register).
+  [
+    '¿Seguro que quiere que borre los datos que tengo guardados de usted (nombre, estilo de trato y mascotas)? Esto no se podrá deshacer. Sus pedidos registrados en la tienda no se borran.',
+    '¿Seguro que quieres que borre los datos que tengo guardados de ti (nombre, estilo de trato y mascotas)? Esto no se podrá deshacer. Tus pedidos registrados en la tienda no se borran.',
+  ],
+  ['¿Borro sus datos?', '¿Borro tus datos?'],
+  [
+    'Listo, no borré nada. Sus datos siguen guardados.',
+    'Listo, no borré nada. Tus datos siguen guardados.',
+  ],
   // Cost protection phase 1: budget spent, number limited, closing reply.
   [
     'En este momento no puedo atenderle por aquí; ya le avisé al equipo y le escriben en cuanto puedan.',

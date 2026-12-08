@@ -468,7 +468,9 @@ describe('T4c-2a which-pet question (S3, S12, S13)', () => {
     const h = w.boot();
     await h.turn('busco croquetas', ask());
     await expect(w.gateStore.get(SENDER, 'pet_choice')).resolves.not.toBeNull();
+    // natural-language T1 S4(a): the request asks first; the yes forgets.
     await h.turn('olvida mis datos');
+    await h.turn('sí');
     await expect(w.gateStore.get(SENDER, 'pet_choice')).resolves.toBeNull();
     const calls = h.seen.length;
     expect((await h.turn('Max', [], `pet_pick:backend:${MAX_ID}`)).reply).toBe(

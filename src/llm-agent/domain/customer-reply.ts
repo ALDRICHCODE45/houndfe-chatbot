@@ -114,6 +114,8 @@ const BACKORDER_RESCHEDULE_DECLINE = 'backorder_reschedule_decline';
 const BACKORDER_WAIT = 'backorder_wait';
 // T4c-2a: the which-pet question; the tail is the pet ref.
 const PET_PICK = 'pet_pick';
+// natural-language T1 S4(a): the forget-data confirmation (`yes` / `no`).
+const FORGET_DATA = 'forget_data';
 /** `backend:<id>`, `local:<id>`, `other` («Otra mascota» / «Es otra
  *  mascota») or `forgotten` (T4c-2b: a just-forgotten pet). T6b: `legacy`
  *  (the removed single profile pet) still parses, so a tap on an older
@@ -273,7 +275,12 @@ export type InteractiveReplyIntent =
    * `legacy`), `other` («Otra mascota») or, T4c-2b, `forgotten`; re-checked
    * against the live question and the customer's current pets.
    */
-  | { kind: 'pet_pick'; ref: string };
+  | { kind: 'pet_pick'; ref: string }
+  /**
+   * natural-language T1 S4(a): «Sí, borrar» / «No» under the forget-data
+   * confirmation; answered only while that confirmation is pending.
+   */
+  | { kind: 'forget_data'; action: 'yes' | 'no' };
 
 /** Parse a reply id the bot issued; anything else (unknown, forged) is `null`. */
 export function parseInteractiveReplyId(
@@ -357,6 +364,10 @@ export function parseInteractiveReplyId(
         ? null
         : { kind: 'payment_method', method, reference: tail.slice(split + 1) };
     }
+    case FORGET_DATA:
+      return tail === 'yes' || tail === 'no'
+        ? { kind: 'forget_data', action: tail }
+        : null;
     case PET_PICK:
       return tail !== null && PET_PICK_REF.test(tail)
         ? { kind: 'pet_pick', ref: tail }
@@ -407,6 +418,10 @@ export function interactiveReplyText(id: unknown, title: unknown): string {
       return intent.action === 'no'
         ? INTERACTIVE_BACKORDER_KEEP_TEXT
         : fallback;
+    case 'forget_data':
+      return intent.action === 'yes'
+        ? INTERACTIVE_CONFIRM_TEXT
+        : INTERACTIVE_BACKORDER_KEEP_TEXT;
     case 'backorder_confirm':
       return INTERACTIVE_BACKORDER_CONFIRM_TEXT;
     case 'backorder_wait':
@@ -505,6 +520,21 @@ export function paymentMethodButtons(
       id: `${PAYMENT_METHOD}:${method.id}:${saleId}`,
       title: method.title,
     })),
+    prompt,
+  };
+}
+
+/**
+ * natural-language T1 S4(a): «Sí, borrar» / «No» under the forget-data
+ * confirmation. Titles are the same in usted and tú.
+ */
+export function forgetDataButtons(prompt: string): CustomerReplyInteractive {
+  return {
+    type: 'buttons',
+    buttons: [
+      { id: `${FORGET_DATA}:yes`, title: 'Sí, borrar' },
+      { id: `${FORGET_DATA}:no`, title: INTERACTIVE_BACKORDER_KEEP_TEXT },
+    ],
     prompt,
   };
 }

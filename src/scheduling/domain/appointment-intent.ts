@@ -47,11 +47,18 @@ const BOOKED_THING = `(?:(?:mi |la )?(?:cita|llamada)(?:${WITH_PERSON})?|mi aten
 const BOOKED = '(?:agendad[oa]|programad[oa]|apartad[oa])';
 const ASK_WHEN =
   '(?:a que hora|cuando|que dia(?: y a que hora)?|que dia y hora)';
+// natural-language T1 S4(d): «me atienden» / «me van a atender» alone is
+// about store hours («¿a qué hora me atienden?»); it is the appointment only
+// when the message names it (ATTEND_BOOKED). The other contact verbs (escribir,
+// llamar, contactar…) are about the booked contact.
 const CONTACT =
-  '(?:toca|escriben|atienden|hablan|llaman|marcan|contactan|agendaron|programaron|citaron|van a (?:escribir|atender|hablar|llamar|marcar|contactar))';
+  '(?:toca|escriben|hablan|llaman|marcan|contactan|agendaron|programaron|citaron|van a (?:escribir|hablar|llamar|marcar|contactar))';
+const ATTEND = '(?:atienden|van a atender)';
+const ATTEND_BOOKED = `${ATTEND} (?:en|para|por|de) (?:mi|la) (?:cita|llamada)`;
 
 const WHAT_TIME = anchored(
-  'a que hora (?:quede|quedamos|quedo|me toca|me escriben|me van a escribir|me atienden|me van a atender|me hablan|me llaman|es mi cita|es la cita|era mi cita|era la cita|fue mi cita)(?: con ustedes)?',
+  'a que hora (?:quede|quedamos|quedo|me toca|me escriben|me van a escribir|me hablan|me llaman|es mi cita|es la cita|era mi cita|era la cita|fue mi cita)(?: con ustedes)?',
+  `(?:a que hora|cuando) me ${ATTEND_BOOKED}`,
   '(?:cuando|que dia(?: y a que hora)?|que dia y hora) (?:es|era|fue) (?:mi|la) cita',
   '(?:en )?que (?:horario|hora) quede',
   // S12a: «¿a qué hora teníamos agendada la atención con un humano?»,

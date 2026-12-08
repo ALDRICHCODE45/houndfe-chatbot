@@ -403,16 +403,24 @@ describe('asking the count when none was stated (S14)', () => {
     );
   });
 
+  // natural-language T1 S4(b) (deliberate change): no count is no answer;
+  // the question stays armed and the turn goes on to the model.
   it.each(['no sé', 'mejor otra cosa', 'dos o tres', '0', '1000', '2.5 kg'])(
-    'the answer %j is no count: the offer ends politely and the turn goes on',
+    'the answer %j is no count: the question stays and the turn goes on',
     async (text) => {
       const w = world();
       await w.arm(null);
       await w.turn({ text: 'sí' });
       await expect(w.turn({ text })).resolves.toBeNull();
       expect(w.client.createBackorder).not.toHaveBeenCalled();
-      // Spent: a later «sí» is not an answer to anything.
-      await expect(w.turn({ text: 'sí' })).resolves.toBeNull();
+      // Still armed: a later count answers it.
+      await expect(w.turn({ text: '3' })).resolves.toMatchObject({
+        kind: 'reply',
+      });
+      expect(w.client.createBackorder).toHaveBeenCalledWith(
+        expect.objectContaining({ quantity: 3 }),
+        expect.any(String),
+      );
     },
   );
 
@@ -444,22 +452,92 @@ describe('declining and ignoring the offer', () => {
     await expect(w.turn({ text: 'sí' })).resolves.toBeNull();
   });
 
+  // natural-language T1 S4(b) (deliberate change): a message that is not a
+  // clear yes / no / count never consumes the offer; the model answers it.
   it.each([
     'cuánto cuesta el envío',
     'mejor dame otra marca',
     'gracias',
-    'sí, pero que sean 3',
+    'sí, ¿y cuándo llega?',
+    'déjame pensarlo',
+    'Hola, ¿y si llega antes me avisan?',
+    'sí pero ¿cuánto tarda?',
+    'lo consulto con mi esposa y te digo',
   ])(
-    'any other message (%j) spends the offer and the turn goes on',
+    'any other message (%j) keeps the offer armed and the turn goes on',
     async (text) => {
       const w = world();
       await w.arm(2);
       await expect(w.turn({ text })).resolves.toBeNull();
       expect(w.client.createBackorder).not.toHaveBeenCalled();
-      await expect(w.turn({ text: 'sí' })).resolves.toBeNull();
-      await expect(w.store.get(SENDER, 'backorder_offer')).resolves.toBeNull();
+      await expect(
+        w.store.get(SENDER, 'backorder_offer'),
+      ).resolves.not.toBeNull();
+      // Still armed: a later yes schedules it.
+      await expect(w.turn({ text: 'sí' })).resolves.toEqual({
+        kind: 'reply',
+        reply: SCHEDULED_REPLY,
+      });
     },
   );
+
+  it.each([
+    ['sí, pero que sean 3', 3],
+    ['sí pero solo 2', 2],
+    ['si, nomas una', 1],
+    ['Sí, apártame 4 por favor', 4],
+    ['quiero 5', 5],
+    ['va, dos', 2],
+    ['dame 3 piezas', 3],
+    ['ok 6 bolsas', 6],
+  ])('%j is a yes with %i piece(s)', async (text, quantity) => {
+    const w = world();
+    w.client.createBackorder.mockResolvedValue({
+      created: true,
+      backorder: backorder({ quantity }),
+    });
+    await w.arm(2);
+    await expect(w.turn({ text })).resolves.toMatchObject({ kind: 'reply' });
+    expect(w.client.createBackorder).toHaveBeenCalledWith(
+      expect.objectContaining({ quantity }),
+      `backorder:${DECISION}:${SENDER}`,
+    );
+  });
+
+  it('after a kept offer, a typed yes yields to a newer question the bot asked', async () => {
+    const w = world();
+    await w.arm(2);
+    await w.turn({ text: 'sí, ¿y cuándo llega?' });
+    // The model's turn asked something else (an order summary, a payment
+    // question, a pick…): the next typed «sí» answers that, not the offer.
+    await w.gates.begin(SENDER);
+    await expect(
+      w.service.handle({
+        senderId: SENDER,
+        text: 'sí',
+        otherQuestionPending: () => Promise.resolve(true),
+      }),
+    ).resolves.toBeNull();
+    await w.gates.settle(SENDER);
+    expect(w.client.createBackorder).not.toHaveBeenCalled();
+    // The tapped button still answers the offer.
+    await expect(
+      w.turn({ text: 'Sí, apártamelo', interactiveReplyId: SCHEDULE }),
+    ).resolves.toEqual({ kind: 'reply', reply: SCHEDULED_REPLY });
+  });
+
+  it('a fresh offer (never kept) is answered by a typed yes as before', async () => {
+    const w = world();
+    await w.arm(2);
+    await w.gates.begin(SENDER);
+    await expect(
+      w.service.handle({
+        senderId: SENDER,
+        text: 'sí',
+        otherQuestionPending: () => Promise.resolve(true),
+      }),
+    ).resolves.toEqual({ kind: 'reply', reply: SCHEDULED_REPLY });
+  });
 
   it('another button tap spends the offer too', async () => {
     const w = world();
@@ -595,14 +673,19 @@ describe('the customer of the backorder', () => {
     );
   });
 
+  // natural-language T1 S4(b) (deliberate change): no name is no answer;
+  // the question stays armed.
   it.each(['no sé', '12345', 'cuánto cuesta', 'a'.repeat(60)])(
-    'the name answer %j is no name: the offer ends and the turn goes on',
+    'the name answer %j is no name: the question stays and the turn goes on',
     async (text) => {
       const w = world({ customer: notFound, profile: null });
       await w.arm(2);
       await w.turn({ text: 'sí' });
       await expect(w.turn({ text })).resolves.toBeNull();
       expect(w.client.createBackorder).not.toHaveBeenCalled();
+      await expect(
+        w.store.get(SENDER, 'backorder_offer'),
+      ).resolves.not.toBeNull();
     },
   );
 
@@ -969,14 +1052,17 @@ describe('L11 note 1: a retry never changes the body under the same idempotency 
     expect(w.client.createBackorder).toHaveBeenCalledTimes(1);
   });
 
-  it('any other message in the retry stage spends the offer', async () => {
+  // natural-language T1 S4(b) (deliberate change): kept, not spent.
+  it('any other message in the retry stage keeps the offer for the retry', async () => {
     const w = world();
     w.client.createBackorder.mockRejectedValueOnce(apiError(500, null));
     await w.arm(2);
     await w.turn({ text: 'sí' });
     await expect(w.turn({ text: '¿y el envío?' })).resolves.toBeNull();
-    await expect(w.turn({ text: 'sí' })).resolves.toBeNull();
-    expect(w.client.createBackorder).toHaveBeenCalledTimes(1);
+    await expect(w.turn({ text: 'sí' })).resolves.toMatchObject({
+      kind: 'reply',
+    });
+    expect(w.client.createBackorder).toHaveBeenCalledTimes(2);
   });
 });
 

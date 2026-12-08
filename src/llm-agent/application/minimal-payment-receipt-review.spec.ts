@@ -454,3 +454,66 @@ describe('S3 (N19) receipt in review: no second set of bank details', () => {
     );
   });
 });
+
+/**
+ * natural-language T1 S4(e): while a receipt is in review, only a payment
+ * question about THAT order gets the in-review text by code; paying
+ * something else goes to the model.
+ */
+describe('S4e: the in-review text only for the order in review', () => {
+  it.each([
+    '¿Cómo pago?',
+    'quiero pagar',
+    'Hola, buenas tardes, ¿cómo le hago para pagar?',
+    'como pago mi pedido',
+    'quiero pagar por transferencia',
+    'oye como puedo pagar el pedido?',
+    '¿Cómo pago lo que pedí?',
+    'kiero pagar mi pedido',
+  ])('%j gets the in-review text without the model', async (text) => {
+    const h = setup();
+    await h.seedPlacedSale();
+    h.inReview.hasReceiptInReview.mockResolvedValue(true);
+    const decision = await h.turn(text);
+    expect(reply(decision)).toMatch(/^Ya recibimos (su|tu) comprobante/);
+    expect(h.seen).toHaveLength(0);
+  });
+
+  it.each([
+    '¿cómo pago unas croquetas que quiero pedir?',
+    'quiero pagar otro pedido',
+    '¿cómo pago si quiero comprar otra cosa?',
+    'quiero pagar las vacunas de mi perro',
+    '¿cómo pago la próxima vez?',
+    'Hola, ¿cómo pago un pedido nuevo?',
+    'quiero pagar también un collar',
+    'como pago la arena para gato',
+  ])('%j goes to the model', async (text) => {
+    const h = setup();
+    await h.seedPlacedSale();
+    h.inReview.hasReceiptInReview.mockResolvedValue(true);
+    const decision = await h.turn(text, [say('Respuesta del modelo.')]);
+    expect(reply(decision)).toBe('Respuesta del modelo.');
+    expect(h.seen).toHaveLength(1);
+  });
+
+  it('«¿cómo pago?» with a new cart in progress goes to the model', async () => {
+    const h = setup();
+    await h.store.create(SENDER, {
+      lastMessageAt: new Date().toISOString(),
+      data: {
+        minimalCart: {
+          items: [{ productId: PRODUCT, quantity: 1, unitPriceCents: 1500 }],
+          idempotencyKey: '',
+          placedSale: { saleId: SALE, folio: 'B-0042', totalCents: 3000 },
+        },
+      },
+    });
+    h.inReview.hasReceiptInReview.mockResolvedValue(true);
+    const decision = await h.turn('¿cómo pago?', [
+      say('Respuesta del modelo.'),
+    ]);
+    expect(reply(decision)).toBe('Respuesta del modelo.');
+    expect(h.seen).toHaveLength(1);
+  });
+});

@@ -563,3 +563,58 @@ describe('«Seguir esperando» tap of the ETA notices (S7)', () => {
     expect(await w.say('Seguir esperando', WAIT, 'abc')).toBeNull();
   });
 });
+
+/**
+ * natural-language T1 S4(c): generic wording («¿para cuándo llega mi
+ * pedido?», «ya no quiero el pedido») is the backorder only when it is the
+ * customer's ONLY open order; explicit wording keeps answering every one.
+ */
+describe('S4c: generic wording needs a single open backorder', () => {
+  const two = () => [
+    backorder(),
+    backorder({ id: ID2, folio: 'BO-000013', quantity: 1 }),
+  ];
+
+  it.each([
+    '¿para cuándo llega mi pedido?',
+    'Hola, quisiera saber el estado de mi pedido',
+    '¿Qué pasó con mi pedido?',
+    'buenas, cómo va mi pedido?',
+    'ya llego mi pedido?',
+    'ya no quiero el pedido',
+    'cancela mi pedido',
+    'hola que tal, me gustaría saber de mi pedido',
+  ])('with two active backorders, generic %j is not ours', async (text) => {
+    const w = world(two());
+    expect(await w.say(text)).toBeNull();
+    expect(w.client.cancelBackorder).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['¿para cuándo llega mi pedido?', 'sigue en espera'],
+    ['Hola, quisiera saber el estado de mi pedido', 'sigue en espera'],
+    ['¿Qué pasó con mi pedido?', 'sigue en espera'],
+    ['buenas, cómo va mi pedido?', 'sigue en espera'],
+    ['ya llego mi pedido?', 'sigue en espera'],
+    ['ya no quiero el pedido', QUESTION],
+    ['cancela mi pedido', QUESTION],
+    ['hola que tal, me gustaría saber de mi pedido', 'sigue en espera'],
+  ])(
+    'with the backorder as the only open order, generic %j is ours',
+    async (text, expected) => {
+      const w = world();
+      expect(replyOf(await w.say(text))).toContain(expected);
+    },
+  );
+
+  it('explicit wording still answers every active backorder (unchanged)', async () => {
+    const w = world(two());
+    expect(
+      replyOf(
+        await w.say(
+          'Hola que tal, quisiera saber el estado de mi pedido apartado.',
+        ),
+      ),
+    ).toContain('Tiene varios pedidos por reposición:');
+  });
+});

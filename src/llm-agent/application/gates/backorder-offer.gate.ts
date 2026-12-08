@@ -48,6 +48,12 @@ export interface BackorderOfferState extends BackorderOfferData {
    * a repeated failure of the same offer never asks them again.
    */
   readonly teamNotified?: true;
+  /**
+   * natural-language T1 S4(b): a message that did not answer the offer went
+   * to the model and the offer was kept. From then on a typed yes / no
+   * yields to any newer question the bot asked (a tap still answers).
+   */
+  readonly held?: true;
   readonly expiresAt: number;
 }
 
@@ -78,6 +84,8 @@ const payloadSchema = z.strictObject({
   customer: customerSchema.nullable().optional(),
   // T26: absent until a failure told the team.
   teamNotified: z.literal(true).optional(),
+  // S4(b): absent until a message did not answer the offer.
+  held: z.literal(true).optional(),
 });
 
 /**
@@ -111,6 +119,7 @@ export class DurableBackorderOffer {
                   ? {}
                   : { customer: offer.customer }),
                 ...(offer.teamNotified === true ? { teamNotified: true } : {}),
+                ...(offer.held === true ? { held: true } : {}),
               },
               expiresAt: offer.expiresAt,
             };
@@ -153,6 +162,7 @@ export class DurableBackorderOffer {
       stage?: BackorderOfferStage;
       quantity?: number | null;
       customer?: BackorderCustomerInput | null;
+      held?: true;
     },
   ): void {
     const offer = this.live(senderId);

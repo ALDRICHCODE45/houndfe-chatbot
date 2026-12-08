@@ -2,6 +2,7 @@ import {
   isOrderSummaryRequest,
   isPayRemainderRequest,
   isPaymentQuestion,
+  isPlacedOrderPaymentQuestion,
 } from './minimal-order-requests';
 
 describe('isPayRemainderRequest (retest S3)', () => {
@@ -95,5 +96,44 @@ describe('isOrderSummaryRequest scope', () => {
     expect(isOrderSummaryRequest('dame un resumen de las vitaminas')).toBe(
       false,
     );
+  });
+});
+
+/**
+ * natural-language T1 S4(e): while a receipt is in review, only a payment
+ * question about THAT order gets the in-review text; paying something else
+ * (another product, a new order, next time) is left to the model.
+ */
+describe('isPlacedOrderPaymentQuestion (S4e)', () => {
+  it.each([
+    '¿Cómo pago?',
+    'quiero pagar',
+    'Hola, buenas tardes, ¿cómo le hago para pagar?',
+    'como pago mi pedido',
+    '¿a qué cuenta transfiero?',
+    'quiero pagar por transferencia',
+    'oye como puedo pagar el pedido?',
+    'me pasa la CLABE porfa',
+    '¿Cómo pago lo que pedí?',
+    'formas de pago',
+    'kiero pagar mi pedido',
+    'quiero pagar con tarjeta',
+  ])('%j is about the placed order', (text) => {
+    expect(isPlacedOrderPaymentQuestion(text)).toBe(true);
+  });
+
+  it.each([
+    '¿cómo pago unas croquetas que quiero pedir?',
+    'quiero pagar otro pedido',
+    '¿cómo pago si quiero comprar otra cosa?',
+    'quiero pagar las vacunas de mi perro',
+    '¿cómo pago la próxima vez?',
+    'Hola, ¿cómo pago un pedido nuevo?',
+    'quiero pagar también un collar',
+    '¿cómo pago el apartado?',
+    'como pago la arena para gato',
+    'quiero pagar lo que voy a pedir ahorita',
+  ])('%j is about something else', (text) => {
+    expect(isPlacedOrderPaymentQuestion(text)).toBe(false);
   });
 });
