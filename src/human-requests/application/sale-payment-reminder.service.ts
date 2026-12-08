@@ -130,11 +130,13 @@ export class SalePaymentReminderService implements SalePaymentReminderHandler {
         'PAYMENT_NOT_PENDING',
         `payment state ${order.paymentState ?? 'unknown'}`,
       );
+    // Backend contract (v0.3 correction): a PENDING sale whose live
+    // paymentDueAt is null switched to pay in store after the reminder was
+    // enqueued; never remind a transfer then.
+    if (typeof order.paymentDueAt !== 'string')
+      return stale('PAYMENT_NOT_PENDING', 'no live payment deadline');
     const windowOpen = await this.ports.isWindowOpen(senderId);
-    const dueAt =
-      typeof order.paymentDueAt === 'string'
-        ? order.paymentDueAt
-        : item.payload.dueAt;
+    const dueAt = order.paymentDueAt;
     const step = this.step(item, record);
     if (kind === 'AFTER_ORDER') {
       if (!windowOpen)
