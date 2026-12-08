@@ -465,6 +465,25 @@ describe('sale.payment_reminder (audit S25a)', () => {
     await expectStale(h, 'PAYMENT_NOT_PENDING');
   });
 
+  it.each(['AFTER_ORDER', 'BEFORE_DUE'] as const)(
+    'PENDING but the live paymentDueAt is null (switched to pay in store): STALE (PAYMENT_NOT_PENDING), nothing sent (%s)',
+    async (kind) => {
+      const h = harness();
+      h.state.history = [historyRow({ paymentDueAt: null })];
+      await h.service.accept(reminder('1', kind));
+      await expectStale(h, 'PAYMENT_NOT_PENDING');
+    },
+  );
+
+  it('PENDING without the live paymentDueAt field (older backend): STALE (PAYMENT_NOT_PENDING)', async () => {
+    const h = harness();
+    const row: Partial<OrderHistoryResponse> = historyRow();
+    delete row.paymentDueAt;
+    h.state.history = [row as OrderHistoryResponse];
+    await h.service.accept(reminder('1', 'AFTER_ORDER'));
+    await expectStale(h, 'PAYMENT_NOT_PENDING');
+  });
+
   it('a sale missing from the order history: STALE (SALE_UNKNOWN)', async () => {
     const h = harness();
     h.state.history = [historyRow({ saleId: KEY })];
