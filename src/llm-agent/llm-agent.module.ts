@@ -79,6 +79,12 @@ import {
 import { SchedulingStateService } from '../scheduling/application/scheduling-state.service';
 import { SchedulingStateModule } from '../scheduling/scheduling-state.module';
 import { AppointmentContextReader } from './application/appointment-context.reader';
+import { CustomerStateReader } from './application/customer-state.reader';
+import { RecordedRestockRequests } from './infrastructure/recorded-restock-requests';
+import { DatabaseModule } from '../database/database.module';
+import { PG_POOL } from '../database/postgres-pool.provider';
+import { PostgresRestockApplicationContextStore } from '../human-decisions/infrastructure/postgres-restock-application-context.store';
+import type { Pool } from 'pg';
 import { MinimalExpirationRequestService } from './application/minimal-expiration-request.service';
 import { MinimalRestockRequestService } from './application/minimal-restock-request.service';
 import { BackorderGates } from './application/gates/backorder.gates';
@@ -154,6 +160,8 @@ const PAYMENT_RESUME_STEP_BINDING = Symbol('PAYMENT_RESUME_STEP_BINDING');
     HumanRequestsServicesModule,
     // S15b: the open appointment (read-only) as agent turn context.
     SchedulingStateModule,
+    // natural-language T2: PG_POOL for the read-only RESTOCK records view.
+    DatabaseModule,
     // Audit S23a: the late-bound holder the team answers read the payment
     // resume step from (this module registers the agent into it).
     PaymentResumeStepModule,
@@ -235,6 +243,27 @@ const PAYMENT_RESUME_STEP_BINDING = Symbol('PAYMENT_RESUME_STEP_BINDING');
         state: SchedulingStateService,
         registry: HumanRequestFeedStore,
       ) => new AppointmentContextReader({ state, registry }),
+    },
+    {
+      // natural-language T2 (S2): the customer's open state for every model
+      // turn: active backorders and open placed orders (backend, by phone)
+      // and open RESTOCK requests (the bot's own reservation records, read
+      // only; the human-decisions store is not exported, so a read-only
+      // instance over the same pool is built here).
+      provide: CustomerStateReader,
+      inject: [BACKORDER_CLIENT, CHATBOT_API_CLIENT, PG_POOL],
+      useFactory: (
+        backorders: BackorderClient,
+        orders: ChatbotApiClient,
+        pool: Pool,
+      ) =>
+        new CustomerStateReader({
+          backorders,
+          orders,
+          restockRequests: new RecordedRestockRequests(
+            new PostgresRestockApplicationContextStore(pool),
+          ),
+        }),
     },
     // Multi-pet T4b: backend pets / local prospect pets for the agent and
     // the post-checkout upload (S8).

@@ -37,6 +37,7 @@ import { MINIMAL_CATALOG_SESSION_STORE } from './domain/minimal-catalog-session.
 import { InMemoryMinimalCatalogSessionStore } from './infrastructure/in-memory-minimal-catalog-session.store';
 import { AgentRunner } from './application/agent-runner.service';
 import { AppointmentContextReader } from './application/appointment-context.reader';
+import { CustomerStateReader } from './application/customer-state.reader';
 import {
   ASSISTANT_NOTICE_RECORDER_REF,
   type AssistantNoticeRecorderRef,
@@ -269,6 +270,10 @@ describe('LlmAgentModule integration', () => {
     expect(
       (minimal as unknown as { appointments?: unknown }).appointments,
     ).toBeInstanceOf(AppointmentContextReader);
+    // natural-language T2: the customer state reader (snapshot + getMyOrders).
+    expect(
+      (minimal as unknown as { customerState?: unknown }).customerState,
+    ).toBeInstanceOf(CustomerStateReader);
     // Audit S16: the human-requests holder records the handoff farewell in
     // this agent's session (late-bound at boot).
     expect(
