@@ -496,10 +496,23 @@ export function distinctiveMatches(
   });
 }
 
+/**
+ * T17 (S19): the bot's message is the server per-pet pick question («Para
+ * Luna tengo dos opciones: A o B. ¿Cuál prefiere?», or its presentation
+ * form), in either register.
+ */
+export function asksPerPetPick(assistantText: string | null): boolean {
+  if (assistantText === null) return false;
+  return /(?:^|[.\n] ?)Para [^\n]{1,60}? tengo [^\n]+ (?:opciones|presentaciones): [^\n]+\. ¿Cuál prefieres?\?$/u.test(
+    assistantText.trim(),
+  );
+}
+
 /** The bot's message is the server question about which product/presentation to add. */
 export function asksCartChoice(assistantText: string | null): boolean {
   if (assistantText === null) return false;
   return (
+    asksPerPetPick(assistantText) ||
     mentionsPhrase(assistantText, 'a cual producto') ||
     mentionsPhrase(assistantText, 'presentacion desea agregar') ||
     mentionsPhrase(assistantText, 'presentacion quieres agregar')

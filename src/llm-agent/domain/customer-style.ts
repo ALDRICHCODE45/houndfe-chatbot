@@ -507,6 +507,9 @@ const TU_PHRASES: ReadonlyArray<readonly [string, string]> = [
     'Te agregué 1 unidad; si quieres otra cantidad',
   ],
   ['¿A cuál producto se refiere', '¿A cuál producto te refieres'],
+  // Audit T17 (S19): the per-pet pick after «las dos».
+  ['Listo, le agregué lo de', 'Listo, te agregué lo de'],
+  ['. ¿Cuál prefiere?', '. ¿Cuál prefieres?'],
   [
     'No pude registrar que recoge su pedido',
     'No pude registrar que recoges tu pedido',

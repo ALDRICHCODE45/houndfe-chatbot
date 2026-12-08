@@ -177,6 +177,7 @@ import {
   type CartLineIdentity,
   type ResolvedCartSelection,
 } from './minimal-cart-conversation';
+import { perPetAddedLead } from '../domain/minimal-cart-per-pet';
 import {
   MinimalCartService,
   minimalCartReply,
@@ -1052,6 +1053,12 @@ type CartReply = ExpirationReply & {
   pickWithoutTool?: () => Promise<
     { kind: 'written' } | { kind: 'question'; question: string } | null
   >;
+  /**
+   * T17 (S19): «las dos» after per-pet sections, whatever the model did:
+   * adds the unambiguous pets' items (each for its pet) and asks the first
+   * pet with several options. `true` once `value` holds the server reply.
+   */
+  perPetPick?: () => Promise<boolean>;
 };
 
 /**
@@ -4187,6 +4194,19 @@ export class MinimalCatalogAgentService implements AssistantNoticeRecorder {
             : { reply, onSent: checkoutResult.onSent },
       });
     }
+    // T17 (S19): «las dos» after per-pet sections is answered by the server
+    // (one item per pet, the remaining pet asked), whatever the model did:
+    // no tool, a claim, or cart calls the tools refused for this reading.
+    if (
+      cartConversation?.perPetPlan() != null &&
+      cartReply.mutated !== true &&
+      cartReply.perPetPick !== undefined &&
+      (await cartReply.perPetPick())
+    )
+      traceLog(
+        this.logger,
+        `minimal_catalog cart_per_pet_pick replied=server trace=${traceId}`,
+      );
     // T1 (S1-S3): the model's text would answer a turn that wrote nothing to
     // the cart. On a cart request the server makes the one pick the
     // conversation fixes (the cart tools' own write, answered below with
@@ -5628,6 +5648,58 @@ export class MinimalCatalogAgentService implements AssistantNoticeRecorder {
         : backendCartPet(known, `backend:${chosen.id}`)) ??
       (known.length === 1 ? backendCartPet(known, known[0].ref) : undefined)
     );
+  }
+
+  /**
+   * T17 (S19): the backend pet a per-pet section label («Max») names among
+   * this turn's known pets (one match, accent/case-insensitive), else `null`
+   * (a local pet, an unknown name, or pets not loaded): the line then goes
+   * without a pet. Never from model input (labels are validated T15 names).
+   */
+  private petByLabel(senderId: string, label: string): CartPet | null {
+    const pets = this.pets;
+    if (pets === undefined || !this.petListLoaded(senderId)) return null;
+    const fold = (name: string) =>
+      name
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .replace(/\s+/g, ' ')
+        .trim();
+    const known = pets.knownPets(senderId);
+    const matches = known.filter(
+      (pet) =>
+        pet.source === 'backend' &&
+        typeof pet.name === 'string' &&
+        fold(pet.name) === fold(label),
+    );
+    return matches.length === 1
+      ? (backendCartPet(known, matches[0].ref) ?? null)
+      : null;
+  }
+
+  /**
+   * T17 (S19): the pick still asked after «las dos» is for that pet: it
+   * becomes the cart's current pet (or none when the label is no backend
+   * pet). Best effort, like `chooseCartPet`.
+   */
+  private async setCartPetByLabel(
+    senderId: string,
+    label: string,
+  ): Promise<void> {
+    const cart = this.cart;
+    if (cart === undefined || this.pets === undefined) return;
+    if (!this.petListLoaded(senderId)) return;
+    try {
+      if (
+        !(await cart.setCurrentPet(senderId, this.petByLabel(senderId, label)))
+      )
+        this.logger.warn('cart current pet not recorded');
+    } catch (error) {
+      this.logger.warn(
+        `cart current pet not recorded: ${error instanceof Error ? error.name : 'unknown'}`,
+      );
+    }
   }
 
   /** T4c-2b: a pet store write waited at most PET_PREPARE_BUDGET_MS; past
@@ -7089,9 +7161,15 @@ export class MinimalCatalogAgentService implements AssistantNoticeRecorder {
         variantId?: string;
         quantity?: number;
       }> | null,
+      /** T17 (S19): the line's pet when the server fixed it (`null`: none). */
+      linePet?: CartPet | null,
     ): Promise<MinimalCartResult> => {
       if (cart === undefined || conversation === null)
         return { ok: false, error: 'cart_unavailable' };
+      const pet =
+        linePet === undefined
+          ? await this.cartPet(context.senderId)
+          : (linePet ?? undefined);
       attemptedLines.add(lineKey(identity));
       // A real mutation attempt disarms the pending request: it must not run again.
       conversation.clearPending();
@@ -7111,7 +7189,7 @@ export class MinimalCatalogAgentService implements AssistantNoticeRecorder {
           },
           allowedIds,
           traceInvalidVariant('adjustCartItem'),
-          await this.cartPet(context.senderId),
+          pet,
         );
         traceCartResult('adjustCartItem', result);
         cartReply.value =
@@ -7134,7 +7212,7 @@ export class MinimalCatalogAgentService implements AssistantNoticeRecorder {
         },
         allowedIds,
         traceInvalidVariant('setCartItem'),
-        await this.cartPet(context.senderId),
+        pet,
       );
       traceCartResult('setCartItem', result);
       cartReply.value = minimalCartReply(result);
@@ -7181,6 +7259,12 @@ export class MinimalCatalogAgentService implements AssistantNoticeRecorder {
     ): Promise<MinimalCartResult> => {
       if (conversation === null)
         return { ok: false, error: 'cart_unavailable' };
+      // T17 (S19): «las dos» after per-pet sections is the server's pick
+      // (`perPetPick`), never a model write or a citation rejection.
+      if (conversation.perPetPlan() !== null) {
+        trace('cart_grounding result=per_pet_pick');
+        return toolError('cart_per_pet_pick');
+      }
       // Line-level bound: a rejected attempt cannot be retried through another
       // operation in the same run, and it never overwrites the first reply.
       if (keepOnlySettled || attemptedLines.has(lineKey(identity)))
@@ -7236,6 +7320,59 @@ export class MinimalCatalogAgentService implements AssistantNoticeRecorder {
           stored,
         );
         return { kind: 'written' };
+      };
+    // T17 (S19): runTurn calls this once, after the model, before the T1
+    // pick. The writes are the cart tools' own (`applyIntent`), one unit per
+    // unambiguous pet, each for its pet when the label is a backend pet.
+    if (cart !== undefined && conversation !== null)
+      cartReply.perPetPick = async () => {
+        const plan = conversation.perPetPlan();
+        if (plan === null || keepOnlyAttempted) return false;
+        const stored = (await cart.storedLines(context.senderId)) ?? null;
+        const added: string[] = [];
+        let summary: MinimalCartResult | null = null;
+        let failure: MinimalCartResult | null = null;
+        for (const { pet, selection } of plan.ready) {
+          if (attemptedLines.has(lineKey(selection))) continue;
+          const result = await applyIntent(
+            selection,
+            { productId: selection.productId, operation: 'add', quantity: 1 },
+            false,
+            stored,
+            this.petByLabel(context.senderId, pet),
+          );
+          if (result.ok) {
+            added.push(pet);
+            summary = result;
+          } else failure = result;
+        }
+        trace(
+          `cart_per_pet_pick added=${added.length} failed=${failure === null ? 0 : 1} ask=${plan.ask?.kind ?? 'none'}`,
+        );
+        if (plan.ask !== null) {
+          // The remaining pick is for that pet (backend pet, else none).
+          await this.setCartPetByLabel(context.senderId, plan.ask.pet);
+          const question =
+            added.length === 0
+              ? plan.ask.question
+              : `${perPetAddedLead(added)} ${plan.ask.question}`;
+          const reply =
+            failure === null
+              ? question
+              : `${minimalCartReply(failure)}\n\n${question}`;
+          conversation.recordPerPetChoice(plan.ask, reply);
+          cartReply.value = reply;
+        } else if (summary !== null) {
+          cartReply.value =
+            failure === null
+              ? `${perPetAddedLead(added)}\n\n${minimalCartReply(summary)}`
+              : `${minimalCartReply(failure)}\n\n${perPetAddedLead(added)}\n\n${minimalCartReply(summary)}`;
+        } else if (failure !== null)
+          cartReply.value = minimalCartReply(failure);
+        else return false;
+        cartReply.source = 'cart';
+        cartReply.mutated = summary !== null && summary.items.length > 0;
+        return true;
       };
     /**
      * S2 / T5b: the getLastOrder body. Without a pet name it is the existing
@@ -7530,6 +7667,10 @@ export class MinimalCatalogAgentService implements AssistantNoticeRecorder {
               }
               if (keepOnlySettled || attemptedLines.has(lineKey(identity)))
                 return toolError('cart_line_settled');
+              if (conversation.perPetPlan() !== null) {
+                trace('cart_grounding result=per_pet_pick');
+                return toolError('cart_per_pet_pick');
+              }
               const stored = await cart.storedLines(context.senderId);
               const lines = stored ?? [];
               if (conversation.isPetStatementOnly())
