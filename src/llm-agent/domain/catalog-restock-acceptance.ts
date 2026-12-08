@@ -35,7 +35,6 @@ const AFFIRMATIVE_LEAD =
   /^(si|sip|simon|claro|va|sale|vale|ok|okay|okey|dale|perfecto|porfa|andale|orale|bueno|de acuerdo|esta bien|por favor)\b/;
 const DECLINE_LEAD =
   /^(no|nel|mejor no|ahorita no|todavia no|por ahora no)\b|\bno (gracias|quiero|lo quiero|la quiero|me interesa|hace falta)\b/;
-const AGOTADO_CUE = /\bagotad[oa]s?\b/;
 const ASK_CUE =
   /\b(averigu\w*|consult\w*|avis\w*|reposicion|vuelv[ae]n? a llegar|cuando (le |les |te |nos )?(llega|llegan|llegue|lleguen|vuelve|vuelven|surten|resurten))\b/;
 const WANT_CUE = /\b(quiero|quisiera|deseo|me interesa|me gustaria)\b/;
@@ -78,12 +77,43 @@ function namesOffer(folded: string, name: string): boolean {
   return tokens.every((token) => words.has(token));
 }
 
+/** «el que está agotado», «la agotada», «del alimento que está agotado». */
+const REFERS_AGOTADO = /\b(el|la|lo|del)( \w+)? (que (esta )?)?agotad[oa]s?\b/;
+/** Words that may follow an article and still point at the offered one. */
+const OFFER_REFERENCE = new Set([
+  'que',
+  'agotado',
+  'agotada',
+  'mismo',
+  'misma',
+]);
+const PRESENTATION =
+  /\b(\d+) ?(g|gr|grs|gramos|kg|kilos?|ml|l|lt|litros?|pz|piezas?)\b/g;
+
+/**
+ * The text names another product or presentation («el de 200 g», «el atún»,
+ * «dame la lata»): an article or a size that is not part of the offered name.
+ */
+function mentionsOtherSubject(folded: string, name: string): boolean {
+  const own = new Set(foldRestockText(name).split(' '));
+  for (const match of folded.matchAll(PRESENTATION))
+    if (!own.has(match[1])) return true;
+  const words = folded.split(' ');
+  for (let i = 0; i < words.length - 1; i += 1) {
+    if (!/^(el|la|lo|los|las|del)$/.test(words[i])) continue;
+    const next = words[i + 1] === 'de' ? words[i + 2] : words[i + 1];
+    if (next !== undefined && !own.has(next) && !OFFER_REFERENCE.has(next))
+      return true;
+  }
+  return false;
+}
+
 /**
  * True when `text` accepts the restock offer of the previous options message:
  * a bare yes (when that message asked nothing else yes/no), or a message that
- * refers to the agotado product («el que está agotado», «la agotada»), asks to
- * find out / be told when it comes back, or names it, e.g. «Si, quisiera del
- * alimento que esta agotado, quiero 2.».
+ * refers to the offered product itself — «el que está agotado», «la agotada»,
+ * or its name, e.g. «Si, quisiera del alimento que esta agotado, quiero 2.» —
+ * and names no other product or presentation («dame el de 200 g»).
  */
 export function acceptsCatalogRestock(
   text: unknown,
@@ -96,19 +126,16 @@ export function acceptsCatalogRestock(
   const folded = foldRestockText(text);
   if (folded === '' || DECLINE_LEAD.test(folded)) return false;
   if (OTHER_SUBJECT.test(folded)) return false;
+  if (mentionsOtherSubject(folded, offer.name)) return false;
   const question = /[?¿]/.test(text);
-  const agotado = AGOTADO_CUE.test(folded);
   const ask = ASK_CUE.test(folded);
   const named = namesOffer(folded, offer.name);
   const affirmative = AFFIRMATIVE_LEAD.test(folded);
   // The closing also asked «¿Se lo agrego al carrito?»: a «sí, …» may answer
   // that question too, so the model reads the whole message.
   if (affirmative && offer.acceptsYes === false) return false;
-  const wants = WANT_CUE.test(folded);
-  // «¿el de 62 g también está agotado?» asks about something else.
-  if (agotado && (!question || ask || named)) return true;
-  if (named && (affirmative || ask || wants)) return true;
-  return ask && affirmative;
+  if (REFERS_AGOTADO.test(folded) && (!question || ask || named)) return true;
+  return named && (affirmative || ask || WANT_CUE.test(folded));
 }
 
 /**

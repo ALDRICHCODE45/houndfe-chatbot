@@ -22,9 +22,7 @@ describe('acceptsCatalogRestock', () => {
     'el que está agotado',
     'quiero la agotada',
     `¿Me avisas cuándo vuelve a llegar el ${AGOTADO}?`,
-    'sí, averígüeme cuándo llega',
     'Quiero el alimento para peces tropicales de 100 g',
-    'ok, avísame cuando vuelva a llegar',
   ])('accepts «%s»', (text) => {
     expect(acceptsCatalogRestock(text, OFFER)).toBe(true);
   });
@@ -41,6 +39,14 @@ describe('acceptsCatalogRestock', () => {
     '¿tienes otra marca?',
     'gracias',
     '',
+    // Review: stock mentioned while choosing another presentation/product.
+    'como el de 62 g está agotado, dame el de 200 g',
+    'ok, avísame cuando vuelva a llegar el atún',
+    'dame el de 62 g',
+    'avísame cuando llegue el atún',
+    // No reference to the offered product: the model reads it.
+    'sí, averígüeme cuándo llega',
+    'ok, avísame cuando vuelva a llegar',
   ])('does not accept «%s»', (text) => {
     expect(acceptsCatalogRestock(text, OFFER)).toBe(false);
   });
