@@ -132,7 +132,17 @@ export type DeliveryDecision =
   | 'BACKORDER_OVERTAKEN'
   /** The approved template is missing, not approved or refused by Meta
    *  (STALE, or PROVIDER_REJECTED for reserved / reminder). */
-  | 'TEMPLATE_NOT_APPROVED';
+  | 'TEMPLATE_NOT_APPROVED'
+  // ---- payment reminders (audit S25a, migration 6100) ----
+  /** sale.payment_reminder sent (free text with the payment buttons, or the
+   *  `pedido_pago_pendiente` template outside the window). */
+  | 'PAYMENT_REMINDER'
+  /** sale.payment_reminder whose live `paymentState` is neither PENDING nor
+   *  closed (RECEIPT_PENDING, PARTIALLY_PAID, unknown): STALE. */
+  | 'PAYMENT_NOT_PENDING'
+  /** sale.payment_reminder AFTER_ORDER: the customer wrote after the order
+   *  was placed, so the reminder is skipped (STALE). */
+  | 'CUSTOMER_REPLIED';
 
 export type AckState = 'PENDING' | 'ACKED' | 'FAILED_PERMANENT';
 

@@ -206,6 +206,12 @@ import {
   type PetChoiceOption,
 } from './gates/pet-choice.gate';
 import { statedPurchaseCount } from './backorder-quantity';
+import {
+  acceptsCatalogRestock,
+  agotadoNamesShown,
+  restockSearchQuery,
+  restockWhichProductReply,
+} from '../domain/catalog-restock-acceptance';
 import { MinimalBackorderManageService } from './minimal-backorder-manage.service';
 import { MinimalBackorderConfirmService } from './minimal-backorder-confirm.service';
 import type { BackorderBot } from '../../backorders/domain/backorder';
@@ -257,6 +263,7 @@ import {
 import {
   availabilityFromVariants,
   deriveAvailability,
+  isOutOfStock,
   preferInStock,
   type ItemAvailability,
 } from '../domain/minimal-catalog-availability';
@@ -468,8 +475,10 @@ export const PET_FORGOTTEN_WINDOW_MS = 5 * 60_000;
 /** Generous input cap; the profile store bounds each field again. */
 const PET_FACT = z.string().min(1).max(PET_CHOICE_FACT_MAX_CHARS).optional();
 
+// T22 (S26a): a restock consultation that cannot be prepared is never a dead
+// end; without agotado names to offer, ask for the product.
 export const RESTOCK_CAUTIOUS_REPLY =
-  'Por ahora no puedo preparar esa consulta de reposición.';
+  'No alcancé a identificar el producto de esa consulta de reposición. ¿Me confirma el nombre del producto que busca?';
 
 // G1: sent when a run ends without any text, even after a tool-free render.
 export const EMPTY_REPLY_FALLBACK =
@@ -939,6 +948,11 @@ type RestockPreparation =
 type RestockRun = {
   attempted: boolean;
   outcome: RestockPreparation | null;
+  /**
+   * T22 (S26a): restock subjects the server offered in this session, newest
+   * first; a model call for one of them uses the offered variantId.
+   */
+  offers?: readonly CatalogRestockOffer[];
 };
 
 type ExpirationReply = { attempted: boolean; value: string | null };
@@ -1592,6 +1606,58 @@ type CatalogRun = {
 };
 
 /** The customer's own text turns, oldest first. */
+/**
+ * T22 (S26a): the restock subjects the server offered in this session's
+ * options messages, newest first (one per productId).
+ */
+function offeredRestockSubjects(
+  turns: readonly MinimalCatalogTurn[],
+): CatalogRestockOffer[] {
+  const offers: CatalogRestockOffer[] = [];
+  for (const turn of [...turns].reverse()) {
+    const offer = turn.catalogRestockOffer;
+    if (offer === undefined) continue;
+    if (offers.some((seen) => seen.productId === offer.productId)) continue;
+    offers.push({
+      productId: offer.productId,
+      ...(offer.variantId === undefined ? {} : { variantId: offer.variantId }),
+      name: offer.name,
+    });
+  }
+  return offers;
+}
+
+/**
+ * T22 (S26a): the agotado products this session showed (offered subjects
+ * first, then the «… está agotado.» lines of recent bot messages), for the
+ * which-product question.
+ */
+function agotadoNamesInSession(turns: readonly MinimalCatalogTurn[]): string[] {
+  const names = offeredRestockSubjects(turns).map((offer) => offer.name);
+  for (const turn of [...turns].reverse()) {
+    for (const message of turn.messages) {
+      if (message.role !== 'assistant') continue;
+      const text =
+        typeof message.content === 'string'
+          ? message.content
+          : message.content
+              .flatMap((part) => (part.type === 'text' ? [part.text] : []))
+              .join('\n');
+      for (const name of agotadoNamesShown(text))
+        if (!names.includes(name)) names.push(name);
+    }
+  }
+  return names;
+}
+
+/** S26a: the closed-restock reply; never the bare dead end. */
+function closedRestockReply(turns: readonly MinimalCatalogTurn[]): string {
+  return (
+    restockWhichProductReply(agotadoNamesInSession(turns)) ??
+    RESTOCK_CAUTIOUS_REPLY
+  );
+}
+
 function customerTexts(turns: readonly MinimalCatalogTurn[]): string[] {
   return turns.flatMap((turn) =>
     turn.messages.flatMap((message) => {
@@ -1957,8 +2023,10 @@ export class MinimalCatalogAgentService
           };
         }
       }
-      // S13d: a plain yes right after an options message that offered to ask
-      // about ONE agotado product prepares the restock for that product only.
+      // S13d / T22 (S26a): right after an options message that offered to ask
+      // about ONE agotado product, a plain yes (when nothing else was asked
+      // yes/no) or an acceptance naming it («quisiera del que está agotado,
+      // quiero 2») registers the restock for exactly that subject, no model.
       if (
         this.restock !== undefined &&
         input.interactiveReplyId === undefined
@@ -1968,8 +2036,7 @@ export class MinimalCatalogAgentService
           null;
         if (
           offer !== null &&
-          offer.acceptsYes !== false &&
-          classifyConfirmationReply(input.text) === 'accept' &&
+          acceptsCatalogRestock(input.text, offer) &&
           bindRestockInboundEvent(input.inboundEvent, input.senderId) !== null
         )
           return await this.acceptCatalogRestock(input, offer);
@@ -3279,28 +3346,59 @@ export class MinimalCatalogAgentService
   }
 
   /**
-   * S13d: the customer accepted the options message's restock offer. The
-   * existing preparation runs for the offered productId only (the RESTOCK
-   * consent question follows); a closed preparation is the cautious copy.
+   * S13d / T22 (S26a): the customer accepted the options message's restock
+   * offer. That acceptance is the consent, so the restock is prepared and
+   * registered at once for exactly the offered subject (the model's ids never
+   * matter), with the count stated now or in the turn that led to the options
+   * message. A closed preparation asks which product (never a dead end).
    */
+  /**
+   * T22 (S26a, live 97d0ff92): ONE catalog search for the product the
+   * customer named in a restock request whose productId this window never
+   * verified. Only the requested product itself, when the search returns it,
+   * is grounded (never a different product); `null` otherwise.
+   */
+  private async regroundRestockSubject(
+    text: string,
+    productId: string,
+    variantId: string | undefined,
+  ): Promise<{ productId: string; variantId?: string } | null> {
+    const q = restockSearchQuery(customerOwnText(text));
+    if (q.length < 3) return null;
+    try {
+      const { items } = await searchWithBroadening(
+        (query) => this.chatbotApi.searchCatalog(query),
+        q,
+      );
+      const found = items.find((item) => item.productId === productId);
+      if (found === undefined || !isOutOfStock(found)) return null;
+      return { productId, ...(variantId === undefined ? {} : { variantId }) };
+    } catch {
+      return null;
+    }
+  }
+
   private async acceptCatalogRestock(
     input: { senderId: string; text: string; inboundEvent?: unknown },
     offer: CatalogRestockOffer,
   ): Promise<MinimalCatalogAgentDecision> {
-    let prepared: Awaited<
-      ReturnType<NonNullable<typeof this.restock>['prepare']>
+    let registered: Awaited<
+      ReturnType<NonNullable<typeof this.restock>['registerAccepted']>
     > | null = null;
-    // Restock backorder S14: the count was stated in the turn that led to
-    // the options message (this turn is only the «sí»).
-    const originTurn = this.sessionStore.read(input.senderId).at(-1);
-    const statedQuantity = statedPurchaseCount(
-      originTurn === undefined
-        ? ''
-        : (customerTexts([originTurn]).at(-1) ?? ''),
-    );
+    // Restock backorder S14: the count stated in this acceptance («quiero 2»)
+    // or, for a bare «sí», in the turn that led to the options message.
+    const turns = this.sessionStore.read(input.senderId);
+    const originTurn = turns.at(-1);
+    const statedQuantity =
+      statedPurchaseCount(input.text) ??
+      statedPurchaseCount(
+        originTurn === undefined
+          ? ''
+          : (customerTexts([originTurn]).at(-1) ?? ''),
+      );
     try {
-      prepared =
-        (await this.restock?.prepare({
+      registered =
+        (await this.restock?.registerAccepted({
           senderId: input.senderId,
           inboundEvent: input.inboundEvent,
           allowedProductIds: new Set([offer.productId]),
@@ -3311,17 +3409,21 @@ export class MinimalCatalogAgentService
           ...(statedQuantity === undefined ? {} : { statedQuantity }),
         })) ?? null;
     } catch {
-      prepared = null;
+      registered = null;
     }
     traceLog(
       this.logger,
       `minimal_catalog catalog_restock_accept result=${
-        prepared?.kind === 'offer' ? 'offer' : 'closed'
+        registered?.kind === 'handled'
+          ? 'registered'
+          : `closed code=${registered?.reason ?? 'restock_unavailable'}`
       }`,
     );
     this.order?.dismiss(input.senderId);
     const reply = applyCustomerStyle(
-      prepared?.kind === 'offer' ? prepared.reply : RESTOCK_CAUTIOUS_REPLY,
+      registered?.kind === 'handled'
+        ? registered.reply
+        : closedRestockReply(turns),
       this.customerStyle(input.senderId, input.text),
     );
     this.recordTurn(
@@ -3332,11 +3434,7 @@ export class MinimalCatalogAgentService
       ],
       [offer.productId],
     );
-    return this.decision(
-      prepared?.kind === 'offer'
-        ? { reply, onSent: prepared.onSent }
-        : { reply },
-    );
+    return this.decision({ reply });
   }
 
   /**
@@ -3692,6 +3790,10 @@ export class MinimalCatalogAgentService
     for (const turn of prior) {
       for (const id of turn.verifiedProductIds) allowedIds.add(id);
     }
+    // T22 (S26a): the agotado subjects the server itself offered earlier in
+    // this session stay preparable even after they left the model window.
+    const sessionOffers = offeredRestockSubjects(turns);
+    for (const offer of sessionOffers) allowedIds.add(offer.productId);
     const currentIds = new Set<string>();
     // Offer the tool ONLY with a trusted bound inbound identity.
     const restockEnabled = this.restock !== undefined;
@@ -3723,7 +3825,7 @@ export class MinimalCatalogAgentService
       `minimal_catalog capability prepareRestock=${restockCapability} trace=${traceId}`,
     );
     const restockRun: RestockRun | null = restockAvailable
-      ? { attempted: false, outcome: null }
+      ? { attempted: false, outcome: null, offers: sessionOffers }
       : null;
     const expirationAvailable =
       this.expiration !== undefined &&
@@ -4064,7 +4166,7 @@ export class MinimalCatalogAgentService
         expirationResult ??
           (prepared?.kind === 'offer'
             ? prepared.question
-            : RESTOCK_CAUTIOUS_REPLY),
+            : closedRestockReply(turns)),
       );
       return finish({
         decision:
@@ -6831,14 +6933,55 @@ export class MinimalCatalogAgentService
             try {
               // Restock backorder S14: the count stated in THIS turn.
               const statedQuantity = statedPurchaseCount(context.text);
-              const prepared = await restockService.prepare({
-                senderId: context.senderId,
-                inboundEvent: context.inboundEvent,
-                allowedProductIds: allowedIds,
+              const attempt = (subject: {
+                productId: string;
+                variantId?: string;
+              }) => {
+                // T22 (S26a): for a subject the server offered, its own
+                // variantId (none for a variant-less product) replaces the
+                // model's, which may belong to another product shown.
+                const offered = run.offers?.find(
+                  (offer) => offer.productId === subject.productId,
+                );
+                const variant =
+                  offered === undefined ? subject.variantId : offered.variantId;
+                if (offered !== undefined && variant !== subject.variantId)
+                  trace('tool prepareRestock variant=offered_subject');
+                return restockService.prepare({
+                  senderId: context.senderId,
+                  inboundEvent: context.inboundEvent,
+                  allowedProductIds: allowedIds,
+                  productId: subject.productId,
+                  ...(variant === undefined ? {} : { variantId: variant }),
+                  ...(statedQuantity === undefined ? {} : { statedQuantity }),
+                });
+              };
+              let prepared = await attempt({
                 productId,
                 ...(variantId === undefined ? {} : { variantId }),
-                ...(statedQuantity === undefined ? {} : { statedQuantity }),
               });
+              // T22 (S26a, live 97d0ff92): a product not verified in this
+              // window (the model skipped the search) is searched ONCE by
+              // the name the customer wrote; a found product is grounded and
+              // the preparation retried once.
+              if (
+                prepared.kind === 'closed' &&
+                prepared.reason === 'unknown_product'
+              ) {
+                const regrounded = await this.regroundRestockSubject(
+                  context.text,
+                  productId,
+                  variantId,
+                );
+                trace(
+                  `tool prepareRestock reground=${regrounded === null ? 'none' : 'found'}`,
+                );
+                if (regrounded !== null) {
+                  allowedIds.add(regrounded.productId);
+                  currentIds.add(regrounded.productId);
+                  prepared = await attempt(regrounded);
+                }
+              }
               if (prepared.kind === 'offer') {
                 run.outcome = {
                   kind: 'offer',

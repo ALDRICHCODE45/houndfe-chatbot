@@ -1,5 +1,6 @@
 import {
   isCreateHumanRequestInput,
+  parseFeedItem,
   parseFeedPage,
   parseHumanRequestCreated,
   parseShippingChargeCreated,
@@ -345,6 +346,98 @@ describe('feed: SHIPPING_CHARGE decisions are known actions (T3 S9; closed STALE
         type: 'request.answered',
         payload: { kind: 'unrecognized', raw: payload },
       });
+    },
+  );
+});
+
+describe('feed: sale.payment_reminder (audit S25a, contract L30 v0.3)', () => {
+  const SALE_ID = '8c1d0000-1111-4222-8333-444455556666';
+  const wire = (
+    patch: Record<string, unknown> = {},
+    payload: Record<string, unknown> = {},
+  ) => ({
+    cursor: '000000000001',
+    deliveryId: 'pr-1',
+    type: 'sale.payment_reminder',
+    requestId: null,
+    saleId: SALE_ID,
+    conversationRef: 'wa:5215550001111',
+    notBefore: null,
+    expiresAt: null,
+    ...patch,
+    payload: {
+      saleId: SALE_ID,
+      folio: 'A-202612-000003',
+      totalCents: 71900,
+      dueAt: '2026-12-10T18:30:00.000Z',
+      conversationRef: 'wa:5215550001111',
+      kind: 'AFTER_ORDER',
+      ...payload,
+    },
+  });
+
+  it.each(['AFTER_ORDER', 'BEFORE_DUE'])(
+    'a valid %s item parses as a typed sale item',
+    (kind) => {
+      expect(parseFeedItem(wire({}, { kind }))).toEqual({
+        type: 'sale.payment_reminder',
+        cursor: '000000000001',
+        deliveryId: 'pr-1',
+        requestId: null,
+        saleId: SALE_ID,
+        conversationRef: 'wa:5215550001111',
+        notBefore: null,
+        expiresAt: null,
+        payload: {
+          saleId: SALE_ID,
+          folio: 'A-202612-000003',
+          totalCents: 71900,
+          dueAt: '2026-12-10T18:30:00.000Z',
+          kind,
+        },
+      });
+    },
+  );
+
+  it('a null folio and a null conversationRef still parse (no chat → ACK later)', () => {
+    const item = parseFeedItem(
+      wire({ conversationRef: null }, { folio: null, conversationRef: null }),
+    );
+    expect(item).toMatchObject({
+      type: 'sale.payment_reminder',
+      conversationRef: null,
+      payload: { folio: null },
+    });
+  });
+
+  it('the payload conversationRef is used when the envelope has none', () => {
+    expect(parseFeedItem(wire({ conversationRef: undefined }))).toMatchObject({
+      conversationRef: 'wa:5215550001111',
+    });
+  });
+
+  it.each<[string, Record<string, unknown>, Record<string, unknown>]>([
+    ['an unknown kind', {}, { kind: 'LATER' }],
+    ['a missing dueAt', {}, { dueAt: undefined }],
+    ['a null dueAt', {}, { dueAt: null }],
+    ['a non-date dueAt', {}, { dueAt: 'mañana' }],
+    ['a fractional total', {}, { totalCents: 10.5 }],
+    ['a negative total', {}, { totalCents: -1 }],
+    ['a payload saleId of another sale', {}, { saleId: 'other' }],
+    ['a requestId', { requestId: 'r-1' }, {}],
+    ['no envelope saleId', { saleId: undefined }, {}],
+  ])(
+    '%s → unknown (ACKed STALE), never a rejected page',
+    (_name, patch, payload) => {
+      const item = parseFeedItem(wire(patch, payload));
+      expect(item).toMatchObject({
+        type: 'unknown',
+        rawType: 'sale.payment_reminder',
+        deliveryId: 'pr-1',
+      });
+      expect(
+        parseFeedPage({ items: [wire(patch, payload)], nextCursor: 'c' }),
+      ).not.toBeNull();
     },
   );
 });

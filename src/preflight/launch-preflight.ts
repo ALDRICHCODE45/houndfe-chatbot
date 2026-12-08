@@ -128,6 +128,8 @@ export const REQUIRED_MIGRATIONS = [
   '5950000000000_customer_profile_last_suggestion.js',
   // Durable SHIPPING_CHARGE review requesters (phase 2 review cycle).
   '6000000000000_shipping_charge_review_requesters.js',
+  // Payment reminder feed decisions (audit S25a).
+  '6100000000000_human_request_feed_payment_reminder.js',
 ] as const;
 
 export const CLIENT_ROUTES: readonly (readonly [string, string, string])[] = [

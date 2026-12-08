@@ -595,6 +595,35 @@ export type SalePickupItem =
 export const isSalePickupItem = (item: FeedItem): item is SalePickupItem =>
   item.type !== 'unknown' && isSalePickupType(item.type);
 
+/** Audit S25a (odd/tasks/audit-fixes.md; backend contract v0.3, L30): an
+ *  unpaid bot order's payment reminder. Same envelope as `sale.pickup_*`
+ *  (requestId null, top-level saleId); at most one item per kind per sale;
+ *  never deferred (PROVIDER_ACCEPTED, DELIVERY_UNKNOWN or STALE). */
+export const SALE_PAYMENT_REMINDER_TYPE = 'sale.payment_reminder';
+/** AFTER_ORDER: 3 h after the order (free text, 24 h window only);
+ *  BEFORE_DUE: 24 h before `dueAt` (template outside the window). */
+export type SalePaymentReminderKind = 'AFTER_ORDER' | 'BEFORE_DUE';
+
+export interface SalePaymentReminderPayload {
+  saleId: string;
+  /** `null` only when the sale has no folio. */
+  folio: string | null;
+  totalCents: number;
+  /** ISO UTC `Sale.paymentDueAt`; never null. */
+  dueAt: string;
+  kind: SalePaymentReminderKind;
+}
+
+export type SalePaymentReminderItem = SaleFeedItemEnvelope & {
+  type: 'sale.payment_reminder';
+  payload: SalePaymentReminderPayload;
+};
+
+/** True for the typed payment reminder items. */
+export const isSalePaymentReminderItem = (
+  item: FeedItem,
+): item is SalePaymentReminderItem => item.type === SALE_PAYMENT_REMINDER_TYPE;
+
 /** Restock backorder (backend T2, docs/contracts/restock-backorder-bot-contract.md,
  *  "Feed envelope"): every feed type of the `backorder.` family. Items carry
  *  `requestId: null` and NO `saleId`; the backorder id is inside the payload.
@@ -660,6 +689,7 @@ export type FeedItem =
   | LiveConversationItem
   | ScheduledConversationItem
   | SalePickupItem
+  | SalePaymentReminderItem
   | BackorderFeedItem
   | UnknownFeedItem;
 
@@ -1297,6 +1327,17 @@ export function parseFeedItem(item: unknown): FeedItem | null {
         raw: item,
       }
     );
+  // Audit S25a: a malformed payment reminder is ACKed STALE as unknown too.
+  if (item.type === SALE_PAYMENT_REMINDER_TYPE)
+    return (
+      parseSalePaymentReminderItem(item, item.cursor, item.deliveryId) ?? {
+        type: 'unknown',
+        rawType: item.type,
+        cursor: item.cursor,
+        deliveryId: item.deliveryId,
+        raw: item,
+      }
+    );
   // Restock backorder: a malformed backorder item is ACKed STALE as unknown
   // too; an unknown future backorder.* type still parses as a typed item.
   if (isBackorderType(item.type))
@@ -1793,6 +1834,57 @@ function parseSalePickupItem(
       },
     };
   return null;
+}
+
+/** `sale.payment_reminder` (audit S25a): the `sale.pickup_*` envelope rules
+ *  (requestId null or absent, envelope saleId, a payload copy must agree),
+ *  a nullable folio, a non-negative integer `totalCents`, an ISO `dueAt`
+ *  (never null) and a known `kind`. Null (→ unknown) when malformed. */
+function parseSalePaymentReminderItem(
+  item: Record<string, unknown>,
+  cursor: string,
+  deliveryId: string,
+): SalePaymentReminderItem | null {
+  const optional = (value: unknown): value is string | null | undefined =>
+    value === undefined || isNullableString(value);
+  const { payload } = item;
+  if (
+    (item.requestId !== undefined && item.requestId !== null) ||
+    !optional(item.conversationRef) ||
+    !optional(item.notBefore) ||
+    !optional(item.expiresAt) ||
+    !isRecord(payload) ||
+    !optional(payload.conversationRef)
+  )
+    return null;
+  const saleId = item.saleId;
+  if (
+    !isText(saleId) ||
+    (payload.saleId !== undefined && payload.saleId !== saleId) ||
+    !(payload.folio === undefined || isNullableString(payload.folio)) ||
+    !isCount(payload.totalCents) ||
+    !isInstantText(payload.dueAt) ||
+    (payload.kind !== 'AFTER_ORDER' && payload.kind !== 'BEFORE_DUE')
+  )
+    return null;
+  return {
+    type: 'sale.payment_reminder',
+    cursor,
+    deliveryId,
+    requestId: null,
+    saleId,
+    conversationRef:
+      [item.conversationRef, payload.conversationRef].find(isText) ?? null,
+    notBefore: item.notBefore ?? null,
+    expiresAt: item.expiresAt ?? null,
+    payload: {
+      saleId,
+      folio: isText(payload.folio) ? payload.folio : null,
+      totalCents: payload.totalCents,
+      dueAt: payload.dueAt,
+      kind: payload.kind,
+    },
+  };
 }
 
 /** `backorder.*` (restock backorder T2): needs `requestId` null (or absent),

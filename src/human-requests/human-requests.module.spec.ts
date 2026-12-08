@@ -35,6 +35,7 @@ import {
 import { PostgresHumanRequestFeedStore } from './infrastructure/postgres-human-request-feed.store';
 import { SCHEDULED_APPOINTMENT_READER } from './application/scheduled-conversation.service';
 import { SalePickupNoticeService } from './application/sale-pickup-notice.service';
+import { SalePaymentReminderService } from './application/sale-payment-reminder.service';
 import { SchedulingStateService } from '../scheduling/application/scheduling-state.service';
 import { StoredAppointmentReader } from '../scheduling/application/stored-appointment.reader';
 
@@ -178,6 +179,30 @@ describe('HumanRequestsModule', () => {
           else process.env[f] = saved[i];
         });
       }
+    });
+  });
+
+  describe('audit S25a wiring', () => {
+    it('the sale.payment_reminder handler is wired with the window, last-message and payment-offer ports', async () => {
+      const { pool } = fakePool();
+      const moduleRef = await compile(pool, HumanRequestsServicesModule);
+      const handler = (
+        moduleRef.get<unknown>(HumanRequestDeliveryService) as {
+          ports: { salePaymentReminder?: { ports: Record<string, unknown> } };
+        }
+      ).ports.salePaymentReminder;
+      expect(handler).toBeInstanceOf(SalePaymentReminderService);
+      expect(handler?.ports).toEqual(
+        expect.objectContaining({
+          placedSale: expect.any(Function) as unknown,
+          isWindowOpen: expect.any(Function) as unknown,
+          lastCustomerMessageAt: expect.any(Function) as unknown,
+          paymentResume: expect.objectContaining({
+            recordPaymentResume: expect.any(Function) as unknown,
+          }) as unknown,
+        }),
+      );
+      await moduleRef.close();
     });
   });
 

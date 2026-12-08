@@ -462,6 +462,11 @@ const TU_PHRASES: ReadonlyArray<readonly [string, string]> = [
     'Cuando hagas la transferencia, envía aquí',
   ],
   ['¿Cómo desea pagar?', '¿Cómo deseas pagar?'],
+  // Audit S25a: the payment reminder (folio and total sit before it).
+  [
+    'Cuando quiera le paso los datos para la transferencia.',
+    'Cuando quieras te paso los datos para la transferencia.',
+  ],
   // Pay in store S3: the hold answer, its failure and the feed notices.
   // Phrase-level: folio, dates and the store sit between the phrases.
   ['Listo, le apartamos su pedido', 'Listo, te apartamos tu pedido'],

@@ -53,12 +53,22 @@ describe('feed backorder outcomes migration (5600)', () => {
     ]);
   });
 
-  it('up widens the decision CHECK to exactly the decisions of the code', () => {
+  it('up widens the decision CHECK to exactly the decisions of the code (minus later migrations)', () => {
     const add = run('up').find(
       (call) => call[0] === 'add' && call[2] === `${DELIVERIES}_decision_check`,
     )!;
     const migrated = quotedValues(String(add[3]));
-    expect([...migrated].sort()).toEqual([...codeDecisions()].sort());
+    // Migration 6100 (payment reminders) adds these after 5600.
+    const later = [
+      'PAYMENT_REMINDER',
+      'PAYMENT_NOT_PENDING',
+      'CUSTOMER_REPLIED',
+    ];
+    expect([...migrated].sort()).toEqual(
+      codeDecisions()
+        .filter((decision) => !later.includes(decision))
+        .sort(),
+    );
     expect(migrated).toEqual(
       expect.arrayContaining([
         'BACKORDER_RESERVED_NOTICE',

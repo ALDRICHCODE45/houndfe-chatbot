@@ -699,3 +699,49 @@ describe('backorderCheckoutFailure (contract T3 error table)', () => {
     expect(backorderCheckoutFailure('BACKORDER_NOT_FOUND')).toBeNull();
   });
 });
+
+describe('checkout status: payment reminders (audit S25a, additive)', () => {
+  it('reads the top-level paymentDueAt / paymentState next to hold (still a verified status)', () => {
+    const status = normalizeCheckoutStatus({
+      status: 'succeeded',
+      checkout: checkoutResponse,
+      hold: null,
+      paymentDueAt: '2026-12-10T18:30:00.000Z',
+      paymentState: 'RECEIPT_PENDING',
+    });
+    expect(status?.status).toBe('succeeded');
+    expect(status).toMatchObject({
+      paymentDueAt: '2026-12-10T18:30:00.000Z',
+      paymentState: 'RECEIPT_PENDING',
+    });
+  });
+
+  it('a null paymentDueAt is accepted', () => {
+    expect(
+      normalizeCheckoutStatus({
+        status: 'succeeded',
+        checkout: checkoutResponse,
+        paymentDueAt: null,
+        paymentState: 'PENDING',
+      }),
+    ).toMatchObject({ status: 'succeeded', paymentDueAt: null });
+  });
+
+  it('absent fields keep today’s status unchanged', () => {
+    const status = normalizeCheckoutStatus({
+      status: 'succeeded',
+      checkout: checkoutResponse,
+    });
+    expect(status).toEqual({ status: 'succeeded', checkout: checkoutResponse });
+  });
+
+  it('an unknown paymentState does not degrade the status to unverified', () => {
+    const status = normalizeCheckoutStatus({
+      status: 'succeeded',
+      checkout: checkoutResponse,
+      paymentState: 'REFUNDED',
+    });
+    expect(status?.status).toBe('succeeded');
+    expect(status).not.toHaveProperty('paymentState', 'REFUNDED');
+  });
+});

@@ -264,6 +264,24 @@ const saleHold = z.object({
 });
 export type CheckoutSaleHold = z.infer<typeof saleHold>;
 
+/** Audit S25a (backend contract v0.3): the sale's live payment state.
+ *  Precedence upstream: CANCELED > PAID > PARTIALLY_PAID > RECEIPT_PENDING
+ *  > PENDING. A payment reminder is sent only while PENDING. */
+export const SALE_PAYMENT_STATES = [
+  'PENDING',
+  'RECEIPT_PENDING',
+  'PARTIALLY_PAID',
+  'PAID',
+  'CANCELED',
+] as const;
+export type SalePaymentState = (typeof SALE_PAYMENT_STATES)[number];
+/** Additive and tolerant: an unknown state (a later backend) reads as
+ *  absent instead of breaking the whole read. */
+export const salePaymentStateField = z
+  .enum(SALE_PAYMENT_STATES)
+  .optional()
+  .catch(undefined);
+
 const checkoutStatus = z.discriminatedUnion('status', [
   z
     .object({
@@ -271,6 +289,12 @@ const checkoutStatus = z.discriminatedUnion('status', [
       checkout: checkoutResponse,
       // Absent before the backend's pay-in-store deploy.
       hold: saleHold.nullable().optional(),
+      // Audit S25a (additive, top-level next to `hold`): `Sale.paymentDueAt`
+      // (null for sales confirmed before the release or pay in store) and
+      // the live payment state. Absent from older backends; a malformed
+      // value reads as absent.
+      paymentDueAt: instant.nullable().optional().catch(undefined),
+      paymentState: salePaymentStateField,
     })
     .strict(),
   z.object({ status: z.literal('not_observed'), checkout: z.null() }).strict(),
@@ -310,7 +334,7 @@ export function normalizeCheckoutResponse(
 }
 export function normalizeCheckoutStatus(body: unknown): CheckoutStatus | null {
   const parsed = checkoutStatus.safeParse(body);
-  if (parsed.success) return parsed.data;
+  if (parsed.success) return withoutUndefined(parsed.data);
   const recovered = recoveredCheckoutStatus.safeParse(body);
   if (!recovered.success) return null;
   const { saleId, folio, totalCents } = recovered.data.checkout.sale;
@@ -318,6 +342,14 @@ export function normalizeCheckoutStatus(body: unknown): CheckoutStatus | null {
     status: 'succeeded_unverified',
     checkout: { sale: { saleId, folio, totalCents } },
   };
+}
+
+/** A tolerant field that read as absent leaves no `undefined` key behind
+ *  (absent fields keep today's exact status shape). */
+function withoutUndefined<T extends object>(value: T): T {
+  return Object.fromEntries(
+    Object.entries(value).filter(([, member]) => member !== undefined),
+  ) as T;
 }
 
 /** `mismatches[]` of a SHIPPING_QUOTE_MISMATCH error body; `[]` when absent. */

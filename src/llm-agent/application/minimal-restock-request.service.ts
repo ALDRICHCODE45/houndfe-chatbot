@@ -362,6 +362,41 @@ export class MinimalRestockRequestService {
     }
   }
 
+  /**
+   * T22 (S26a): the customer accepted the restock consultation the server
+   * itself offered in its previous options message, so that acceptance IS
+   * the consent: the same canonical preparation runs for exactly the offered
+   * subject and, when it validates, is spent at once (one durable claim, one
+   * route attempt) instead of asking a second consent question.
+   */
+  async registerAccepted(
+    input: MinimalRestockPrepareInput,
+  ): Promise<
+    | { readonly kind: 'handled'; readonly reply: string }
+    | { readonly kind: 'closed'; readonly reason: MinimalRestockClosedReason }
+  > {
+    const prepared = await this.prepare(input);
+    if (prepared.kind === 'closed') return prepared;
+    try {
+      const senderId = input.senderId;
+      const pending = this.pending.get(senderId);
+      const bound = bindRestockInboundEvent(input.inboundEvent, senderId);
+      if (pending === undefined || bound === null)
+        return { kind: 'closed', reason: 'preparation_failed' };
+      // Consume the slot BEFORE awaiting so a concurrent turn cannot re-enter.
+      this.pending.delete(senderId);
+      const result = await this.spend(senderId, pending, bound.event);
+      return {
+        kind: 'handled',
+        reply: result?.reply ?? MINIMAL_RESTOCK_AMBIGUOUS_REPLY,
+      };
+    } catch {
+      return { kind: 'handled', reply: MINIMAL_RESTOCK_AMBIGUOUS_REPLY };
+    } finally {
+      this.gates.touch(input.senderId);
+    }
+  }
+
   async consume(
     input: MinimalRestockConsumeInput,
   ): Promise<MinimalRestockConsumeResult> {

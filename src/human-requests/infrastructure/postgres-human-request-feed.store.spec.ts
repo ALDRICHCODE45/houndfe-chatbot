@@ -25,7 +25,9 @@ import {
   runHumanRequestFeedStoreContract,
   salePickupItem,
   SALE_PICKUP_REVIEW_DECISIONS,
+  PAYMENT_REMINDER_DECISIONS,
   backorderItem,
+  paymentReminderItem,
   staffMessageItem,
   templateItem,
 } from './human-request-feed-store.contract';
@@ -795,6 +797,56 @@ ddescribe('human request feed migration 4300 + store (real PostgreSQL)', () => {
     await truncate();
     migrate('up');
     await expect(since('5600000000000')).resolves.toBe(count5600);
+  });
+
+  it('migration 6100: payment reminder decisions, guarded down', async () => {
+    const store = new PostgresHumanRequestFeedStore(pool);
+    await store.insertDelivery(paymentReminderItem('pay-1'));
+    for (const decision of [
+      ...PAYMENT_REMINDER_DECISIONS,
+      ...BACKORDER_DECISIONS,
+      ...SALE_PICKUP_REVIEW_DECISIONS,
+      ...SALE_PICKUP_DECISIONS,
+      'UNKNOWN_TYPE',
+      'WINDOW_CLOSED',
+      'NO_CONVERSATION',
+      'HUMAN_SESSION',
+    ])
+      await expect(
+        pool.query(
+          `UPDATE human_request_deliveries SET decision = $1 WHERE delivery_id = 'pay-1'`,
+          [decision],
+        ),
+      ).resolves.toBeDefined();
+    await truncate();
+
+    const count6100 = await since('6100000000000');
+    expect(Number(count6100)).toBeGreaterThanOrEqual(1);
+    for (const decision of PAYMENT_REMINDER_DECISIONS) {
+      await store.insertDelivery(paymentReminderItem('pay-2'));
+      await pool.query(
+        `UPDATE human_request_deliveries SET decision = $1 WHERE delivery_id = 'pay-2'`,
+        [decision],
+      );
+      expect(() => migrate('down', count6100)).toThrow(/refusing to roll back/);
+      await expect(since('6100000000000')).resolves.toBe(count6100);
+      await truncate();
+    }
+
+    // A row with a 5600 decision does not block it; the 5600 CHECK is back.
+    await rawInsert('pay-3');
+    await pool.query(
+      `UPDATE human_request_deliveries SET decision = 'TEMPLATE_NOT_APPROVED' WHERE delivery_id = 'pay-3'`,
+    );
+    migrate('down', count6100);
+    await expect(
+      pool.query(
+        `UPDATE human_request_deliveries SET decision = 'PAYMENT_REMINDER' WHERE delivery_id = 'pay-3'`,
+      ),
+    ).rejects.toThrow(/decision_check/);
+    await truncate();
+    migrate('up');
+    await expect(since('6100000000000')).resolves.toBe(count6100);
   });
 
   runHumanRequestFeedStoreContract('postgres', () =>

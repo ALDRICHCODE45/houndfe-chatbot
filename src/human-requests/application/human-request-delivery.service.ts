@@ -4,8 +4,10 @@ import type { HumanRequestsClient } from '../../chatbot-api/domain/chatbot-api.c
 import {
   isBackorderItem,
   isLiveConversationItem,
+  isSalePaymentReminderItem,
   isSalePickupItem,
   isSalePickupType,
+  SALE_PAYMENT_REMINDER_TYPE,
   isScheduledConversationItem,
   normalizeDeliveryOutcome,
   type FeedItem,
@@ -36,6 +38,7 @@ import type {
 import type { SendResult } from '../../whatsapp/domain/whatsapp-sender.port';
 import type { ScheduledConversationHandler } from './scheduled-conversation.service';
 import type { SalePickupHandler } from './sale-pickup-notice.service';
+import type { SalePaymentReminderHandler } from './sale-payment-reminder.service';
 import type {
   BackorderFeedHandler,
   BackorderNoticeButton,
@@ -103,6 +106,10 @@ export interface HumanRequestDeliveryPorts {
    *  module); without it (hand-built harnesses) those items stay the STALE
    *  of T1 (UNKNOWN_TYPE, nothing sent). */
   salePickup?: SalePickupHandler;
+  /** Audit S25a: the `sale.payment_reminder` notices (wired by the module
+   *  with the pickup notices); without it (hand-built harnesses) those
+   *  items are STALE (UNKNOWN_TYPE, nothing sent). */
+  salePaymentReminder?: SalePaymentReminderHandler;
   /** Restock backorder S15/T5: the `backorder.*` notices (domain port
    *  `BackorderFeedHandler`). Without it every backorder item is ACKed STALE
    *  with no customer message. Their notices are never deferred (the backend
@@ -1166,6 +1173,14 @@ export class HumanRequestDeliveryService {
         );
         return { action: 'stale', decision: 'UNKNOWN_TYPE' };
       }
+      if (item.rawType === SALE_PAYMENT_REMINDER_TYPE) {
+        // Audit S25a: a malformed payment reminder cannot be verified, so
+        // nothing is sent. Never log the raw item (conversationRef).
+        this.logger.log(
+          `feed item ${row.deliveryId} ${item.rawType}: malformed payment reminder: STALE`,
+        );
+        return { action: 'stale', decision: 'UNKNOWN_TYPE' };
+      }
       this.logger.warn(
         `feed item ${row.deliveryId} of unknown type ${sanitizeErrorText(item.rawType)}: STALE`,
       );
@@ -1241,6 +1256,22 @@ export class HumanRequestDeliveryService {
         `feed item ${row.deliveryId} ${item.type}: pay in store notices are not enabled: STALE`,
       );
       return { action: 'stale', decision: 'UNKNOWN_TYPE' };
+    }
+
+    if (isSalePaymentReminderItem(item)) {
+      if (this.ports.salePaymentReminder === undefined) {
+        this.logger.log(
+          `feed item ${row.deliveryId} ${item.type}: no payment reminder handler wired: STALE`,
+        );
+        return { action: 'stale', decision: 'UNKNOWN_TYPE' };
+      }
+      const planned = await this.ports.salePaymentReminder.plan(row, item);
+      // Like the pickup notices (the backend refuses DEFERRED_*): a HUMAN
+      // chat is an immediate STALE (HUMAN_SESSION), a closed window at send
+      // time is STALE.
+      return planned.action === 'send'
+        ? { ...planned, cancellation: true }
+        : planned;
     }
 
     if (item.type === 'request.answered') {
