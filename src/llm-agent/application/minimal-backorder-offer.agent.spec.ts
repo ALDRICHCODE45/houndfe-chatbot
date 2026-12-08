@@ -5,7 +5,9 @@ import type {
   BackorderBot,
   BackorderClient,
 } from '../../backorders/domain/backorder';
+import { backorderOfferButtons } from '../../backorders/domain/backorder-offer';
 import type { ChatbotApiClient } from '../../chatbot-api/domain/chatbot-api.client';
+import { ChatbotApiError } from '../../chatbot-api/domain/errors';
 import { ConversationGates } from '../../conversation-gates/application/conversation-gates';
 import { InMemoryConversationGateStore } from '../../conversation-gates/infrastructure/in-memory-conversation-gate.store';
 import type { GenerateTextFn } from '../infrastructure/generate-text.provider';
@@ -72,6 +74,11 @@ function world() {
   const createBackorder = jest.fn((input: { quantity: number }) =>
     Promise.resolve({ created: true, backorder: backorder(input.quantity) }),
   );
+  const team = {
+    askTeam: jest.fn(() =>
+      Promise.resolve({ kind: 'registered' as const, requestId: 'req-1' }),
+    ),
+  };
   const backorders = {
     createBackorder,
     getBackorder: jest.fn(),
@@ -116,6 +123,7 @@ function world() {
       backorders,
       chatbotApi: api as unknown as ChatbotApiClient,
       gates: new BackorderGates(gates),
+      team,
       clock: () => T0,
     });
     const agent = new MinimalCatalogAgentService(
@@ -145,6 +153,7 @@ function world() {
     boot,
     createBackorder,
     backorders,
+    team,
     modelCalls: () => seen.length,
     say: (
       p: ReturnType<typeof boot>,
@@ -306,5 +315,86 @@ describe('the offer and the S8 cancel share the turn', () => {
       reply: scheduled(2),
     });
     expect(w.backorders.listBackorders).not.toHaveBeenCalled();
+  });
+});
+
+describe('T26 (S32): a failed schedule is not a dead end', () => {
+  const FAILED_TU =
+    'Tuve un problema para apartarlo; ya avisé al equipo y te escriben por aquí. Si quieres, intenta de nuevo con *Sí, apártamelo*.';
+
+  it('403: tú copy with the offer buttons, one team request, and the next yes schedules', async () => {
+    const w = world();
+    w.createBackorder.mockRejectedValueOnce(
+      new ChatbotApiError('x', 403, { error: 'Forbidden' }, 'Forbidden'),
+    );
+    await w.service.arm(OFFER);
+    const failed = await w.say(w, 'si, apartamelo.');
+    expect(failed).toEqual({
+      kind: 'handled',
+      reply: FAILED_TU,
+      interactive: {
+        type: 'buttons',
+        buttons: backorderOfferButtons(DECISION),
+      },
+    });
+    expect(w.team.askTeam).toHaveBeenCalledTimes(1);
+    const again = await w.say(w, 'SÍ', SCHEDULE);
+    expect(again).toMatchObject({ kind: 'handled' });
+    expect(w.createBackorder).toHaveBeenCalledTimes(2);
+    expect(w.team.askTeam).toHaveBeenCalledTimes(1);
+    expect(w.modelCalls()).toBe(0);
+  });
+
+  it.each([
+    ['503', 503, null],
+    ['429', 429, null],
+    ['409 IDEMPOTENCY_KEY_IN_FLIGHT', 409, 'IDEMPOTENCY_KEY_IN_FLIGHT'],
+  ])(
+    'a retryable %s still answers the retry copy, tells no one, and keeps the offer',
+    async (_l, status, code) => {
+      const w = world();
+      w.createBackorder.mockRejectedValueOnce(
+        new ChatbotApiError('x', status, { error: code }, code),
+      );
+      await w.service.arm(OFFER);
+      await expect(w.say(w, 'sí')).resolves.toEqual({
+        kind: 'handled',
+        reply:
+          'No pude agendar su pedido en este momento. Intente de nuevo en unos minutos.',
+      });
+      expect(w.team.askTeam).not.toHaveBeenCalled();
+      await expect(w.say(w, 'sí')).resolves.toEqual({
+        kind: 'handled',
+        reply: scheduled(2),
+      });
+    },
+  );
+
+  it.each(['si, apartamelo.', 'Sí, apártamelo', 'apártalo por favor'])(
+    'no offer and nothing reserved: «%s» asks what to set aside, never the model',
+    async (text) => {
+      const w = world();
+      await expect(w.say(w, text)).resolves.toEqual({
+        kind: 'handled',
+        reply: '¿Qué producto quieres que te aparte?',
+      });
+      expect(w.modelCalls()).toBe(0);
+      expect(w.createBackorder).not.toHaveBeenCalled();
+    },
+  );
+
+  it('a bare «sí» with no offer still goes to the model, as before', async () => {
+    const w = world();
+    await expect(w.say(w, 'sí')).resolves.toMatchObject({
+      reply: 'Respuesta del modelo.',
+    });
+    expect(w.modelCalls()).toBe(1);
+  });
+
+  it('a sentence that only contains «aparte» is not a set-aside request', async () => {
+    const w = world();
+    await expect(
+      w.say(w, 'aparte de croquetas, tienen arena para gato'),
+    ).resolves.toMatchObject({ reply: 'Respuesta del modelo.' });
   });
 });

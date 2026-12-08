@@ -2,7 +2,10 @@ import {
   ChatbotApiError,
   UpstreamError,
 } from '../../chatbot-api/domain/errors';
-import { BackorderOfferRegistry } from '../../backorders/domain/backorder-offer';
+import {
+  BackorderOfferRegistry,
+  backorderOfferButtons,
+} from '../../backorders/domain/backorder-offer';
 import type {
   BackorderBot,
   BackorderClient,
@@ -96,6 +99,11 @@ function world(
       },
     ),
   };
+  const team = {
+    askTeam: jest
+      .fn()
+      .mockResolvedValue({ kind: 'registered', requestId: 'req-1' }),
+  };
   const profiles = {
     cached: jest.fn(() => options.profile ?? null),
     load: jest.fn(() => Promise.resolve(options.profile ?? null)),
@@ -108,6 +116,7 @@ function world(
       chatbotApi: api,
       gates: new BackorderGates(gates),
       profiles: profiles as never,
+      team,
       clock,
     });
     return { gates, service };
@@ -129,6 +138,7 @@ function world(
     store,
     client,
     api,
+    team,
     profiles,
     turn: (input: { text: string; interactiveReplyId?: string }) =>
       turn(first, input),
@@ -143,6 +153,14 @@ function world(
     },
   };
 }
+
+/** T26 (S32): a non-retryable failure keeps the offer and tells the team. */
+const FAILED_TEAM_TURN = {
+  kind: 'reply',
+  reply:
+    'Tuve un problema para apartarlo; ya avisé al equipo y le escriben por aquí. Si quiere, intente de nuevo con *Sí, apártamelo*.',
+  interactive: { type: 'buttons', buttons: backorderOfferButtons(DECISION) },
+};
 
 const SCHEDULED_REPLY =
   'Listo, quedó agendado su pedido *BO-000012*:\n• Croquetas Adulto 18 kg\n   2 × $1,149.00 = *$2,298.00*\n\nLe aviso en cuanto llegue (aprox. el 26 de noviembre); no paga nada hasta entonces.';
@@ -229,6 +247,9 @@ describe('accepting the offer with a stated count (S1, S14)', () => {
     ],
     ['a bare yes', { text: 'sí' }],
     ['a polite yes', { text: 'Sí, por favor' }],
+    // T26 (S32): the button title typed out is a yes to the offer too.
+    ['a typed «si, apartamelo.»', { text: 'si, apartamelo.' }],
+    ['a typed «Apártamelo por favor»', { text: 'Apártamelo por favor' }],
   ])('%s schedules the stated count and confirms it', async (_label, input) => {
     const w = world();
     await w.arm(2);
@@ -585,17 +606,36 @@ describe('the customer of the backorder', () => {
     },
   );
 
-  it('a shared phone is never guessed: honest failure, no request', async () => {
+  it('a shared phone is never guessed: the team is told, no request, the offer stays', async () => {
     const w = world({
       customer: { ...notFound, status: 'ambiguous' },
       profile: { preferredName: 'Rosa' },
     });
     await w.arm(2);
+    await expect(w.turn({ text: 'sí' })).resolves.toEqual(FAILED_TEAM_TURN);
+    expect(w.client.createBackorder).not.toHaveBeenCalled();
+    expect(w.team.askTeam).toHaveBeenCalledTimes(1);
+    // Resolved by the team meanwhile: the same offer schedules now.
+    w.api.getCustomerCheckoutContext.mockResolvedValue({
+      status: 'unique',
+      customer: { customerId: CUSTOMER, firstName: 'Rosa', lastName: null },
+      addresses: [],
+      nextAfterAddressId: null,
+    });
     await expect(w.turn({ text: 'sí' })).resolves.toEqual({
       kind: 'reply',
-      reply: 'No pude agendar su pedido por ahora.',
+      reply: SCHEDULED_REPLY,
     });
-    expect(w.client.createBackorder).not.toHaveBeenCalled();
+  });
+
+  it('a malformed customer lookup tells the team and keeps the offer', async () => {
+    const w = world({ customer: { nope: true } });
+    await w.arm(2);
+    await expect(w.turn({ text: 'sí' })).resolves.toEqual(FAILED_TEAM_TURN);
+    expect(w.team.askTeam).toHaveBeenCalledTimes(1);
+    await expect(
+      w.store.get(SENDER, 'backorder_offer'),
+    ).resolves.not.toBeNull();
   });
 
   it('a failed customer lookup is retryable and keeps the offer', async () => {
@@ -626,11 +666,9 @@ describe('the customer of the backorder', () => {
       senderId: 'whatsapp:+1555',
       text: 'sí',
     });
-    expect(result).toEqual({
-      kind: 'reply',
-      reply: 'No pude agendar su pedido por ahora.',
-    });
+    expect(result).toEqual(FAILED_TEAM_TURN);
     expect(w.client.createBackorder).not.toHaveBeenCalled();
+    expect(w.service.gates.offers.read('whatsapp:+1555')).not.toBeNull();
   });
 });
 
@@ -736,21 +774,100 @@ describe('what the backend answers', () => {
     ['403 missing scope', apiError(403, null)],
     ['409 CUSTOMER_PHONE_AMBIGUOUS', apiError(409, 'CUSTOMER_PHONE_AMBIGUOUS')],
   ])(
-    '%s: an honest short message with no promise, the offer is spent',
+    '%s: the team is told once, the offer stays and a later yes replays the same request',
     async (_label, failure) => {
       const w = world();
-      w.client.createBackorder.mockRejectedValue(failure);
+      w.client.createBackorder.mockRejectedValueOnce(failure);
       await w.arm(2);
       const result = await w.turn({ text: 'sí' });
-      expect(result).toEqual({
-        kind: 'reply',
-        reply: 'No pude agendar su pedido por ahora.',
-      });
-      expect(JSON.stringify(result)).not.toMatch(/aviso|llegue/i);
-      await expect(w.turn({ text: 'sí' })).resolves.toBeNull();
-      expect(w.client.createBackorder).toHaveBeenCalledTimes(1);
+      expect(result).toEqual(FAILED_TEAM_TURN);
+      expect(JSON.stringify(result)).not.toMatch(/llegue/i);
+      expect(w.team.askTeam).toHaveBeenCalledTimes(1);
+      const [asked] = w.team.askTeam.mock.calls[0] as [
+        { senderId: string; question: string; summary: string },
+      ];
+      expect(asked).toMatchObject({ senderId: SENDER, productIds: [PRODUCT] });
+      expect(asked.question).toContain('Croquetas Adulto 18 kg');
+      expect(asked.question).toContain(DECISION);
+      expect(asked.summary).toMatch(/pedido por reposición/);
+      // The tapped button works again: it replays the very same body.
+      await expect(
+        w.turn({ text: 'SÍ', interactiveReplyId: SCHEDULE }),
+      ).resolves.toEqual({ kind: 'reply', reply: SCHEDULED_REPLY });
+      const [first, second] = w.client.createBackorder.mock.calls;
+      expect(second).toEqual(first);
+      expect(w.team.askTeam).toHaveBeenCalledTimes(1);
     },
   );
+
+  it('the re-armed offer survives a restart', async () => {
+    const w = world();
+    w.client.createBackorder.mockRejectedValueOnce(apiError(403, 'Forbidden'));
+    await w.arm(2);
+    await w.turn({ text: 'sí' });
+    const restarted = w.boot();
+    await expect(w.turnOn(restarted, { text: 'sí' })).resolves.toEqual({
+      kind: 'reply',
+      reply: SCHEDULED_REPLY,
+    });
+  });
+
+  it('a repeated failure of the same offer never sends a second team request (also after a restart)', async () => {
+    const w = world();
+    w.client.createBackorder.mockRejectedValue(apiError(403, 'Forbidden'));
+    await w.arm(2);
+    await expect(w.turn({ text: 'sí' })).resolves.toEqual(FAILED_TEAM_TURN);
+    await expect(w.turn({ text: 'sí' })).resolves.toEqual(FAILED_TEAM_TURN);
+    const restarted = w.boot();
+    await expect(w.turnOn(restarted, { text: 'sí' })).resolves.toEqual(
+      FAILED_TEAM_TURN,
+    );
+    expect(w.client.createBackorder).toHaveBeenCalledTimes(3);
+    expect(w.team.askTeam).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['throws', () => Promise.reject(new Error('down'))],
+    [
+      'answers failed',
+      () => Promise.resolve({ kind: 'failed', reason: 'invalid_envelope' }),
+    ],
+  ])(
+    'the team intake %s: the customer still gets the reply, it is logged, and the next failure tries again',
+    async (_label, outcome) => {
+      const w = world();
+      const warn = jest
+        .spyOn(
+          (w.service as unknown as { logger: { warn: () => void } }).logger,
+          'warn',
+        )
+        .mockImplementation(() => undefined);
+      w.client.createBackorder.mockRejectedValue(apiError(403, 'Forbidden'));
+      w.team.askTeam.mockImplementationOnce(outcome);
+      await w.arm(2);
+      await expect(w.turn({ text: 'sí' })).resolves.toEqual(FAILED_TEAM_TURN);
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining('status=403 code=Forbidden'),
+      );
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining('backorder team request failed'),
+      );
+      await expect(w.turn({ text: 'sí' })).resolves.toEqual(FAILED_TEAM_TURN);
+      expect(w.team.askTeam).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it('a retryable failure never tells the team (unchanged retry copy, no buttons)', async () => {
+    const w = world();
+    w.client.createBackorder.mockRejectedValueOnce(apiError(503, null));
+    await w.arm(2);
+    await expect(w.turn({ text: 'sí' })).resolves.toEqual({
+      kind: 'reply',
+      reply:
+        'No pude agendar su pedido en este momento. Intente de nuevo en unos minutos.',
+    });
+    expect(w.team.askTeam).not.toHaveBeenCalled();
+  });
 
   it('logs the status and the error code of a failure, never the body', async () => {
     const w = world();
@@ -897,16 +1014,13 @@ describe('L11 note 1: 409 IDEMPOTENCY_KEY_CONFLICT recovers the backorder the fi
       'one scheduled before this offer was made',
       [backorder({ scheduledAt: new Date(T0 - 60_000).toISOString() })],
     ],
-  ])('is still «No pude agendar» when %s', async (_label, listed) => {
+  ])('is a failure the team hears about when %s', async (_label, listed) => {
     const w = world();
     w.client.createBackorder.mockRejectedValue(conflict());
     w.client.listBackorders.mockResolvedValue(listed);
     await w.arm(2);
-    await expect(w.turn({ text: 'sí' })).resolves.toEqual({
-      kind: 'reply',
-      reply: 'No pude agendar su pedido por ahora.',
-    });
-    await expect(w.turn({ text: 'sí' })).resolves.toBeNull();
+    await expect(w.turn({ text: 'sí' })).resolves.toEqual(FAILED_TEAM_TURN);
+    expect(w.team.askTeam).toHaveBeenCalledTimes(1);
   });
 
   it('a failing lookup keeps the offer for a retry', async () => {

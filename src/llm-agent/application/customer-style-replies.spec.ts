@@ -64,6 +64,8 @@ import {
   BACKORDER_CANCEL_FAILED_REPLY,
   BACKORDER_CANCEL_PICK_PROMPT,
   BACKORDER_FAILED_REPLY,
+  BACKORDER_FAILED_TEAM_REPLY,
+  BACKORDER_SET_ASIDE_WHAT_REPLY,
   BACKORDER_RETRY_REPLY,
   BACKORDER_STATUS_FAILED_REPLY,
   backorderAvailableNowReply,
@@ -524,6 +526,8 @@ const REPLIES: Record<string, string> = {
   backorderAskName: BACKORDER_ASK_NAME_REPLY,
   backorderRetry: BACKORDER_RETRY_REPLY,
   backorderFailed: BACKORDER_FAILED_REPLY,
+  backorderFailedTeam: BACKORDER_FAILED_TEAM_REPLY,
+  backorderSetAsideWhat: BACKORDER_SET_ASIDE_WHAT_REPLY,
   backorderScheduled: backorderScheduledReply(
     {
       folio: 'BO-000012',

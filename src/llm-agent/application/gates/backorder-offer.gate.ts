@@ -43,6 +43,11 @@ export interface BackorderOfferState extends BackorderOfferData {
   readonly quantity: number | null;
   /** The customer mode of the first request; `null` until one was built. */
   readonly customer: BackorderCustomerInput | null;
+  /**
+   * T26 (S32): the team was already told this offer could not be scheduled;
+   * a repeated failure of the same offer never asks them again.
+   */
+  readonly teamNotified?: true;
   readonly expiresAt: number;
 }
 
@@ -71,6 +76,8 @@ const payloadSchema = z.strictObject({
   quantity: z.number().int().min(1).max(BACKORDER_QUANTITY_MAX).nullable(),
   // Absent in rows written before the retry stage existed.
   customer: customerSchema.nullable().optional(),
+  // T26: absent until a failure told the team.
+  teamNotified: z.literal(true).optional(),
 });
 
 /**
@@ -103,6 +110,7 @@ export class DurableBackorderOffer {
                 ...(offer.customer === null
                   ? {}
                   : { customer: offer.customer }),
+                ...(offer.teamNotified === true ? { teamNotified: true } : {}),
               },
               expiresAt: offer.expiresAt,
             };

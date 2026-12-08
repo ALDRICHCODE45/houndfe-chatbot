@@ -219,8 +219,10 @@ import { MinimalBackorderConfirmService } from './minimal-backorder-confirm.serv
 import type { BackorderBot } from '../../backorders/domain/backorder';
 import {
   BACKORDER_CONFIRM_FAILED_REPLY,
+  BACKORDER_SET_ASIDE_WHAT_REPLY,
   backorderAddedReply,
 } from '../domain/backorder-copy';
+import { isSetAsideRequest } from '../domain/backorder-set-aside';
 import { MinimalBackorderOfferService } from './minimal-backorder-offer.service';
 import {
   minimalCheckoutReply,
@@ -2134,6 +2136,15 @@ export class MinimalCatalogAgentService
         const answered = await this.answerBackorderConfirm(input);
         if (answered !== null) return answered;
       }
+      // T26 (S32): «sí, apártamelo» with no offer and nothing reserved.
+      if (
+        this.backorder !== undefined &&
+        pick === undefined &&
+        input.interactiveReplyId === undefined
+      ) {
+        const asked = this.askWhatToSetAside(input);
+        if (asked !== null) return asked;
+      }
       // T4c-2b Q2: a message naming a local pet blocked as ambiguous asks
       // which backend pet it is first (see askAmbiguousPet).
       if (pick === undefined && input.interactiveReplyId === undefined) {
@@ -3117,8 +3128,41 @@ export class MinimalCatalogAgentService
     }
     if (turn === null) return null;
     this.order?.dismiss(input.senderId);
+    const style = this.customerStyle(input.senderId, input.text);
     const reply = applyCustomerStyle(
       turn.kind === 'stale' ? STALE_BUTTON_FALLBACK : turn.reply,
+      style,
+    );
+    this.recordTurn(
+      input.senderId,
+      [
+        { role: 'user', content: input.text },
+        { role: 'assistant', content: reply },
+      ],
+      [],
+    );
+    // T26 (S32): a failure that kept the offer sends its buttons again.
+    return turn.kind === 'reply' && turn.interactive !== undefined
+      ? this.decision({
+          reply,
+          interactive: styleInteractivePrompt(turn.interactive, style),
+        })
+      : this.decision({ reply });
+  }
+
+  /**
+   * T26 (S32): «sí, apártamelo» that nothing above owned (no armed offer, no
+   * RESERVED backorder to confirm) asks what to set aside, without the model:
+   * read as a checkout command it got «Tu carrito está vacío…».
+   */
+  private askWhatToSetAside(input: {
+    senderId: string;
+    text: string;
+  }): MinimalCatalogAgentDecision | null {
+    if (!isSetAsideRequest(input.text)) return null;
+    this.order?.dismiss(input.senderId);
+    const reply = applyCustomerStyle(
+      BACKORDER_SET_ASIDE_WHAT_REPLY,
       this.customerStyle(input.senderId, input.text),
     );
     this.recordTurn(

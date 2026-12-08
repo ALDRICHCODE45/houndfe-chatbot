@@ -26,6 +26,15 @@ export const BACKORDER_RETRY_REPLY =
   'No pude agendar su pedido en este momento. Intente de nuevo en unos minutos.';
 /** Nothing could be scheduled, and the same request would fail again. */
 export const BACKORDER_FAILED_REPLY = 'No pude agendar su pedido por ahora.';
+/**
+ * T26 (S32): a schedule that failed in a way a retry would not fix. The offer
+ * stays open (its buttons go with this reply) and the team was told.
+ */
+export const BACKORDER_FAILED_TEAM_REPLY =
+  'Tuve un problema para apartarlo; ya avisé al equipo y le escriben por aquí. Si quiere, intente de nuevo con *Sí, apártamelo*.';
+/** T26 (S32): «sí, apártamelo» with no offer and nothing reserved. */
+export const BACKORDER_SET_ASIDE_WHAT_REPLY =
+  '¿Qué producto quiere que le aparte?';
 
 const MONTHS = [
   'enero',
