@@ -10,8 +10,8 @@ Owner request 2026-12-08 after the live audit (audit-fixes.md L43-L44). The mode
 - S6. Restock and expiration team requests carry the customer link and details (audit-fixes S24/S28, T20): the POS no longer shows «Cliente sin vincular» / «El bot no dejó más detalles» for bot requests.
 
 ## Tasks
-- T1 [S4] Hijack fixes in deterministic routes. Route: gentle-ai-worker (worktree, parallel with T2). Commit: —
-- T2 [S1, S2] Customer state snapshot per turn + read tools (backorders, placed orders, restock requests). Route: gentle-ai-worker (worktree, parallel with T1). Commit: —
+- T1 [S4] Hijack fixes in deterministic routes. Route: gentle-ai-worker (worktree, parallel with T2). Commit: 1d43ed0d
+- T2 [S1, S2] Customer state snapshot per turn + read tools (backorders, placed orders, restock requests). Route: gentle-ai-worker (worktree, parallel with T1). Commit: e90b4b59
 - T3 [S1, S3] Action tools. Route: gentle-ai-worker (after T2). Commit: —
 - T4 [S1, S5] Paraphrase corpus tests + on-demand live eval. Route: gentle-ai-worker (after T3). Commit: —
 - T5 [S6] Customer link on restock/expiration requests (audit-fixes T20). Route: gentle-ai-worker. Commit: —
@@ -20,3 +20,4 @@ Owner request 2026-12-08 after the live audit (audit-fixes.md L43-L44). The mode
 - L1 (2026-12-08, owner verbatim): «Este tipo de cosas ya no deberian de pasar hermano, hay que hacer una auditoria exahustiva de todo esto porque no quiero que este chatbot sea un chatbot de comandos y que solo entienda pocas palabras para ciertas cosas, es importantisimo la experiencia de usuario aqui, es lo mas importante de esto diria yo, antes de seguir avanzando.. hay que revisar todo esto, platicar la mejor forma de resolverlo, hacer las correcciones necesarias y seguir.» Full live example in audit-fixes.md L43.
 - L2 (2026-12-08): audit findings in audit-fixes.md L44 (routes D1-D17, gaps, hijacks).
 - L3 (2026-12-08): owner decisions: approach «Modelo entiende + herramientas»; start «Las dos en paralelo» (hijacks + context/reads); eval «Sí, a demanda»; corpus «No, inventá frases realistas».
+- L4 (2026-12-08): T2 e90b4b59 (CustomerStateReader: backorders WAITING/RESERVED + open placed orders from order history + local restock records + pending offer → redacted summary in runTurn + CUSTOMER_STATE_RULE; getMyOrders tool with server-owned reply reusing backorderStatusReply; ~280 tokens/turn typical, ≤~700 at cap; +2 backend GETs per model turn). Missing backend data: delivery ETA/carrier/tracking for placed orders, pay-in-store hold deadline, restock answered-vs-pending. T1 1d43ed0d (forget-data confirmation in memory, 10 min TTL, fails closed; backorder offer held instead of spent, yes+count; generic wording needs exactly 1 active backorder and no placed order in play incl. order history PENDING/SHIPPED; wider status vocabulary; «atienden» needs cita/llamada; in-review text only about that order). Owner-agent decision: forget-data pending not durable (no migration). Merged into main.
