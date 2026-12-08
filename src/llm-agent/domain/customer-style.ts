@@ -432,6 +432,16 @@ const TU_PHRASES: ReadonlyArray<readonly [string, string]> = [
   ['Se lo tenemos apartado', 'Te lo tenemos apartado'],
   ['se lo tenemos apartado', 'te lo tenemos apartado'],
   ['Le aviso en cuanto llegue', 'Te aviso en cuanto llegue'],
+  // natural-language T2 (S1/S2): the getMyOrders status answer.
+  ['no tiene pedidos apartados', 'no tienes pedidos apartados'],
+  ['¿En qué le puedo ayudar?', '¿En qué te puedo ayudar?'],
+  ['consultar sus pedidos', 'consultar tus pedidos'],
+  ['todos sus pedidos', 'todos tus pedidos'],
+  ['tiene un pago parcial', 'tienes un pago parcial'],
+  [
+    'le aviso en cuanto el equipo responda',
+    'te aviso en cuanto el equipo responda',
+  ],
   // Shipping support phase 2 S3: the registered SHIPPING_CHARGE review.
   [
     'Le escribo por aquí en cuanto esté listo.',

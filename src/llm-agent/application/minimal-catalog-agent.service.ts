@@ -146,6 +146,14 @@ import {
   type GenerateTextFn,
 } from '../infrastructure/generate-text.provider';
 import { AppointmentContextReader } from './appointment-context.reader';
+import { CustomerStateReader } from './customer-state.reader';
+import {
+  CUSTOMER_STATE_RULE,
+  customerStateContext,
+  myOrdersReply,
+  type CustomerState,
+  type PendingBackorderOffer,
+} from '../domain/customer-state';
 import { CostGuardService } from './cost-guard.service';
 import {
   budgetTeamSummary,
@@ -968,6 +976,24 @@ type RestockRun = {
 };
 
 type ExpirationReply = { attempted: boolean; value: string | null };
+
+/**
+ * natural-language T2 (S1/S2): the customer state read once for this run
+ * (snapshot and getMyOrders share it) and the server-owned status answer.
+ */
+type CustomerStateRun = { state: CustomerState; value: string | null };
+
+/** T2: with getMyOrders, the order status is no longer «say there is none». */
+const REORDER_STATUS_TAIL =
+  'si no hay ninguno, dígalo y ofrezca ayudarle a armar su compra.';
+const REORDER_STATUS_TAIL_WITH_STATE =
+  'para el estado de sus pedidos, apartados, pagos o entregas llame getMyOrders.';
+/** T2: askTeam still never serves orders or payments, getMyOrders does. */
+const ASK_TEAM_PAYMENTS_TAIL =
+  'pedidos ni pagos (cómo pagar, datos de transferencia, CLABE, cuenta o banco).';
+const ASK_TEAM_PAYMENTS_TAIL_WITH_STATE =
+  'pedidos ni pagos (cómo pagar, datos de transferencia, CLABE, cuenta o banco); ' +
+  'el estado de sus pedidos, apartados y pagos lo responde getMyOrders.';
 type PaymentRun = { attempted: boolean; value: MinimalPaymentReply | null };
 /**
  * T2 H2: one branch read per run. `read` is the client's getBranch (the run
@@ -1810,6 +1836,13 @@ export class MinimalCatalogAgentService
       AppointmentContextReader,
       'contextFor'
     >,
+    // natural-language T2 (S1/S2): the customer's open state (backorders,
+    // placed orders, restock requests) as per-turn context and the
+    // getMyOrders tool; optional only as a test seam (without it the prompt
+    // and the tools are unchanged).
+    @Optional()
+    @Inject(CustomerStateReader)
+    private readonly customerState?: Pick<CustomerStateReader, 'read'>,
   ) {
     const llm = config.get<{
       model: string;
@@ -3994,6 +4027,19 @@ export class MinimalCatalogAgentService
     // reader never throws), so the prompt is then byte-identical.
     const appointmentContext =
       (await this.appointments?.contextFor(input.senderId)) ?? '';
+    // natural-language T2: read once per model turn (never on the
+    // deterministic routes); a failed part is omitted, never a failed turn.
+    const stateRun: CustomerStateRun | null =
+      this.customerState === undefined
+        ? null
+        : { state: await this.readCustomerState(input.senderId), value: null };
+    const customerStateSection =
+      stateRun === null
+        ? ''
+        : customerStateContext(
+            stateRun.state,
+            this.pendingBackorderOffer(input.senderId),
+          ) + CUSTOMER_STATE_RULE;
     // T4c-2a P2: asked only with 2+ known pets, pets loaded this turn, and
     // no pet already chosen for this request.
     const petChoiceRun: PetChoiceRun | null =
@@ -4109,7 +4155,12 @@ export class MinimalCatalogAgentService
         'No convierta un ajuste en una cantidad absoluta ni repita el ajuste tras un fallo. ' +
         'Consulte getCart si necesita recuperar o aclarar qué renglón se modifica, especialmente tras un reinicio. Nunca elija una presentación ni una cantidad por su cuenta; pregunte si faltan. ' +
         CART_VARIANT_GUIDANCE +
-        REORDER_INSTRUCTIONS_FRAGMENT +
+        (stateRun === null
+          ? REORDER_INSTRUCTIONS_FRAGMENT
+          : REORDER_INSTRUCTIONS_FRAGMENT.replace(
+              REORDER_STATUS_TAIL,
+              REORDER_STATUS_TAIL_WITH_STATE,
+            )) +
         (this.pets === undefined ? '' : REORDER_PET_INSTRUCTIONS_FRAGMENT) +
         ' ' +
         'No envíe precios ni senderId: la aplicación los obtiene y confirma el resultado. Si getCart no logra verificar el carrito, no suponga que está vacío. ' +
@@ -4142,7 +4193,14 @@ export class MinimalCatalogAgentService
         SYSTEM_PROMPT +
         '\n\n' +
         cartInstructions +
-        (askTeamRun === null ? '' : ASK_TEAM_INSTRUCTIONS_FRAGMENT) +
+        (askTeamRun === null
+          ? ''
+          : stateRun === null
+            ? ASK_TEAM_INSTRUCTIONS_FRAGMENT
+            : ASK_TEAM_INSTRUCTIONS_FRAGMENT.replace(
+                ASK_TEAM_PAYMENTS_TAIL,
+                ASK_TEAM_PAYMENTS_TAIL_WITH_STATE,
+              )) +
         (paymentRun === null ? '' : PAYMENT_INSTRUCTIONS_FRAGMENT) +
         (storeInfoRun === null
           ? ''
@@ -4155,6 +4213,7 @@ export class MinimalCatalogAgentService
         (chosenPet === undefined ? '' : `\n${chosenPet}`) +
         restockOfferContext +
         appointmentContext +
+        customerStateSection +
         '\n\n' +
         customerStyleDirective(style),
       messages: [
@@ -4189,6 +4248,7 @@ export class MinimalCatalogAgentService
         }),
         ...this.petChoiceTools(input, petChoiceRun, memoryRun, styled, traceId),
         ...this.askTeamTools(input, askTeamRun, traceId),
+        ...this.customerStateTools(stateRun, traceId),
         ...this.paymentTools(input, paymentRun, traceId),
         ...this.storeInfoTools(
           storeInfoRun,
@@ -4330,6 +4390,12 @@ export class MinimalCatalogAgentService
     if (teamReply !== null) {
       // S6: the server-owned create outcome; model text never claims it.
       return finish({ decision: { reply: styled(teamReply) } });
+    }
+    const stateReply = stateRun?.value ?? null;
+    if (stateReply !== null) {
+      // natural-language T2: the live status in the deterministic copy;
+      // model text never states an order status of its own.
+      return finish({ decision: { reply: styled(stateReply) } });
     }
     // T4c-2b Q3: a statement naming a diminutive («mi perrito Brunito…»)
     // of a known, just-forgotten or (K3) archived pet asks before any write;
@@ -5073,6 +5139,74 @@ export class MinimalCatalogAgentService
       this.pets?.promptLines(senderId) ?? null,
     ].filter((line): line is string => line !== null);
     return `\n\n${[PET_MEMORY_INSTRUCTIONS, ...known].join('\n')}`;
+  }
+
+  /**
+   * natural-language T2 (S2): the customer state of this run. The reader
+   * never throws; a foreign implementation that does reads as all unknown.
+   */
+  private async readCustomerState(senderId: string): Promise<CustomerState> {
+    try {
+      return await this.customerState!.read(senderId);
+    } catch {
+      this.logger.warn('customer state not read');
+      return {
+        readAt: new Date(),
+        backorders: null,
+        orders: null,
+        restockRequests: null,
+      };
+    }
+  }
+
+  /** T2: the live backorder offer waiting for an answer, or `null`. */
+  private pendingBackorderOffer(
+    senderId: string,
+  ): PendingBackorderOffer | null {
+    try {
+      const offer = this.backorder?.gates.offers.read(senderId) ?? null;
+      return offer === null
+        ? null
+        : { productName: offer.productName, estimatedAt: offer.estimatedAt };
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * natural-language T2 (S1/S2): getMyOrders answers the customer's own
+   * backorders, placed orders (payment and delivery) and open restock
+   * requests from this run's live read, in the deterministic status copy.
+   * The reply is server-owned (like askTeam): the model only decides to ask.
+   */
+  private customerStateTools(
+    run: CustomerStateRun | null,
+    traceId: string,
+  ): ToolSet {
+    if (run === null) return {};
+    return {
+      getMyOrders: tool({
+        description:
+          'Consulta el estado real de los pedidos de este cliente (por su ' +
+          'número de WhatsApp): pedidos apartados o por reposición, pedidos ' +
+          'registrados con su pago y entrega, y consultas de reposición ' +
+          'abiertas. La aplicación le responde el estado al cliente. No ' +
+          'acepta argumentos.',
+        inputSchema: z.strictObject({}),
+        execute: () => {
+          run.value ??= myOrdersReply(run.state);
+          traceLog(
+            this.logger,
+            `minimal_catalog tool getMyOrders trace=${traceId}`,
+          );
+          return Promise.resolve({
+            ok: true as const,
+            presentedByApplication: true as const,
+            answer: run.value,
+          });
+        },
+      }),
+    };
   }
 
   /** S1: the model tool that remembers facts the customer gave about a pet. */
