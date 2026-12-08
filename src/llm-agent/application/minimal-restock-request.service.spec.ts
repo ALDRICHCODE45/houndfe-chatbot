@@ -3,6 +3,7 @@ import { CatalogSession } from '../../conversation/domain/catalog-references';
 import * as preflight from '../../human-decisions/application/restock-request-preflight';
 import {
   MINIMAL_RESTOCK_AMBIGUOUS_REPLY,
+  MINIMAL_RESTOCK_CLARIFY_REPLY,
   MINIMAL_RESTOCK_PENDING_TTL_MS,
   MinimalRestockRequestService,
 } from './minimal-restock-request.service';
@@ -1117,6 +1118,65 @@ describe('MinimalRestockRequestService', () => {
         ),
       ).resolves.toEqual(CONFIRMED);
       expect(r.intake()).toMatchObject({ requestedQuantity: 2 });
+    });
+
+    // T24 (S30): an affirmative carrying a quantity is the consent itself.
+    it.each<[string, number | null]>([
+      ['Sí, por favor, quisiera 2.', 2],
+      ['sí, serían 3', 3],
+      ['Sí, 4', 4],
+      ['sí, quiero 1', null],
+    ])(
+      'consent path: «%s» accepts and sends requestedQuantity %p',
+      async (text, quantity) => {
+        const r = real();
+        const offered = await r.service.prepare(prep());
+        if (offered.kind !== 'offer') throw new Error('expected an offer');
+        offered.onSent();
+        await expect(
+          r.service.consume({ senderId: SENDER, text, inboundEvent: CONFIRM }),
+        ).resolves.toEqual(CONFIRMED);
+        expect(r.coordinate).toHaveBeenCalledTimes(1);
+        expect(r.intake()).toMatchObject({ requestedQuantity: quantity });
+      },
+    );
+
+    it('consent path: the quantity in the answer replaces the one stated before', async () => {
+      const r = real();
+      const offered = await r.service.prepare(prep({ statedQuantity: 2 }));
+      if (offered.kind !== 'offer') throw new Error('expected an offer');
+      offered.onSent();
+      await r.service.consume({
+        senderId: SENDER,
+        text: 'sí, mejor serían 5',
+        inboundEvent: CONFIRM,
+      });
+      // «mejor» is not part of the closed form: nothing is accepted.
+      expect(r.coordinate).not.toHaveBeenCalled();
+      await r.service.consume({
+        senderId: SENDER,
+        text: 'sí, serían 5',
+        inboundEvent: { ...CONFIRM, messageId: 'wamid.C2' },
+      });
+      expect(r.intake()).toMatchObject({ requestedQuantity: 5 });
+    });
+
+    it('consent path: «sí, pero el de 200 g» is not consent (no seam → clarification)', async () => {
+      const r = real();
+      const offered = await r.service.prepare(prep());
+      if (offered.kind !== 'offer') throw new Error('expected an offer');
+      offered.onSent();
+      await expect(
+        r.service.consume({
+          senderId: SENDER,
+          text: 'sí, pero el de 200 g',
+          inboundEvent: CONFIRM,
+        }),
+      ).resolves.toEqual({
+        kind: 'handled',
+        reply: MINIMAL_RESTOCK_CLARIFY_REPLY,
+      });
+      expect(r.coordinate).not.toHaveBeenCalled();
     });
 
     it('sends requestedQuantity null when no quantity was stated', async () => {

@@ -1,7 +1,9 @@
 import { DEFAULT_CUSTOMER_STYLE, applyCustomerStyle } from './customer-style';
 import {
   acceptsCatalogRestock,
+  affirmativeWithQuantity,
   agotadoNamesShown,
+  offersRestockOf,
   restockSearchQuery,
   restockWhichProductReply,
 } from './catalog-restock-acceptance';
@@ -126,5 +128,74 @@ describe('restockWhichProductReply', () => {
       '¿Me confirma cuál producto es? Tengo agotados «A» y «B», con gusto le averiguo cuándo nos vuelve a llegar.',
     );
     expect(restockWhichProductReply([])).toBeNull();
+  });
+});
+
+/** odd/tasks/audit-fixes.md T24 (S27, S30). */
+describe('affirmativeWithQuantity', () => {
+  it.each<[string, number]>([
+    ['Sí, por favor, quisiera 2.', 2],
+    ['sí, quiero 2', 2],
+    ['sí, serían 3', 3],
+    ['Sí, 2', 2],
+    ['si 2 por favor', 2],
+    ['Claro, quiero dos', 2],
+    ['siii, me gustaría 4 piezas, gracias', 4],
+    ['sí, quiero 1', 1],
+    ['Sí, quiero uno', 1],
+    ['ok, serían 999', 999],
+  ])('«%s» → %i', (text, count) => {
+    expect(affirmativeWithQuantity(text)).toBe(count);
+  });
+
+  it.each([
+    'sí',
+    'Si por favor.',
+    'no, gracias',
+    'no, quiero 2',
+    '¿cuánto tarda?',
+    'sí, ¿quiero 2?',
+    'sí, pero el de 200 g',
+    'sí, quiero 2 del de 200 g',
+    'quiero 2',
+    'sí, quiero 1000',
+    'sí, quiero 0',
+    'sí, quiero 2 kg',
+    '',
+  ])('«%s» → null', (text) => {
+    expect(affirmativeWithQuantity(text)).toBeNull();
+  });
+
+  it('acceptsCatalogRestock takes an affirmative with a quantity as a yes', () => {
+    expect(acceptsCatalogRestock('Sí, por favor, quisiera 2.', OFFER)).toBe(
+      true,
+    );
+    // The closing also asked the cart question: the model reads it.
+    expect(
+      acceptsCatalogRestock('Sí, por favor, quisiera 2.', {
+        ...OFFER,
+        acceptsYes: false,
+      }),
+    ).toBe(false);
+  });
+});
+
+describe('offersRestockOf', () => {
+  it.each([
+    `${AGOTADO} está agotado. ¿Quieres que le pregunte al equipo cuándo vuelve a llegar?`,
+    `Por ahora no tenemos «${AGOTADO}» 😕. ¿Quiere que consulte si hay una fecha estimada de reposición?`,
+    `Además, tengo ${AGOTADO}, pero está agotado.\n¿Cuál te gustaría llevar? Y si la que buscas es ${AGOTADO}, con gusto te averiguo cuándo nos vuelve a llegar.`,
+  ])('an offer naming the product: «%s»', (text) => {
+    expect(offersRestockOf(text, AGOTADO)).toBe(true);
+  });
+
+  it.each([
+    'El atún está agotado. ¿Quieres que le pregunte al equipo cuándo vuelve a llegar?',
+    `${AGOTADO} está agotado.`,
+    `Tengo ${AGOTADO} a $89.00. ¿Te lo agrego?`,
+    `¿Quieres que le pregunte al equipo por ${AGOTADO}?`,
+    '',
+  ])('not an offer of that product: «%s»', (text) => {
+    expect(offersRestockOf(text, AGOTADO)).toBe(false);
   });
 });
