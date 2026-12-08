@@ -88,6 +88,9 @@ import {
 import {
   BUSY_REPLY,
   CHECKOUT_TOOL_CLARIFICATION,
+  FORGET_MY_DATA_BUTTONS_PROMPT,
+  FORGET_MY_DATA_CONFIRM_PROMPT,
+  FORGET_MY_DATA_KEPT_REPLY,
   FORGET_MY_DATA_REPLY,
   RESTOCK_CAUTIOUS_REPLY,
   minimalPickupReply,
@@ -469,6 +472,10 @@ const REPLIES: Record<string, string> = {
   MINIMAL_EXPIRATION_CLARIFY_REPLY,
   // S1: "olvida mis datos" and the later notices sent in the stored style.
   FORGET_MY_DATA_REPLY,
+  // natural-language T1 S4(a): the confirmation before forgetting.
+  FORGET_MY_DATA_CONFIRM_PROMPT,
+  FORGET_MY_DATA_BUTTONS_PROMPT,
+  FORGET_MY_DATA_KEPT_REPLY,
   ...Object.fromEntries(
     RECEIPT_TEMPLATE_KEYS.flatMap((key) =>
       [

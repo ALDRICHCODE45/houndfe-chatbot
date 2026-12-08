@@ -77,10 +77,12 @@ import {
   knownCustomerPromptLine,
   type CustomerProfilePatch,
 } from '../../customer-profile/domain/customer-profile';
+import { explicitPreferredName } from '../../customer-profile/domain/customer-profile-signals';
 import {
-  explicitPreferredName,
-  isForgetMyDataRequest,
-} from '../../customer-profile/domain/customer-profile-signals';
+  classifyForgetDataConfirmation,
+  isForgetDataRequest,
+} from '../domain/forget-data-request';
+import { parseMexicanWhatsAppPhone } from '../../sale-flow/domain/mexican-whatsapp-phone';
 import type { AssistantNoticeRecorder } from './assistant-notice-recorder';
 import type {
   PaymentResumeStep,
@@ -97,6 +99,7 @@ import {
   choiceList,
   fulfilmentChoiceButtons,
   isSendableProductImageUrl,
+  forgetDataButtons,
   orderConfirmationButtons,
   ORDER_BUTTONS_PROMPT,
   INTERACTIVE_LIMITS,
@@ -132,6 +135,7 @@ import {
   isOrderSummaryRequest,
   isPaymentQuestion,
   isPayRemainderRequest,
+  isPlacedOrderPaymentQuestion,
 } from '../domain/minimal-order-requests';
 import {
   MINIMAL_ORDER_CONFIRMATION_TTL_MS,
@@ -406,6 +410,24 @@ export const BUSY_REPLY =
 // S1: confirmation of "olvida mis datos" (the profile row is deleted).
 export const FORGET_MY_DATA_REPLY =
   'Listo, borré los datos que tenía guardados de usted (nombre, estilo de trato y mascota). Sus pedidos registrados en la tienda no se borran.';
+
+/**
+ * natural-language T1 S4(a): a forget-data request («borra mis datos», also
+ * «borra mis datos de la tarjeta») deletes nothing by itself: this question
+ * goes first, with [Sí, borrar] [No]; only a clear yes deletes.
+ */
+export const FORGET_MY_DATA_CONFIRM_PROMPT =
+  '¿Seguro que quiere que borre los datos que tengo guardados de usted (nombre, estilo de trato y mascotas)? Esto no se podrá deshacer. Sus pedidos registrados en la tienda no se borran.';
+/** Short body of the forget-data buttons (usted; styled by the sender). */
+export const FORGET_MY_DATA_BUTTONS_PROMPT = '¿Borro sus datos?';
+/** The answer to «No» under the forget-data question. */
+export const FORGET_MY_DATA_KEPT_REPLY =
+  'Listo, no borré nada. Sus datos siguen guardados.';
+/**
+ * How long the forget-data question waits for its answer. Process-local
+ * (fails closed): after a restart or the expiry a «sí» deletes nothing.
+ */
+export const FORGET_MY_DATA_CONFIRM_TTL_MS = 10 * 60 * 1000;
 
 // T4b-fix A2: the longest a turn waits for the pet store's prepare.
 export const PET_PREPARE_BUDGET_MS = 1500;
@@ -1775,6 +1797,11 @@ export class MinimalCatalogAgentService
   private readonly paymentOffers?: DurablePaymentOffer;
   /** T4c-2a: durable which-pet question; `undefined` without gates. */
   private readonly petChoices?: DurablePetChoice;
+  /**
+   * natural-language T1 S4(a): per sender, when the pending forget-data
+   * question expires (process-local on purpose: it fails closed).
+   */
+  private readonly forgetConfirmations = new Map<string, number>();
 
   constructor(
     @Inject(CHATBOT_API_CLIENT) private readonly chatbotApi: ChatbotApiClient,
@@ -1937,12 +1964,12 @@ export class MinimalCatalogAgentService
     llmAdmitted?: true;
   }): Promise<MinimalCatalogAgentDecision> {
     {
-      if (
-        this.profiles !== undefined &&
-        input.interactiveReplyId === undefined &&
-        isForgetMyDataRequest(input.text)
-      )
-        return this.forgetCustomer(input);
+      // natural-language T1 S4(a): a forget-data request asks first; only a
+      // clear yes to that question (typed or tapped) deletes.
+      if (this.profiles !== undefined) {
+        const answered = this.answerForgetData(input);
+        if (answered !== null) return answered;
+      }
       // Restock backorder S1: the reply right after the estimate's offer
       // answers it first (a tap, or a bare yes / no), without the model.
       if (this.backorder !== undefined) {
@@ -2733,6 +2760,9 @@ export class MinimalCatalogAgentService
       case 'backorder_wait':
         // Reached only without the backorder services: nothing to answer.
         return answer({ reply: STALE_BUTTON_FALLBACK });
+      case 'forget_data':
+        // Reached only without the profile store: nothing to forget.
+        return answer({ reply: STALE_BUTTON_FALLBACK });
       case 'pet_pick':
         return { decision: await this.answerPetChoiceTap(input, intent.ref) };
       case 'pick': {
@@ -2946,12 +2976,17 @@ export class MinimalCatalogAgentService
     }
     // Retest S3 (N19): a receipt for the unpaid placed order is in review;
     // a payment question gets the in-review text, never the details again
-    // (paying the rest / another amount still gets them).
+    // (paying the rest / another amount still gets them). natural-language
+    // T1 S4(e): only when it is about THAT order (no other purchase named,
+    // no new cart or summary in progress); anything else goes to the model.
     if (
       paymentAsked &&
       placed !== null &&
       placed.paid !== true &&
-      !isPayRemainderRequest(text)
+      !isPayRemainderRequest(text) &&
+      isPlacedOrderPaymentQuestion(text) &&
+      cartEmpty &&
+      !pendingSummary
     ) {
       const inReview = await this.payment?.receiptInReviewReply(senderId);
       if (inReview !== undefined && inReview !== null) return answer(inReview);
@@ -3153,6 +3188,8 @@ export class MinimalCatalogAgentService
       turn = await this.backorder!.handle({
         senderId: input.senderId,
         text: input.text,
+        otherQuestionPending: () =>
+          this.newerQuestionThanBackorderOffer(input.senderId),
         ...(input.interactiveReplyId === undefined
           ? {}
           : { interactiveReplyId: input.interactiveReplyId }),
@@ -3185,6 +3222,43 @@ export class MinimalCatalogAgentService
           interactive: styleInteractivePrompt(turn.interactive, style),
         })
       : this.decision({ reply });
+  }
+
+  /**
+   * natural-language T1 S4(b): after a kept backorder offer (a message that
+   * did not answer it went to the model), the bot may have asked something
+   * else since: a cancel question, an order or delivery summary, a payment
+   * or reorder offer, a pick, a pet question, or a model message that no
+   * longer names the apartado. A typed yes / no then answers that, not the
+   * offer (a tap of the offer button still answers it).
+   */
+  private async newerQuestionThanBackorderOffer(
+    senderId: string,
+  ): Promise<boolean> {
+    if (this.backorderManage?.hasPendingQuestion(senderId) === true)
+      return true;
+    if (this.pendingReorder(senderId) !== null) return true;
+    if (this.orderAvailable() && this.order!.offerStatus(senderId) !== null)
+      return true;
+    if (
+      this.checkoutAvailable() &&
+      this.checkout!.confirmationStatus(senderId)?.stage === 'pending'
+    )
+      return true;
+    if ((await this.pendingPaymentOffer(senderId)) !== null) return true;
+    if ((this.petChoices?.read(senderId) ?? null) !== null) return true;
+    const turns = this.sessionStore.read(senderId);
+    const last = turns.at(-1);
+    if (
+      last?.catalogRestockOffer !== undefined ||
+      last?.interactiveChoice !== undefined ||
+      (last?.cartContext?.pending ?? null) !== null
+    )
+      return true;
+    // Positive evidence only: the bot's latest message must still be about
+    // the offer (the model offered it again: «¿Se lo aparto?»).
+    const previous = lastAssistantText(turns);
+    return previous === null || !/apart|reposici|\bBO-\d/i.test(previous);
   }
 
   /**
@@ -3229,7 +3303,10 @@ export class MinimalCatalogAgentService
       turn = await this.backorderManage!.handle({
         senderId: input.senderId,
         text: input.text,
-        competingOrderContext: () => this.competingOrderContext(input.senderId),
+        // S4(c): an open placed order from an earlier conversation counts too.
+        competingOrderContext: async () =>
+          (await this.competingOrderContext(input.senderId)) ||
+          (await this.openPlacedOrderInHistory(input.senderId)),
         ...(input.interactiveReplyId === undefined
           ? {}
           : { interactiveReplyId: input.interactiveReplyId }),
@@ -3261,6 +3338,27 @@ export class MinimalCatalogAgentService
           interactive: styleInteractivePrompt(turn.interactive, style),
         })
       : this.decision({ reply });
+  }
+
+  /**
+   * natural-language T1 S4(c): a placed order from the backend history (an
+   * earlier conversation) still on its way (delivery PENDING or SHIPPED) is
+   * in play, so a generic «¿para cuándo llega mi pedido?» is about it. Read
+   * only for generic wording; throws when the history cannot be read (the
+   * backorder route then fails closed and the model answers).
+   */
+  private async openPlacedOrderInHistory(senderId: string): Promise<boolean> {
+    const phone = parseMexicanWhatsAppPhone(senderId);
+    if (phone === null) return true;
+    const history = await this.chatbotApi.getOrderHistory(
+      phone.phone,
+      phone.phoneCountryCode,
+    );
+    return history.some(
+      (order) =>
+        order.deliveryStatus === 'PENDING' ||
+        order.deliveryStatus === 'SHIPPED',
+    );
   }
 
   /**
@@ -6877,6 +6975,82 @@ export class MinimalCatalogAgentService
   }
 
   /** S1: "olvida mis datos" — delete the profile and confirm. */
+  /**
+   * natural-language T1 S4(a): the forget-data confirmation. Any message
+   * spends a pending question; a clear yes (or the tapped «Sí, borrar»)
+   * deletes, a clear no keeps everything, anything else goes on as a new
+   * message. A tap with no live question is stale. `null`: not ours.
+   */
+  private answerForgetData(input: {
+    senderId: string;
+    text: string;
+    interactiveReplyId?: string;
+  }):
+    | Promise<MinimalCatalogAgentDecision>
+    | MinimalCatalogAgentDecision
+    | null {
+    const { senderId } = input;
+    const expiresAt = this.forgetConfirmations.get(senderId);
+    const live = expiresAt !== undefined && this.suggestionNowMs() < expiresAt;
+    this.forgetConfirmations.delete(senderId);
+    if (input.interactiveReplyId !== undefined) {
+      const intent = parseInteractiveReplyId(input.interactiveReplyId);
+      if (intent?.kind !== 'forget_data') return null;
+      if (!live) return this.answerForgetPlain(input, STALE_BUTTON_FALLBACK);
+      return intent.action === 'yes'
+        ? this.forgetCustomer(input)
+        : this.answerForgetPlain(input, FORGET_MY_DATA_KEPT_REPLY);
+    }
+    if (live) {
+      const verdict = classifyForgetDataConfirmation(input.text);
+      if (verdict === 'accept') return this.forgetCustomer(input);
+      if (verdict === 'decline')
+        return this.answerForgetPlain(input, FORGET_MY_DATA_KEPT_REPLY);
+    }
+    if (!isForgetDataRequest(input.text)) return null;
+    this.forgetConfirmations.set(
+      senderId,
+      this.suggestionNowMs() + FORGET_MY_DATA_CONFIRM_TTL_MS,
+    );
+    this.order?.dismiss(senderId);
+    const style = this.customerStyle(senderId, input.text);
+    const reply = applyCustomerStyle(FORGET_MY_DATA_CONFIRM_PROMPT, style);
+    this.recordTurn(
+      senderId,
+      [
+        { role: 'user', content: input.text },
+        { role: 'assistant', content: reply },
+      ],
+      [],
+    );
+    return this.decision({
+      reply,
+      interactive: forgetDataButtons(
+        applyCustomerStyle(FORGET_MY_DATA_BUTTONS_PROMPT, style),
+      ),
+    });
+  }
+
+  /** A fixed forget-data answer (kept / stale), recorded like any turn. */
+  private answerForgetPlain(
+    input: { senderId: string; text: string },
+    text: string,
+  ): MinimalCatalogAgentDecision {
+    const reply = applyCustomerStyle(
+      text,
+      this.customerStyle(input.senderId, input.text),
+    );
+    this.recordTurn(
+      input.senderId,
+      [
+        { role: 'user', content: input.text },
+        { role: 'assistant', content: reply },
+      ],
+      [],
+    );
+    return this.decision({ reply });
+  }
+
   private async forgetCustomer(input: {
     senderId: string;
     text: string;

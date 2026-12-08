@@ -669,3 +669,76 @@ describe('existing flows are untouched by the backorder trigger', () => {
     expect(withManage.backorders.listBackorders).not.toHaveBeenCalled();
   });
 });
+
+/**
+ * natural-language T1 S4(c): a placed order from the backend history (an
+ * earlier conversation) that is still on its way is «in play»: generic
+ * wording is about it, so the model answers; explicit wording still gets
+ * the backorder status.
+ */
+describe('S4c: an open placed order in the history keeps generic wording out', () => {
+  const openSale = (deliveryStatus: string) => ({
+    saleId: SALE,
+    folio: 'B-0040',
+    confirmedAt: '2026-11-18T12:00:00.000Z',
+    channel: 'ONLINE',
+    deliveryStatus,
+    paymentStatus: 'PAID',
+    totalCents: 3000,
+    paidCents: 3000,
+    debtCents: 0,
+    items: [],
+    payments: [],
+    shippingAddress: null,
+  });
+
+  it.each([
+    '¿para cuándo llega mi pedido?',
+    'Hola, quisiera saber el estado de mi pedido',
+    '¿Qué pasó con mi pedido?',
+    'buenas, cómo va mi pedido?',
+    'ya llego mi pedido?',
+    'ya no quiero el pedido',
+    'hola que tal, me gustaría saber de mi pedido',
+    '¿cuándo llega mi pedido?',
+  ])('generic %j goes to the model', async (text) => {
+    const h = setup();
+    h.api.getOrderHistory.mockResolvedValue([openSale('SHIPPED')]);
+    expect(
+      reply(await h.turn(text, [say('Su pedido B-0040 va en camino.')])),
+    ).toBe('Su pedido B-0040 va en camino.');
+    expect(h.seen).toHaveLength(1);
+    expect(h.backorders.cancelBackorder).not.toHaveBeenCalled();
+  });
+
+  it('a delivered order in the history does not compete (unchanged)', async () => {
+    const h = setup();
+    h.api.getOrderHistory.mockResolvedValue([openSale('DELIVERED')]);
+    expect(reply(await h.turn('¿para cuándo llega mi pedido?'))).toContain(
+      'BO-000012 sigue en espera',
+    );
+    expect(h.seen).toHaveLength(0);
+  });
+
+  it('an unreadable history fails closed for generic wording', async () => {
+    const h = setup();
+    h.api.getOrderHistory.mockRejectedValue(new Error('down'));
+    await h.turn('¿para cuándo llega mi pedido?', [say('Déjeme revisar.')]);
+    expect(h.seen).toHaveLength(1);
+  });
+
+  it('the live L43 phrasing names the apartado: answered even with an open sale', async () => {
+    const h = setup();
+    h.api.getOrderHistory.mockResolvedValue([openSale('PENDING')]);
+    expect(
+      reply(
+        await h.turn(
+          'Hola que tal, quisiera saber el estado de mi pedido apartado.',
+        ),
+      ),
+    ).toBe(
+      'Su pedido BO-000012 sigue en espera; llega aprox. el 27 de noviembre. Le aviso en cuanto llegue.',
+    );
+    expect(h.seen).toHaveLength(0);
+  });
+});

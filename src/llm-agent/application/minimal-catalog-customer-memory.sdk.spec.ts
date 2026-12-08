@@ -406,7 +406,10 @@ describe('S1 persistent customer memory', () => {
     const h = harness(profileStore);
     await h.turn('hola');
     const calls = h.seen.length;
-    const forgot = await h.turn('olvida mis datos porfa');
+    // natural-language T1 S4(a): the request asks first; the yes forgets.
+    await h.turn('olvida mis datos porfa');
+    await expect(profileStore.read(SENDER)).resolves.not.toBeNull();
+    const forgot = await h.turn('sí');
     expect(h.seen).toHaveLength(calls);
     // Styled with the style known when the request arrived (tú).
     expect(forgot.reply).toBe(
@@ -1381,7 +1384,8 @@ describe('T4c-1: allergies, forget one pet, forget my data (S5, S7)', () => {
     });
     await h.turn('hola');
     const calls = h.seen.length;
-    const forgot = await h.turn('olvida mis datos');
+    await h.turn('olvida mis datos');
+    const forgot = await h.turn('sí');
     expect(h.seen).toHaveLength(calls);
     expect(forgot.reply).toBe(
       applyCustomerStyle(FORGET_MY_DATA_REPLY, {
@@ -1408,8 +1412,9 @@ describe('T4c-1: allergies, forget one pet, forget my data (S5, S7)', () => {
     });
     await h.turn('hola');
     const NOT_YET = Symbol('not yet');
+    await h.turn('olvida mis datos');
     const forgot = await Promise.race([
-      h.turn('olvida mis datos'),
+      h.turn('sí'),
       new Promise<typeof NOT_YET>((resolve) =>
         setTimeout(() => resolve(NOT_YET), 200),
       ),
@@ -1435,7 +1440,8 @@ describe('T4c-1: allergies, forget one pet, forget my data (S5, S7)', () => {
       forgetAll: jest.fn(() => Promise.reject(new TypeError(`down ${SENDER}`))),
     };
     const h = harness(new InMemoryCustomerProfileStore(), undefined, stub);
-    const forgot = await h.turn('olvida mis datos');
+    await h.turn('olvida mis datos');
+    const forgot = await h.turn('sí');
     expect(forgot.reply).toContain('Listo, borré los datos');
     await flush();
     expect(stub.forgetAll.mock.calls).toEqual([[SENDER]]);

@@ -99,7 +99,8 @@ const fold = (text: string): string =>
  *     enough. Generic wording («ya no quiero el pedido», «¿cómo va mi
  *     pedido?») additionally requires `competingOrderContext()` to be false:
  *     no cart, pending summary, delivery draft or placed sale. Without
- *     certainty (the check throws) generic wording is not ours.
+ *     certainty (the check throws) generic wording is not ours. S4(c): it
+ *     also needs exactly ONE active backorder (the only open order).
  *
  * CANCEL asks once, naming the backorder («¿Cancelo su pedido {folio} de
  * {quantity} × {product}?», [Sí, cancelar] [No]); with several it asks which
@@ -174,10 +175,22 @@ export class MinimalBackorderManageService {
     if (active === null)
       return request.explicit ? this.reply(this.failedCopy(request)) : null;
     if (active.length === 0) return null;
+    // natural-language T1 S4(c): generic wording is the backorder only when
+    // it is the customer's ONLY open order; with several it is unclear which
+    // one is meant, so the model answers.
+    if (!request.explicit && active.length !== 1) return null;
     if (request.kind === 'status') return this.status(active);
     return active.length === 1
       ? this.ask(senderId, active[0])
       : this.askWhich(senderId, active);
+  }
+
+  /**
+   * S4(b): the cancel question (or the pick) is waiting for its answer, so a
+   * typed yes belongs to it, not to a kept backorder offer.
+   */
+  hasPendingQuestion(senderId: string): boolean {
+    return this.livePending(senderId) !== null;
   }
 
   private reply(

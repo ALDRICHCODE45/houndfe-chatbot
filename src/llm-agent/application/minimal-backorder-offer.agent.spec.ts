@@ -99,6 +99,7 @@ function world() {
     get: () => ({ model: 'm', maxSteps: 5, historyTurns: 12 }),
   } as unknown as ConfigService;
   const seen: unknown[] = [];
+  const model = { text: 'Respuesta del modelo.' };
   const generate: GenerateTextFn = async (input) => {
     seen.push(input);
     return generateText({
@@ -106,7 +107,7 @@ function world() {
       model: new MockLanguageModelV4({
         doGenerate: async () =>
           ({
-            content: [{ type: 'text', text: 'Respuesta del modelo.' }],
+            content: [{ type: 'text', text: model.text }],
             finishReason: { unified: 'stop', raw: undefined },
             usage: { inputTokens: { total: 1 }, outputTokens: { total: 1 } },
             warnings: [],
@@ -155,6 +156,7 @@ function world() {
     backorders,
     team,
     modelCalls: () => seen.length,
+    model,
     say: (
       p: ReturnType<typeof boot>,
       text: string,
@@ -215,19 +217,58 @@ describe('the offer after the RESTOCK estimate, through the customer turn', () =
     expect(w.modelCalls()).toBe(0);
   });
 
-  it('any other message spends the offer and the normal turn answers it', async () => {
+  // natural-language T1 S4(b) (deliberate change): a message that is not a
+  // clear answer goes to the model and the offer stays armed.
+  it.each([
+    '¿cuánto cuesta el envío?',
+    'sí, ¿y cuándo llega?',
+    'déjame pensarlo',
+    'Hola, ¿y si llega antes me avisan?',
+  ])(
+    '%j goes to the model and keeps the offer; a later yes schedules',
+    async (text) => {
+      const w = world();
+      await w.service.arm(OFFER);
+      w.model.text = 'Llega aprox. el 26 de noviembre. ¿Se lo aparto?';
+      const decision = await w.say(w, text);
+      expect(decision).toMatchObject({
+        kind: 'handled',
+        reply: 'Llega aprox. el 26 de noviembre. ¿Se lo aparto?',
+      });
+      expect(w.modelCalls()).toBe(1);
+      expect(w.createBackorder).not.toHaveBeenCalled();
+      await expect(w.say(w, 'sí')).resolves.toEqual({
+        kind: 'handled',
+        reply: scheduled(2),
+      });
+      expect(w.modelCalls()).toBe(1);
+    },
+  );
+
+  it('after a kept offer, a yes to a model message about something else never schedules', async () => {
     const w = world();
     await w.service.arm(OFFER);
-    const decision = await w.say(w, '¿cuánto cuesta el envío?');
-    expect(decision).toMatchObject({
-      kind: 'handled',
-      reply: 'Respuesta del modelo.',
-    });
-    expect(w.modelCalls()).toBe(1);
-    expect(w.createBackorder).not.toHaveBeenCalled();
-    // The offer is gone: a later yes is no longer an answer to it.
+    w.model.text = 'Tenemos envío a todo el país. ¿Le ayudo con algo más?';
+    await w.say(w, '¿hacen envíos a Puebla?');
     await w.say(w, 'sí');
     expect(w.createBackorder).not.toHaveBeenCalled();
+    expect(w.modelCalls()).toBe(2);
+    // The offer button still answers the offer.
+    await expect(w.say(w, 'SÍ', SCHEDULE)).resolves.toEqual({
+      kind: 'handled',
+      reply: scheduled(2),
+    });
+  });
+
+  it('«sí pero solo 1» schedules one piece without the model', async () => {
+    const w = world();
+    await w.service.arm(OFFER);
+    await w.say(w, 'sí pero solo 1');
+    expect(w.createBackorder).toHaveBeenCalledWith(
+      expect.objectContaining({ quantity: 1 }),
+      `backorder:${DECISION}:${SENDER}`,
+    );
+    expect(w.modelCalls()).toBe(0);
   });
 
   it('a button of another decision is stale: nothing is scheduled, no model', async () => {
@@ -282,7 +323,7 @@ describe('the offer after the RESTOCK estimate, through the customer turn', () =
 });
 
 describe('the offer and the S8 cancel share the turn', () => {
-  it('a cancel request spends a live offer; the next yes cancels, it never schedules', async () => {
+  it('a cancel request keeps the offer but the next yes cancels, it never schedules', async () => {
     const w = world();
     await w.service.arm(OFFER);
     const asked = await w.say(w, 'cancela mi pedido por reposición');

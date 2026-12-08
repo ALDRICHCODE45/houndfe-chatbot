@@ -20,7 +20,6 @@ describe('parseAppointmentIntent (unit 14 T4: conservative, anchored)', () => {
       'oye a qué hora quedé por favor',
       '¿qué día y a qué hora es mi cita?',
       '¿a qué hora me escriben?',
-      'a que hora me atienden',
       'A QUÉ HORA QUEDÉ',
       '  a que hora quede   ',
       // S12a (1): natural phrasings, incl. the live N4 message.
@@ -137,6 +136,42 @@ describe('parseAppointmentIntent (unit 14 T4: conservative, anchored)', () => {
         parseAppointmentIntent(`quiero cambiar mi cita ${'x'.repeat(200)}`),
       ).toBeNull();
     });
+  });
+});
+
+/**
+ * natural-language T1 S4(d): «¿a qué hora me atienden?» is about store hours
+ * unless the message refers to the appointment (cita / llamada / me van a
+ * llamar…): only then is it the appointment time.
+ */
+describe('S4d: «me atienden» is the appointment only when it names it', () => {
+  it.each([
+    '¿a qué hora me atienden en mi cita?',
+    'a que hora me van a atender para mi cita',
+    'Hola, ¿a qué hora me atienden por la llamada?',
+    '¿a qué hora me van a llamar?',
+    'a que hora me llaman',
+    '¿a qué hora es mi llamada?',
+    'cuando me van a llamar',
+    'a que hora es la llamada con el asesor',
+    'buenas tardes, a qué hora me atienden para la cita?',
+  ])('%s is the appointment time', (text) => {
+    expect(parseAppointmentIntent(text)).toBe('what_time');
+  });
+
+  it.each([
+    '¿a qué hora me atienden?',
+    'a que hora me atienden',
+    'Hola, ¿a qué hora me atienden?',
+    '¿a que ora me atienden?',
+    '¿cuándo me atienden?',
+    '¿a qué hora me van a atender?',
+    'buenas tardes, a qué hora me atienden por favor',
+    '¿a qué hora abren?',
+    'oiga, ¿a qué hora atienden?',
+    'a q hora me atienden',
+  ])('%j is not the appointment time', (text) => {
+    expect(parseAppointmentIntent(text)).toBeNull();
   });
 });
 
