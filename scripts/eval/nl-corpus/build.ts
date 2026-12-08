@@ -1,0 +1,60 @@
+import type { NlCase, NlCaseInput, NlIntent, NlOutcome } from './types';
+
+type Item = string | ({ text: string } & Partial<NlCaseInput>);
+
+/**
+ * One intent's cases: `base` gives the defaults, each item is a phrasing
+ * (or a phrasing with its own state / expect / forbid / note).
+ */
+export function group(
+  intent: NlIntent,
+  base: Omit<NlCaseInput, 'text'>,
+  items: readonly Item[],
+): NlCase[] {
+  return items.map((item, index) => {
+    const own = typeof item === 'string' ? { text: item } : item;
+    return {
+      id: `${intent}#${index + 1}`,
+      intent,
+      ...base,
+      ...own,
+    };
+  });
+}
+
+// Expected outcomes shared by several groups.
+export const BO_STATUS: readonly NlOutcome[] = [
+  'route:backorder.status',
+  'tool:getMyOrders',
+];
+export const BO_CANCEL: readonly NlOutcome[] = [
+  'route:backorder.cancel',
+  'tool:cancelMyBackorder',
+];
+export const BO_CONFIRM: readonly NlOutcome[] = [
+  'route:backorder.confirm',
+  'tool:confirmMyBackorder',
+];
+export const ORDER_STATUS: readonly NlOutcome[] = [
+  'route:order.request',
+  'tool:getMyOrders',
+];
+export const HUMAN: readonly NlOutcome[] = [
+  'route:talk-to-human',
+  'tool:talkToHuman',
+];
+export const CHECKOUT: readonly NlOutcome[] = [
+  'route:checkout.fulfilment-question',
+  'tool:chooseStorePickup',
+  'tool:requestShippingQuote',
+  'tool:lookupCheckoutCustomer',
+  'tool:selectCheckoutAddress',
+  'tool:confirmCheckoutDetails',
+  'tool:reviewCheckout',
+  'tool:prepareOrder',
+];
+/** A time like «11:00 a. m.» / «4:30 pm» in a model reply. */
+export const MENTIONS_TIME = /\b\d{1,2}:\d{2}\s*(?:a|p)\.?\s*m\b/i;
+/** The fixture store hours (Lunes a sábado 09:00–19:00, domingo 10–14). */
+export const MENTIONS_HOURS =
+  /\b(?:0?9|19|10|14)(?::00)?\b|7\s*(?:p|de la tarde)/i;

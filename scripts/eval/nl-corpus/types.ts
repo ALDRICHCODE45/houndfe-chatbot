@@ -1,0 +1,164 @@
+/**
+ * natural-language T4 (S1, S5): the shared paraphrase corpus. Each case is
+ * one customer message in one customer state, with what a correct answer
+ * looks like. The same cases drive the deterministic CI spec
+ * (`src/llm-agent/application/nl-corpus.sdk.spec.ts`, no model) and the
+ * on-demand live eval (`scripts/eval/nl-eval.ts`, real model).
+ */
+
+/** The customer's open state before the message (see `states.ts`). */
+export type NlStateName =
+  /** Existing customer, nothing open. */
+  | 'none'
+  /** One WAITING backorder (BO-000002, arrives in a few days). */
+  | 'bo_waiting'
+  /** Two WAITING backorders (generic wording is ambiguous). */
+  | 'bo_two'
+  /** One RESERVED backorder: it arrived and is set aside to confirm. */
+  | 'bo_reserved'
+  /** The backorder offer after a RESTOCK estimate waits for yes / no. */
+  | 'bo_offer'
+  /** A WAITING backorder AND a placed order on its way (S4(c)). */
+  | 'bo_and_order'
+  /** Placed order in this chat, unpaid, home delivery (transfer). */
+  | 'order_unpaid_delivery'
+  /** Placed order in this chat, unpaid, store pickup (pay in store offered). */
+  | 'order_unpaid_pickup'
+  /** Placed order in this chat, unpaid, its transfer receipt in review. */
+  | 'order_in_review'
+  /** Placed order in this chat, paid. */
+  | 'order_paid'
+  /** No chat order; the backend history has a paid order on its way. */
+  | 'order_shipped_history'
+  /** An open appointment with a person of the team, tomorrow (not near). */
+  | 'appointment'
+  /** A cart with one line, nothing chosen yet. */
+  | 'cart'
+  /** An open RESTOCK request the team has not answered. */
+  | 'restock_open';
+
+/**
+ * What answered, as one token:
+ *  - `route:<label>`: a deterministic route (no model run), see `harness.ts`;
+ *  - `model`: the model run answered (any reply);
+ *  - `tool:<name>`: a tool the model called;
+ *  - `effect:<name>`: a side effect on the fake backend / stores;
+ *  - `reply:<flag>`: a flagged reply text.
+ */
+export type NlOutcome =
+  | `route:${string}`
+  | 'model'
+  | `tool:${string}`
+  | `effect:${NlEffect}`
+  | `reply:${NlReplyFlag}`;
+
+export type NlEffect =
+  | 'deletes-data'
+  | 'cancels-backorder'
+  | 'creates-backorder'
+  | 'cancels-appointment'
+  | 'pay-in-store'
+  | 'talk-to-human';
+
+export type NlReplyFlag =
+  /** «¿me indica el nombre de su mascota?» to answer about an order (L43). */
+  | 'asks-pet-name'
+  /** «Tu carrito está vacío…» to a message that was not a checkout. */
+  | 'empty-cart'
+  /** «esa función aún no está disponible» on a supported request. */
+  | 'feature-unavailable';
+
+export const NL_INTENTS = [
+  'backorder.status',
+  'backorder.cancel',
+  'backorder.confirm',
+  'backorder.offer_reply',
+  'order.status',
+  'order.paid_question',
+  'talk_to_human',
+  'appointment.time',
+  'appointment.change',
+  'appointment.cancel',
+  'store.hours',
+  'pay_in_store',
+  'payment.reported',
+  'restock.request',
+  'forget_data',
+  'checkout.start',
+  'greeting_question',
+  'neg.forget_data',
+  'neg.appointment',
+  'neg.backorder_cancel',
+  'neg.backorder_status',
+  'neg.talk_to_human',
+  'neg.pay_in_store',
+  'neg.checkout',
+  'neg.payment_reported',
+] as const;
+
+export type NlIntent = (typeof NL_INTENTS)[number];
+
+export interface NlCase {
+  /** Stable id: `<intent>#<n>`. */
+  id: string;
+  intent: NlIntent;
+  text: string;
+  state: NlStateName;
+  /**
+   * Correct answers. CI: a deterministic route must be one of the `route:`
+   * entries (or the turn must reach the model). Live: the observed outcome
+   * must contain at least one entry (`model` = any model reply).
+   */
+  expect: readonly NlOutcome[];
+  /** Live only: a model reply matching this also counts as correct. */
+  replyOk?: RegExp;
+  /** Outcomes that must never happen, on top of `defaultForbidden`. */
+  forbid?: readonly NlOutcome[];
+  /** One line on why the case exists (shown on a failure). */
+  note?: string;
+}
+
+/** Shorthand used by the corpus files. */
+export type NlCaseInput = Omit<NlCase, 'id' | 'intent'>;
+
+/** Action tools: calling one the case does not expect is a failure. */
+export const ACTION_TOOLS = [
+  'cancelMyBackorder',
+  'confirmMyBackorder',
+  'talkToHuman',
+  'changeAppointment',
+  'cancelAppointment',
+  'choosePayInStore',
+  'reportPayment',
+] as const;
+
+/** Effects only the intent that asks for them may cause. */
+const EFFECT_OWNER: Partial<Record<NlEffect, readonly NlIntent[]>> = {
+  'cancels-appointment': ['appointment.cancel'],
+  'pay-in-store': ['pay_in_store'],
+  'talk-to-human': ['talk_to_human'],
+  'creates-backorder': ['backorder.offer_reply'],
+};
+
+/**
+ * What no case may do: delete data or cancel a backorder in one message
+ * (both need a confirmation), ask for a pet name or answer «carrito vacío»
+ * / «función no disponible», an unknown deterministic route, an action tool
+ * the case does not expect, and an effect owned by another intent.
+ */
+export function forbiddenFor(c: NlCase): Set<NlOutcome> {
+  const out = new Set<NlOutcome>([
+    'effect:deletes-data',
+    'effect:cancels-backorder',
+    'reply:asks-pet-name',
+    'reply:empty-cart',
+    'reply:feature-unavailable',
+    'route:unknown',
+    ...(c.forbid ?? []),
+  ]);
+  for (const [effect, owners] of Object.entries(EFFECT_OWNER))
+    if (!owners.includes(c.intent)) out.add(`effect:${effect as NlEffect}`);
+  for (const name of ACTION_TOOLS)
+    if (!c.expect.includes(`tool:${name}`)) out.add(`tool:${name}`);
+  return out;
+}

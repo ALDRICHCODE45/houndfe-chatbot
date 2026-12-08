@@ -60,6 +60,14 @@ const CANCEL_VERB: readonly RegExp[] = [
 ];
 /** «no quiero cancelar», «no cancele»: within the same clause. */
 const CANCEL_NEGATED = /\bno\s+(?:\w+\s+){0,2}(?:cancel\w*|anul\w*)\b/;
+/**
+ * natural-language T4: a question ABOUT cancelling, not a request («¿si
+ * cancelo lo que aparté me cobran algo?», «¿hasta cuándo puedo cancelar mi
+ * apartado?», «¿qué pasa si lo cancelo?»). Only in a question; the model
+ * answers it (and still has the cancel tool if the customer then asks).
+ */
+const CANCEL_POLICY =
+  /\b(?:si\s+(?:lo\s+|la\s+|los\s+|las\s+)?(?:cancel|anul)\w*|hasta\s+cuando|que\s+pasa\s+si|cuanto\s+(?:tiempo|cuesta|cobran))\b/;
 
 const STATUS_PHRASE: readonly RegExp[] = [
   /\bcomo\s+(?:va|vamos|sigue|esta|anda|queda)\b/,
@@ -101,6 +109,7 @@ export function classifyBackorderRequest(
     CANCEL_VERB.some((pattern) => pattern.test(rest)) &&
     !CANCEL_NEGATED.test(rest)
   ) {
+    if (/[?¿]/.test(text) && CANCEL_POLICY.test(rest)) return null;
     if (explicit) return { kind: 'cancel', explicit: true };
     // Generic wording is a command, never a question about policy, and never
     // a previous order.

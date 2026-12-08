@@ -16,6 +16,17 @@ describe('parseBackorderOfferReply (S4b)', () => {
     ['si, apartamelo.', null],
     ['Apártamelo por favor', null],
     ['👍', null],
+    // T4 corpus finding: two affirmatives together were held and then
+    // answered by the closing route («¡Con gusto!»).
+    ['ok va', null],
+    ['Sí va', null],
+    ['va, sí', null],
+    ['sale pues', null],
+    ['dale, sí porfa', null],
+    ['Hola, ok, va', null],
+    ['va, sí lo quiero', null],
+    ['sí lo quiero, gracias', null],
+    ['sí me lo quedo', null],
   ])('%j is a plain yes (count %j)', (text, quantity) => {
     expect(parseBackorderOfferReply(text)).toEqual({
       kind: 'accept',
@@ -52,6 +63,10 @@ describe('parseBackorderOfferReply (S4b)', () => {
     '👎',
     'no quiero',
     'todavía no',
+    // T4 corpus finding: went to the model with the offer still armed.
+    'no, mejor no',
+    'No, así déjalo',
+    'no, así está bien, gracias',
   ])('%j declines', (text) => {
     expect(parseBackorderOfferReply(text)).toEqual({ kind: 'decline' });
   });
@@ -71,6 +86,12 @@ describe('parseBackorderOfferReply (S4b)', () => {
     'hola buenas, ¿y si llega antes me avisan?',
     'cuánto cuesta el envío',
     'mejor dame otra marca',
+    'ok va, ¿y cuándo llega?',
+    'va pero no sé cuántas',
+    'ok no',
+    'no lo quiero sí',
+    'sí lo quiero pero ¿cuándo llega?',
+    'no, mejor otro',
     '0',
     '1000',
     '',

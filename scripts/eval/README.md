@@ -30,7 +30,7 @@ EVAL_SCENARIOS=returning-customer,pets-which-pet,pets-allergy-forget,pets-reorde
 
 ## Budget
 
-Token usage comes from each `generateText` result and is priced with the `PRICES` table in `conversation-eval.ts` (gpt-4.1, gpt-4.1-mini, gpt-4.1-nano, gpt-4o, gpt-4o-mini; cached input is priced separately). **Check those prices against the OpenAI pricing page before you rely on the totals.** A live run with a model missing from the table refuses to start.
+Token usage comes from each `generateText` result and is priced with the `PRICES` table in `pricing.ts` (shared with `nl-eval.ts`) (gpt-4.1, gpt-4.1-mini, gpt-4.1-nano, gpt-4o, gpt-4o-mini; cached input is priced separately). **Check those prices against the OpenAI pricing page before you rely on the totals.** A live run with a model missing from the table refuses to start.
 
 The harness checks the budget before every turn and before every model call. A turn only starts if `spent + largest turn so far` still fits under the cap; until a turn has been measured, it assumes 40k input and 1k output tokens. When the cap would be crossed, the run stops, still writes the transcript, and exits 0.
 
@@ -90,3 +90,53 @@ Multi-pet scenarios (customer with Max, labrador ~3 años, and Bruno, chihuahua 
 - Scripts are fixed. If the model takes a different number of turns, later lines may land on a different step. Read the transcript, not just the table. The extra trailing affirmatives in confirm scenarios are deliberate: they also check that no duplicate order is created.
 - Restock and expiration gates are not wired, so out-of-stock turns never offer a restock request.
 - The register and emoji checks are regex heuristics and can misfire, for example on third-person "su"/"le".
+
+# Natural-language eval (`pnpm eval:nl`)
+
+odd/tasks/natural-language.md T4 (S1, S5). A paraphrase corpus of realistic Mexican Spanish messages (greetings, typos, no accents, slang, usted/tú, long and mixed messages) per customer intent, run through the production order of routes: the dispatcher's talk-to-human detector, the scheduling intents, then `MinimalCatalogAgentService` with every natural-language collaborator wired (backorder offer / manage / confirm, payment, restock, customer state reader, appointment context, conversation actions). Only the backend is fake (`fixtures/` plus in-memory backorders, scheduling and team requests).
+
+- Corpus: `nl-corpus/` — `corpus-orders.ts` (backorder status / cancel / confirm / offer reply, placed-order status, «¿ya quedó pagado?», pay in store, «ya pagué»), `corpus-service.ts` (talk to a person, appointment time / change / cancel, store hours, restock request, forget my data, checkout start, greeting + question), `corpus-negatives.ts` (look-alikes that must NOT trigger the action: «borra mis datos de la tarjeta» never deletes, store hours ≠ appointment, a policy question ≠ cancel, generic «mi pedido» with a placed order ≠ the backorder…). At least 15 phrasings per intent (418 cases).
+- Each case: `text`, customer `state` (`nl-corpus/states.ts`: open backorders, an armed offer, a placed order paid / unpaid / in review / pickup, an order on its way in the history, an appointment tomorrow, a cart, an open restock request), `expect` (correct outcomes) and `forbid`.
+- Outcomes: `route:<label>` (deterministic route, labels in `nl-corpus/harness.ts`), `model` (any model reply), `tool:<name>`, `effect:<name>` (data deleted, backorder cancelled / created, appointment cancelled, pay-in-store hold, talk-to-human request) and `reply:<flag>` (asks for a pet name, «carrito vacío», «función no disponible»). Every case also forbids deleting data or cancelling a backorder in one message, an action tool it does not expect, and an effect owned by another intent (`forbiddenFor` in `nl-corpus/types.ts`).
+
+## CI (no model)
+
+`src/llm-agent/application/nl-corpus.sdk.spec.ts` runs every case with a canned model that only replies: a deterministic route must be one the case expects, otherwise the message must reach the model; nothing forbidden may happen. Phrasings the routes still answer wrongly are listed in its `KNOWN_MISROUTES` (asserted to still misroute, so a fix forces their removal). Run it like any spec:
+
+```bash
+pnpm test --runTestsByPath src/llm-agent/application/nl-corpus.sdk.spec.ts
+```
+
+## Live (on demand, costs money)
+
+```bash
+# No network, no cost: the deterministic baseline (canned text model).
+pnpm eval:nl --dry-run
+# No network: the canned model calls the case's expected tool when offered
+# (checks that each state offers its action tools).
+pnpm eval:nl --dry-run=oracle
+
+# Live against OpenAI. Load .env yourself; the script reads process.env only.
+set -a; . ./.env; set +a
+pnpm eval:nl                                   # all cases, asks before spending
+pnpm eval:nl --intent=backorder.,talk_to_human --limit=30
+EVAL_MODEL=gpt-4.1-mini EVAL_MAX_USD=6 pnpm eval:nl --yes
+```
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--dry-run` / `--dry-run=oracle` | off | Canned model, no OpenAI calls, no key needed. |
+| `--intent=a,b` or `EVAL_NL_INTENTS` | all | Intent ids from `NL_INTENTS`; a value ending in `.` or `_` is a prefix (`backorder.`, `neg.`). |
+| `--limit=N` or `EVAL_NL_LIMIT` | all | Cap on the number of cases (after the intent filter). |
+| `--yes` | off | Skip the confirmation. Without a terminal and without `--yes` the script prints the estimate and does not run. |
+| `OPENAI_API_KEY` | — | Required for a live run; the script refuses to start without it. |
+| `EVAL_MODEL` | `LLM_MODEL`, then `gpt-4.1-mini` | Must be in `pricing.ts` (else it refuses). |
+| `EVAL_MAX_USD` | `5.00` | Hard cap: checked before every case and every model call. |
+| `LLM_MAX_STEPS`, `LLM_HISTORY_TURNS` | `4`, `12` | Same meaning as in production. |
+| `EVAL_VERBOSE` | off | Shows the service's Nest logs. |
+
+Before a live run the script runs the selection offline once (canned model) to learn which cases reach the model and how big their prompt is, then prints the estimate: `cases reaching the model × first prompt tokens (chars/4) × 2.5 calls + 150 output tokens per call`. With all 418 cases, 335 reach the model at ~12.8k prompt tokens per call: **≈ $4.50 USD with gpt-4.1-mini** (OpenAI prompt caching usually makes the real bill lower; gpt-4.1 is ~5× that). Check `pricing.ts` against the OpenAI pricing page first.
+
+Output: `scripts/eval/out/nl-<timestamp>[-dry-run-<mode>].md` and `.json` (gitignored): accuracy per intent (pass / total / how many were answered by a deterministic route / cost), every failure with the observed outcome, why it failed and the bot reply, and one row per case. The console prints the same table, the first 60 failures, token usage and the spend against the estimate.
+
+A live case passes when nothing forbidden happened and the outcome contains one expected token (`model` for the negatives; a few cases also accept a model reply matching `replyOk`, e.g. the appointment time). One message per case, a fresh customer per case: multi-turn flows stay in `eval:conversation`.

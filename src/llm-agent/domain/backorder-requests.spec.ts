@@ -61,6 +61,34 @@ describe('classifyBackorderRequest (restock backorder S8: cancel and status)', (
       expect(classifyBackorderRequest(text)).toBeNull();
     });
 
+    // natural-language T4 (corpus finding): a question ABOUT cancelling an
+    // explicit backorder asked the cancel confirmation; the model answers it.
+    it.each([
+      '¿si cancelo lo que aparté me cobran algo?',
+      '¿Hasta cuándo puedo cancelar mi apartado sin problema?',
+      '¿qué pasa si cancelo mi pedido por reposición?',
+      '¿cuánto cuesta cancelar lo que aparté?',
+      '¿si lo anulo me regresan algo? hablo de lo que encargué',
+    ])('a policy question %j is not a cancel request', (text) => {
+      expect(classifyBackorderRequest(text)).toBeNull();
+    });
+
+    it.each([
+      // A request in question form, or a policy word without a question.
+      ['¿me puede cancelar lo que aparté?', true],
+      ['¿se puede anular lo que encargué?', true],
+      ['si me hace el favor, cancele lo que aparté', true],
+      [
+        'cancela mi pedido por reposición, qué pasa si no llega no importa',
+        true,
+      ],
+    ])('%j is still a cancel request', (text, explicit) => {
+      expect(classifyBackorderRequest(text)).toEqual({
+        kind: 'cancel',
+        explicit,
+      });
+    });
+
     it('a negation before a comma does not poison the next clause', () => {
       expect(
         classifyBackorderRequest('no, cancela mi pedido por reposición'),

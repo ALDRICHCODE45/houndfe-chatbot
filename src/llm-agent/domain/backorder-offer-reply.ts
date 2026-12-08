@@ -35,6 +35,25 @@ const UNIT =
   '(?:piezas?|pzas?|pz|unidades?|bolsas?|costales?|bultos?|latas?|cajas?|sacos?|paquetes?|botes?|frascos?)';
 const COURTESY = '(?:por favor|porfa|porfavor|plis|gracias)';
 
+/**
+ * natural-language T4 (corpus finding): two short affirmatives together
+ * («ok va», «sí va», «va, sí», «sale pues», «dale, sí porfa»). Offer-only: the shared
+ * confirmation lexicon (orders) stays as it is.
+ */
+const AFFIRM =
+  '(?:si|sip|simon|claro|ok|okay|okey|va|vale|sale|dale|orale|perfecto|listo)';
+const DOUBLE_YES = new RegExp(
+  `^(?:${GREETING} )*${AFFIRM}(?: (?:${AFFIRM}|pues))+(?: ${COURTESY})*$`,
+);
+/** «sí lo quiero», «va, sí lo quiero», «sí me lo quedo». */
+const YES_WANT = new RegExp(
+  `^(?:${GREETING} )*(?:${AFFIRM} )*(?:si )?(?:(?:lo|la|los|las) quiero|me (?:lo|la|los|las) quedo)(?: ${COURTESY})*$`,
+);
+/** «no, mejor no», «no, así déjalo», «no, así está bien, gracias». */
+const DOUBLE_NO = new RegExp(
+  `^no(?: (?:mejor no|asi dejalo|asi dejelo|asi esta bien|por ahora no|ahorita no|ya no))+(?: ${COURTESY})*$`,
+);
+
 const WITH_COUNT = new RegExp(
   `^(?:${GREETING} )*(?:${YES} )*(?:${LIMIT} )*(?:${ASK} )?(?:${LIMIT} )*${COUNT}(?: ${UNIT})?(?: ${COURTESY})*$`,
 );
@@ -59,7 +78,11 @@ export function parseBackorderOfferReply(
   if (verdict === 'accept') return { kind: 'accept', quantity: null };
   // A question is never an answer («sí, ¿2 o 3?»).
   if (/[?¿]/.test(raw)) return null;
-  if (!WITH_COUNT.test(normalize(raw))) return null;
+  const folded = normalize(raw);
+  if (DOUBLE_NO.test(folded)) return { kind: 'decline' };
+  if (DOUBLE_YES.test(folded) || YES_WANT.test(folded))
+    return { kind: 'accept', quantity: null };
+  if (!WITH_COUNT.test(folded)) return null;
   const count = statedUnitCount(raw);
   if (count.status !== 'ok' || count.value < 1 || count.value > QUANTITY_MAX)
     return null;

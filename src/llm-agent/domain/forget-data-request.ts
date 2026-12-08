@@ -22,11 +22,12 @@ const NEGATED = /\bno\s+(?:\w+\s+)?(?:borr|elimin|olvid)\w*/;
 /** A request to forget the customer's stored data (profile and pets). */
 export function isForgetDataRequest(text: string): boolean {
   if (typeof text !== 'string') return false;
-  if (isForgetMyDataRequest(text)) return true;
   const own = fold(customerOwnText(text));
-  return (
-    FORGET_MORE.test(own) && !CHECKOUT_DATA.test(own) && !NEGATED.test(own)
-  );
+  // natural-language T4 (corpus finding): «no borres mis datos» is never
+  // a request, whichever phrasing matched.
+  if (NEGATED.test(own)) return false;
+  if (isForgetMyDataRequest(text)) return true;
+  return FORGET_MORE.test(own) && !CHECKOUT_DATA.test(own);
 }
 
 /** «sí, bórralos», «bórralos por favor», «adelante, bórralos». */
