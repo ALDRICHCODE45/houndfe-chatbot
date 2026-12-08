@@ -40,6 +40,13 @@ import {
   requestsCartChange,
   statedUnitCount,
 } from '../domain/minimal-cart-request';
+import {
+  asksOneForEachPet,
+  asksPerPetPick,
+  perPetPresentationQuestion,
+  perPetProductQuestion,
+  petOptionsSections,
+} from '../domain/minimal-cart-per-pet';
 import { extractPetFacts } from '../../customer-profile/domain/pet-facts';
 import {
   NEGATION_TOKENS,
@@ -179,6 +186,22 @@ export type CartChoice = {
   options: ResolvedCartSelection[];
 };
 
+/**
+ * T17 (S19): «las dos» after per-pet sections. `ready`: the pets whose
+ * section has exactly one product with at most one presentation, with that
+ * final selection; `ask`: the first pet with several options (products, or
+ * the presentations of its one product) and its server question.
+ */
+export type PerPetPlan = {
+  ready: Array<{ pet: string; selection: ResolvedCartSelection }>;
+  ask: {
+    pet: string;
+    kind: 'variant' | 'product';
+    question: string;
+    options: ResolvedCartSelection[];
+  } | null;
+};
+
 type Target =
   | { kind: 'ok'; selection: ResolvedCartSelection }
   | { kind: 'ask'; question: string };
@@ -241,6 +264,7 @@ export class MinimalCartConversation {
   private rejection: CartQuantityRejectionReason | null = null;
   private detail: CartQuantityEvidenceDetail = 'none';
   private choice: CartChoice | null = null;
+  private perPet: PerPetPlan | null | undefined;
 
   /** S4: the last product/presentation question built in this run. */
   get lastChoice(): CartChoice | null {
@@ -394,7 +418,8 @@ export class MinimalCartConversation {
       BUY_REQUEST.test(this.text) ||
       conversationalAddForm(this.text, this.dialogue.previousAssistantText) !==
         null ||
-      this.presentationPick(productId) !== null;
+      this.presentationPick(productId) !== null ||
+      this.answeredPetChoiceForm(productId) !== null;
     if (!wantsIt) return null;
     const parent = this.selections
       .snapshot()
@@ -538,6 +563,7 @@ export class MinimalCartConversation {
       const form =
         conversationalAddForm(this.text, this.dialogue.previousAssistantText) ??
         this.answeredChoiceForm(selection.productId) ??
+        this.answeredPetChoiceForm(selection.productId) ??
         this.presentationPick(selection.productId);
       // A model number that is the picked presentation's own number («12»
       // of «Caja 12 sobres») is not a count the customer said: one unit.
@@ -650,10 +676,19 @@ export class MinimalCartConversation {
     return products;
   }
 
-  /** Registered products the bot's previous message named. */
+  /**
+   * Registered products the bot's previous message named. T17 (S19): after
+   * the per-pet pick question, only the options it lists by full name (a
+   * near-identical product of the other pet is not one of them).
+   */
   private shownProducts(): Array<[string, string]> {
     const previous = this.dialogue.previousAssistantText ?? '';
-    return [...this.registeredProducts()].filter(
+    const products = [...this.registeredProducts()];
+    if (asksPerPetPick(previous)) {
+      const listed = products.filter(([, name]) => previous.includes(name));
+      if (listed.length > 0) return listed;
+    }
+    return products.filter(
       ([, name]) => nameCoverage(previous, name) >= NAME_COVERAGE,
     );
   }
@@ -670,10 +705,12 @@ export class MinimalCartConversation {
         .map(presentationLabel)
         .filter((label) => label.length > 0),
     }));
-    for (const text of [
-      this.text,
-      ...[...this.dialogue.recentCustomerTexts].reverse(),
-    ]) {
+    // T17 (S19): a per-pet pick is answered by the current message only;
+    // earlier ones describe the pets («Max es grande»), not the pick.
+    const texts = asksPerPetPick(this.dialogue.previousAssistantText)
+      ? [this.text]
+      : [this.text, ...[...this.dialogue.recentCustomerTexts].reverse()];
+    for (const text of texts) {
       const matches = distinctiveMatches(text, candidates);
       if (matches.length === 1) return shown[matches[0]][0];
       if (matches.length > 1) return null;
@@ -700,6 +737,102 @@ export class MinimalCartConversation {
       return statedUnitCount(text).status === 'none' ? form : null;
     }
     return null;
+  }
+
+  /**
+   * T17 (S19): the current message answers the server per-pet pick question
+   * («Para Luna tengo dos opciones…») for one of the products it shows: one
+   * item for that pet. `null` otherwise.
+   */
+  private answeredPetChoiceForm(productId: string): 'singular' | null {
+    if (!asksPerPetPick(this.dialogue.previousAssistantText)) return null;
+    return this.shownProducts().some(([id]) => id === productId)
+      ? 'singular'
+      : null;
+  }
+
+  /**
+   * T17 (S19): one item per pet when the current message says «las dos /
+   * ambos / una para cada uno…» right after an options message with two or
+   * more «*Para {pet}:*» sections; `null` otherwise (or when no section
+   * names a verified product). Computed once per run, so a cart tool and the
+   * server reply see the same reading. Never a write.
+   */
+  perPetPlan(): PerPetPlan | null {
+    if (this.perPet !== undefined) return this.perPet;
+    this.perPet = this.readPerPetPlan();
+    return this.perPet;
+  }
+
+  private readPerPetPlan(): PerPetPlan | null {
+    const sections = petOptionsSections(this.dialogue.previousAssistantText);
+    if (sections.length < 2) return null;
+    if (
+      !asksOneForEachPet(
+        this.text,
+        sections.map((section) => section.pet),
+      )
+    )
+      return null;
+    const parents = this.selections
+      .snapshot()
+      .selections.filter((entry) => entry.variantId === undefined);
+    const key = (name: string) => cartWords(name).join(' ');
+    const plan: PerPetPlan = { ready: [], ask: null };
+    for (const { pet, productNames } of sections) {
+      const products = productNames.flatMap((name) => {
+        const found =
+          parents.find((entry) => entry.productName === name) ??
+          parents.find((entry) => key(entry.productName) === key(name));
+        return found === undefined ? [] : [found];
+      });
+      if (products.length === 0) continue;
+      if (products.length === 1) {
+        const variants = this.variantsOf(products[0].productId);
+        if (variants.length <= 1) {
+          plan.ready.push({ pet, selection: variants[0] ?? products[0] });
+          continue;
+        }
+        if (plan.ask !== null) continue;
+        const options = variants
+          .filter((entry) => presentationLabel(entry).length > 0)
+          .slice(0, MAX_OPTIONS);
+        plan.ask = {
+          pet,
+          kind: 'variant',
+          question: perPetPresentationQuestion(
+            pet,
+            products[0].productName,
+            options.map(presentationLabel),
+          ),
+          options,
+        };
+        continue;
+      }
+      if (plan.ask !== null) continue;
+      const options = products.slice(0, MAX_OPTIONS);
+      plan.ask = {
+        pet,
+        kind: 'product',
+        question: perPetProductQuestion(
+          pet,
+          options.map((entry) => entry.productName),
+        ),
+        options,
+      };
+    }
+    return plan.ready.length === 0 && plan.ask === null ? null : plan;
+  }
+
+  /**
+   * T17 (S19): record the per-pet question (its exact reply text) as the S4
+   * choice, so the reply carries its options as a WhatsApp list.
+   */
+  recordPerPetChoice(
+    ask: NonNullable<PerPetPlan['ask']>,
+    question: string,
+  ): void {
+    this.choice = { kind: ask.kind, question, options: ask.options };
   }
 
   /**
