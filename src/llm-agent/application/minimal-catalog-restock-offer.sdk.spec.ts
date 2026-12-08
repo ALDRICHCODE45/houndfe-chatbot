@@ -338,3 +338,199 @@ describe('T22 (S26a) a later restock question for a product shown earlier', () =
     expect(h.coordinate).not.toHaveBeenCalled();
   });
 });
+
+/**
+ * odd/tasks/audit-fixes.md T24 (S27, S30), live 2026-12-08: the model itself
+ * offered the restock («X está agotado. ¿Quieres que le pregunte al equipo
+ * cuándo vuelve a llegar?»), the customer accepted with a quantity («Sí, por
+ * favor, quisiera 2.») and the server asked its consent question again (S27);
+ * the same accepting text to that question got «Perdón, no estoy seguro de
+ * haberte entendido…» (S30).
+ */
+describe('T24 (S27, S30) accepting a restock offer with a quantity', () => {
+  const ONLY_AGOTADO = [agotado(AGOTADO, AGOTADO_NAME)];
+  const MODEL_OFFER = `${AGOTADO_NAME} está agotado. ¿Quieres que le pregunte al equipo cuándo vuelve a llegar?`;
+  const CONSENT = 'fecha estimada de reposición';
+  const CLARIFY = 'Perdón, no estoy seguro de haber';
+  const REGISTERED = new RegExp(
+    `^¡Listo! Ya quedó registrada (tu|su) consulta sobre la reposición de «${AGOTADO_NAME.replace(/[[\]]/g, '\\$&')}». ¡Gracias!$`,
+  );
+  const intakeOf = (h: ReturnType<typeof harness>, i = 0) =>
+    h.coordinate.mock.calls[i][0].intake as unknown as Record<string, unknown>;
+
+  async function modelOfferTurn(h: ReturnType<typeof harness>) {
+    const first = await h.send(`Quiero 2 de ${AGOTADO_NAME} por favor.`, [
+      call('searchCatalog', { q: AGOTADO_NAME }),
+      say(MODEL_OFFER),
+    ]);
+    expect(first.reply).toContain('agotado');
+    expect(first.reply).toContain('cuándo vuelve a llegar');
+    expect(h.coordinate).not.toHaveBeenCalled();
+    return first;
+  }
+
+  it('S27: model offer → «Sí, por favor, quisiera 2.» → registered once with quantity 2, no second question', async () => {
+    const h = harness({ products: ONLY_AGOTADO });
+    await modelOfferTurn(h);
+    const second = await h.send('Sí, por favor, quisiera 2.', [
+      call('prepareRestock', { productId: AGOTADO }),
+      say('Listo.'),
+    ]);
+    expect(second.reply).toMatch(REGISTERED);
+    expect(second.reply).not.toContain('fecha estimada de reposición');
+    expect(h.coordinate).toHaveBeenCalledTimes(1);
+    expect(intakeOf(h)).toMatchObject({
+      productId: AGOTADO,
+      requestedQuantity: 2,
+    });
+    expect(h.note).toHaveBeenCalledWith(SENDER, AGOTADO, null, 2);
+    // Spent: a later «sí» writes nothing more.
+    await h.send('sí', [say('¿Algo más?')]);
+    expect(h.coordinate).toHaveBeenCalledTimes(1);
+  });
+
+  it('S27: an offer written by the model itself (no stored offer) → «Sí, por favor, quisiera 2.» registers directly', async () => {
+    const logs = captureLogs();
+    const h = harness({ products: ONLY_AGOTADO });
+    await modelOfferTurn(h);
+    // The next bot message is the model's own text (no tool, no options).
+    const again = await h.send('¿y cuánto costaba?', [say(MODEL_OFFER)]);
+    expect(again.reply).toContain('cuándo vuelve a llegar');
+    const yes = await h.send('Sí, por favor, quisiera 2.', [
+      call('prepareRestock', { productId: AGOTADO }),
+      say('Listo.'),
+    ]);
+    expect(yes.reply).toMatch(REGISTERED);
+    expect(yes.reply).not.toContain(CONSENT);
+    expect(h.coordinate).toHaveBeenCalledTimes(1);
+    expect(intakeOf(h)).toMatchObject({
+      productId: AGOTADO,
+      requestedQuantity: 2,
+    });
+    expect(logs.join('\n')).toContain('tool prepareRestock result=registered');
+  });
+
+  it('S27 negative: a model offer about another product → the consent question stays', async () => {
+    const h = harness({ products: ONLY_AGOTADO });
+    await modelOfferTurn(h);
+    await h.send('¿y el atún?', [
+      say(
+        'El atún está agotado. ¿Quieres que le pregunte al equipo cuándo vuelve a llegar?',
+      ),
+    ]);
+    const yes = await h.send('Sí, por favor, quisiera 2.', [
+      call('prepareRestock', { productId: AGOTADO }),
+      say('Listo.'),
+    ]);
+    expect(yes.reply).toContain(CONSENT);
+    expect(h.coordinate).not.toHaveBeenCalled();
+  });
+
+  it('S27: a plain «Si por favor.» after the model offer registers with the count of the offer turn', async () => {
+    const h = harness({ products: ONLY_AGOTADO });
+    await modelOfferTurn(h);
+    const second = await h.send('Si por favor.', [
+      call('prepareRestock', { productId: AGOTADO }),
+      say('Listo.'),
+    ]);
+    expect(second.reply).toMatch(REGISTERED);
+    expect(h.coordinate).toHaveBeenCalledTimes(1);
+    expect(intakeOf(h)).toMatchObject({ requestedQuantity: 2 });
+  });
+
+  it.each<[string, number | null]>([
+    ['Sí, 3', 3],
+    ['sí, quiero 1', null],
+  ])(
+    'S27/S30: «%s» to the offer records requestedQuantity %p (never the older count for one unit)',
+    async (text, quantity) => {
+      const h = harness({ products: ONLY_AGOTADO });
+      await modelOfferTurn(h);
+      const second = await h.send(text, [
+        call('prepareRestock', { productId: AGOTADO }),
+        say('Listo.'),
+      ]);
+      expect(second.reply).toMatch(REGISTERED);
+      expect(h.coordinate).toHaveBeenCalledTimes(1);
+      expect(intakeOf(h)).toMatchObject({ requestedQuantity: quantity });
+    },
+  );
+
+  it('S27 negative: the previous message offered nothing → the consent question stays', async () => {
+    const h = harness({ products: ONLY_AGOTADO });
+    await h.send('hola', [say('¡Hola! ¿En qué te ayudo?')]);
+    const second = await h.send('Sí, por favor, quisiera 2.', [
+      call('searchCatalog', { q: AGOTADO_NAME }),
+      call('prepareRestock', { productId: AGOTADO }),
+      say('Listo.'),
+    ]);
+    expect(second.reply).toContain(CONSENT);
+    expect(second.reply).toContain(`«${AGOTADO_NAME}»`);
+    expect(h.coordinate).not.toHaveBeenCalled();
+  });
+
+  it('S27 negative: «sí, pero el de 200 g» after the model offer → the consent question stays', async () => {
+    const h = harness({ products: ONLY_AGOTADO });
+    await modelOfferTurn(h);
+    const second = await h.send('sí, pero el de 200 g', [
+      call('prepareRestock', { productId: AGOTADO }),
+      say('Listo.'),
+    ]);
+    expect(second.reply).toContain(CONSENT);
+    expect(second.reply).toContain(`«${AGOTADO_NAME}»`);
+    expect(h.coordinate).not.toHaveBeenCalled();
+  });
+
+  it('S30: server consent pending → «Sí, por favor, quisiera 2.» → registered with quantity 2', async () => {
+    const h = harness({ products: ONLY_AGOTADO });
+    await h.send('hola', [say('¡Hola! ¿En qué te ayudo?')]);
+    const asked = await h.send(`¿me avisas cuando llegue el ${AGOTADO_NAME}?`, [
+      call('searchCatalog', { q: AGOTADO_NAME }),
+      call('prepareRestock', { productId: AGOTADO }),
+      say('Listo.'),
+    ]);
+    expect(asked.reply).toContain(CONSENT);
+    const yes = await h.send('Sí, por favor, quisiera 2.', [say('x')]);
+    expect(yes.reply).toMatch(REGISTERED);
+    expect(yes.reply).not.toContain(CLARIFY);
+    expect(h.coordinate).toHaveBeenCalledTimes(1);
+    expect(intakeOf(h)).toMatchObject({
+      productId: AGOTADO,
+      requestedQuantity: 2,
+    });
+    expect(h.note).toHaveBeenCalledWith(SENDER, AGOTADO, null, 2);
+  });
+
+  it.each(['sí, quiero 3', 'sí, serían 3', 'Sí, 3'])(
+    'S30: «%s» to the consent question records quantity 3',
+    async (text) => {
+      const h = harness({ products: ONLY_AGOTADO });
+      await h.send('hola', [say('¡Hola!')]);
+      await h.send(`¿me avisas cuando llegue el ${AGOTADO_NAME}?`, [
+        call('searchCatalog', { q: AGOTADO_NAME }),
+        call('prepareRestock', { productId: AGOTADO }),
+        say('Listo.'),
+      ]);
+      await h.send(text, [say('x')]);
+      expect(h.coordinate).toHaveBeenCalledTimes(1);
+      expect(intakeOf(h)).toMatchObject({ requestedQuantity: 3 });
+    },
+  );
+
+  it.each([
+    ['no, gracias', 'no registraré'],
+    ['¿cuánto tarda?', CLARIFY],
+    ['sí, pero el de 200 g', CLARIFY],
+  ])('S30 negative: «%s» keeps today’s handling', async (text, expected) => {
+    const h = harness({ products: ONLY_AGOTADO });
+    await h.send('hola', [say('¡Hola!')]);
+    await h.send(`¿me avisas cuando llegue el ${AGOTADO_NAME}?`, [
+      call('searchCatalog', { q: AGOTADO_NAME }),
+      call('prepareRestock', { productId: AGOTADO }),
+      say('Listo.'),
+    ]);
+    const reply = await h.send(text, [say('x')]);
+    expect(reply.reply).toContain(expected);
+    expect(h.coordinate).not.toHaveBeenCalled();
+  });
+});

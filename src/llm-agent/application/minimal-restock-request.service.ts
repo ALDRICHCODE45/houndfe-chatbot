@@ -25,6 +25,7 @@ import {
   type RestockInboundEventIdentity,
 } from '../../human-decisions/domain/restock-source-identity';
 import { classifyConfirmationReply } from '../domain/confirmation-reply';
+import { affirmativeWithQuantity } from '../domain/catalog-restock-acceptance';
 import { runRestockRoute } from '../../sale-flow/application/tools/request-human-assistance.tool';
 import type { RestockToolCapability } from '../../sale-flow/application/tool-deps';
 import type { ConversationGates } from '../../conversation-gates/application/conversation-gates';
@@ -377,6 +378,45 @@ export class MinimalRestockRequestService {
   > {
     const prepared = await this.prepare(input);
     if (prepared.kind === 'closed') return prepared;
+    return await this.spendPrepared(input);
+  }
+
+  /**
+   * T24 (S27): the model asked for a restock preparation in a turn whose
+   * customer message accepts, and `offered` says the bot's previous message
+   * (model or server text) already offered to check THIS product (it gets the
+   * trusted product name and the rendered label). Then that acceptance is the
+   * consent and the preparation is spent at once, like `registerAccepted`;
+   * otherwise the usual consent question is returned.
+   */
+  async prepareOrRegister(
+    input: MinimalRestockPrepareInput,
+    offered: (name: string, presentation: string) => boolean,
+  ): Promise<
+    | MinimalRestockPrepareResult
+    | { readonly kind: 'handled'; readonly reply: string }
+  > {
+    const prepared = await this.prepare(input);
+    if (prepared.kind === 'closed') return prepared;
+    const pending = this.pending.get(input.senderId);
+    let accepted = false;
+    try {
+      accepted =
+        pending !== undefined &&
+        offered(pending.digest.name, pending.presentation);
+    } catch {
+      accepted = false;
+    }
+    return accepted ? await this.spendPrepared(input) : prepared;
+  }
+
+  /** Spends the pending `prepare` just created (one claim, one route attempt). */
+  private async spendPrepared(
+    input: MinimalRestockPrepareInput,
+  ): Promise<
+    | { readonly kind: 'handled'; readonly reply: string }
+    | { readonly kind: 'closed'; readonly reason: MinimalRestockClosedReason }
+  > {
     try {
       const senderId = input.senderId;
       const pending = this.pending.get(senderId);
@@ -417,7 +457,12 @@ export class MinimalRestockRequestService {
       const senderId = input.senderId;
       const pending = this.pending.get(senderId);
       if (pending === undefined) return null;
-      const decision = parseRestockDecision(input.text);
+      // T24 (S30): «Sí, por favor, quisiera 2.» is a yes carrying the count
+      // to request (2–999); a count of one is a plain yes.
+      const exact = parseRestockDecision(input.text);
+      const counted =
+        exact === null ? affirmativeWithQuantity(input.text) : null;
+      const decision = exact ?? (counted === null ? null : 'accept');
       const bound = bindRestockInboundEvent(input.inboundEvent, senderId);
       const event = bound?.event;
       const trusted =
@@ -453,7 +498,11 @@ export class MinimalRestockRequestService {
         }
         // Consume the slot BEFORE awaiting so a concurrent turn cannot re-enter.
         this.pending.delete(senderId);
-        return await this.spend(senderId, pending, event);
+        const spent =
+          counted !== null && validStatedQuantity(counted)
+            ? { ...pending, statedQuantity: counted }
+            : pending;
+        return await this.spend(senderId, spent, event);
       }
       // Non-exact text: only a trusted, fresh, armed, non-replay turn is
       // interpretable; every other turn stays unhandled with no stale consent.

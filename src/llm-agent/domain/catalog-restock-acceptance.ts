@@ -123,6 +123,8 @@ export function acceptsCatalogRestock(
   const bare = classifyConfirmationReply(text);
   if (bare === 'accept') return offer.acceptsYes !== false;
   if (bare === 'decline') return false;
+  // T24 (S27): «Sí, por favor, quisiera 2.» is a yes that adds the count.
+  if (affirmativeWithQuantity(text) !== null) return offer.acceptsYes !== false;
   const folded = foldRestockText(text);
   if (folded === '' || DECLINE_LEAD.test(folded)) return false;
   if (OTHER_SUBJECT.test(folded)) return false;
@@ -136,6 +138,74 @@ export function acceptsCatalogRestock(
   if (affirmative && offer.acceptsYes === false) return false;
   if (REFERS_AGOTADO.test(folded) && (!question || ask || named)) return true;
   return named && (affirmative || ask || WANT_CUE.test(folded));
+}
+
+/** Closed lead of an affirmative («sí», «claro», «ok», …), repeats folded. */
+const YES_LEAD =
+  '(?:si|sip|simon|claro(?: que si)?|por supuesto|va|sale|vale|ok|okay|okey|dale|perfecto|de acuerdo|esta bien|andale|orale)';
+const POLITE_WORD = '(?:por favor|porfavor|porfa|gracias|muchas gracias)';
+const COUNT_VERB =
+  '(?:quiero|quisiera|queria|deseo|necesito|ocupo|me gustaria|seria|serian|son|dame|deme|me das|me da)';
+const COUNT_UNIT =
+  '(?:piezas?|pzas?|pz|unidades|unidad|bolsas?|paquetes?|latas?|cajas?|costales?|bultos?)';
+const COUNT_WORDS: Record<string, number> = {
+  un: 1,
+  uno: 1,
+  una: 1,
+  dos: 2,
+  tres: 3,
+  cuatro: 4,
+  cinco: 5,
+  seis: 6,
+  siete: 7,
+  ocho: 8,
+  nueve: 9,
+  diez: 10,
+  doce: 12,
+  quince: 15,
+  veinte: 20,
+};
+const COUNT = `(\\d{1,3}|${Object.keys(COUNT_WORDS).join('|')})`;
+const YES_WITH_COUNT = new RegExp(
+  `^${YES_LEAD}(?: ${POLITE_WORD})*(?: ${COUNT_VERB})? ${COUNT}(?: ${COUNT_UNIT})?(?: ${POLITE_WORD})*$`,
+);
+
+/**
+ * T24 (S30): the count of a whole-message affirmative that only adds a
+ * purchase quantity — «Sí, por favor, quisiera 2.», «sí, serían 3», «sí, 2»
+ * — 1..999, else `null`. Closed form: a question, a decline, another
+ * product or presentation («sí, pero el de 200 g», «sí, 2 kg») or any extra
+ * content is `null` and stays with the existing handling.
+ */
+export function affirmativeWithQuantity(text: unknown): number | null {
+  if (typeof text !== 'string' || text.length > 80 || /[?¿]/.test(text))
+    return null;
+  const folded = foldRestockText(text).replace(/([a-z])\1+/g, '$1');
+  const match = YES_WITH_COUNT.exec(folded);
+  if (match === null) return null;
+  const count = /^\d+$/.test(match[1])
+    ? Number(match[1])
+    : (COUNT_WORDS[match[1]] ?? 0);
+  return count >= 1 && count <= 999 ? count : null;
+}
+
+const SHORTAGE_CUE =
+  /\b(agotad[oa]s?|no tenemos|no hay|no nos queda|sin existencias)\b/;
+const OFFER_CUE = /\b(pregunt\w*|consult\w*|averigu\w*|avis\w*)\b/;
+
+/**
+ * T24 (S27): the bot message `text` (model or server) offered to check the
+ * restock of the product named `name`: it names that product (every
+ * distinctive word), says it is out of stock and offers to ask / consult.
+ */
+export function offersRestockOf(text: unknown, name: string): boolean {
+  if (typeof text !== 'string' || text.length === 0) return false;
+  const folded = foldRestockText(text);
+  return (
+    namesOffer(folded, name) &&
+    SHORTAGE_CUE.test(folded) &&
+    OFFER_CUE.test(folded)
+  );
 }
 
 /**

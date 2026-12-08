@@ -208,6 +208,8 @@ import {
 import { statedPurchaseCount } from './backorder-quantity';
 import {
   acceptsCatalogRestock,
+  affirmativeWithQuantity,
+  offersRestockOf,
   agotadoNamesShown,
   restockSearchQuery,
   restockWhichProductReply,
@@ -944,6 +946,8 @@ type RestockPreparation =
       readonly question: string;
       readonly onSent: () => void;
     }
+  /** T24 (S27): the accepted previous offer was registered at once. */
+  | { readonly kind: 'registered'; readonly reply: string }
   | { readonly kind: 'closed' };
 type RestockRun = {
   attempted: boolean;
@@ -953,6 +957,12 @@ type RestockRun = {
    * first; a model call for one of them uses the offered variantId.
    */
   offers?: readonly CatalogRestockOffer[];
+  /**
+   * T24 (S27): the bot's previous message (model or server text) and the
+   * customer message that led to it; an accepting turn registers a restock
+   * that message already offered instead of asking again.
+   */
+  previous?: { readonly assistant: string; readonly customer: string };
 };
 
 type ExpirationReply = { attempted: boolean; value: string | null };
@@ -3389,13 +3399,20 @@ export class MinimalCatalogAgentService
     // or, for a bare «sí», in the turn that led to the options message.
     const turns = this.sessionStore.read(input.senderId);
     const originTurn = turns.at(-1);
+    const counted = affirmativeWithQuantity(input.text);
+    // T24 (S30): «sí, 3» / «sí, serían 3» state the count; «sí, quiero 1»
+    // states one unit (not carried, and never replaced by an older count).
     const statedQuantity =
       statedPurchaseCount(input.text) ??
-      statedPurchaseCount(
-        originTurn === undefined
-          ? ''
-          : (customerTexts([originTurn]).at(-1) ?? ''),
-      );
+      (counted !== null
+        ? counted >= 2
+          ? counted
+          : undefined
+        : statedPurchaseCount(
+            originTurn === undefined
+              ? ''
+              : (customerTexts([originTurn]).at(-1) ?? ''),
+          ));
     try {
       registered =
         (await this.restock?.registerAccepted({
@@ -3824,8 +3841,25 @@ export class MinimalCatalogAgentService
       this.logger,
       `minimal_catalog capability prepareRestock=${restockCapability} trace=${traceId}`,
     );
+    const previousAssistant = lastAssistantText(turns);
+    const lastTurn = turns.at(-1);
     const restockRun: RestockRun | null = restockAvailable
-      ? { attempted: false, outcome: null, offers: sessionOffers }
+      ? {
+          attempted: false,
+          outcome: null,
+          offers: sessionOffers,
+          ...(previousAssistant === null
+            ? {}
+            : {
+                previous: {
+                  assistant: previousAssistant,
+                  customer:
+                    lastTurn === undefined
+                      ? ''
+                      : (customerTexts([lastTurn]).at(-1) ?? ''),
+                },
+              }),
+        }
       : null;
     const expirationAvailable =
       this.expiration !== undefined &&
@@ -4166,7 +4200,9 @@ export class MinimalCatalogAgentService
         expirationResult ??
           (prepared?.kind === 'offer'
             ? prepared.question
-            : closedRestockReply(turns)),
+            : prepared?.kind === 'registered'
+              ? prepared.reply
+              : closedRestockReply(turns)),
       );
       return finish({
         decision:
@@ -6919,6 +6955,7 @@ export class MinimalCatalogAgentService
           variantId?: string,
         ) => Promise<
           | { ok: true; confirmationRequired: true }
+          | { ok: true; registered: true }
           | { ok: false; error: string }
         >)
       | null =
@@ -6931,8 +6968,28 @@ export class MinimalCatalogAgentService
             }
             run.attempted = true;
             try {
-              // Restock backorder S14: the count stated in THIS turn.
-              const statedQuantity = statedPurchaseCount(context.text);
+              // T24 (S27): this turn accepts («sí», «Sí, por favor, quisiera
+              // 2.») right after a bot message; a restock that message
+              // offered for the same product is registered without asking.
+              const counted = affirmativeWithQuantity(context.text);
+              const accepting =
+                run.previous !== undefined &&
+                (counted !== null ||
+                  classifyConfirmationReply(context.text) === 'accept');
+              // Restock backorder S14: the count stated in THIS turn (or in
+              // the yes itself); an accepting bare yes keeps the count of the
+              // turn that led to the offer.
+              const statedQuantity =
+                statedPurchaseCount(context.text) ??
+                (counted !== null && counted >= 2 ? counted : undefined) ??
+                (accepting && counted === null
+                  ? statedPurchaseCount(run.previous?.customer ?? '')
+                  : undefined);
+              const previousOffer = accepting
+                ? (name: string, presentation: string) =>
+                    offersRestockOf(run.previous?.assistant, name) ||
+                    offersRestockOf(run.previous?.assistant, presentation)
+                : null;
               const attempt = (subject: {
                 productId: string;
                 variantId?: string;
@@ -6947,14 +7004,20 @@ export class MinimalCatalogAgentService
                   offered === undefined ? subject.variantId : offered.variantId;
                 if (offered !== undefined && variant !== subject.variantId)
                   trace('tool prepareRestock variant=offered_subject');
-                return restockService.prepare({
+                const prepareInput = {
                   senderId: context.senderId,
                   inboundEvent: context.inboundEvent,
                   allowedProductIds: allowedIds,
                   productId: subject.productId,
                   ...(variant === undefined ? {} : { variantId: variant }),
                   ...(statedQuantity === undefined ? {} : { statedQuantity }),
-                });
+                };
+                return previousOffer === null
+                  ? restockService.prepare(prepareInput)
+                  : restockService.prepareOrRegister(
+                      prepareInput,
+                      previousOffer,
+                    );
               };
               let prepared = await attempt({
                 productId,
@@ -6981,6 +7044,11 @@ export class MinimalCatalogAgentService
                   currentIds.add(regrounded.productId);
                   prepared = await attempt(regrounded);
                 }
+              }
+              if (prepared.kind === 'handled') {
+                run.outcome = { kind: 'registered', reply: prepared.reply };
+                trace('tool prepareRestock result=registered');
+                return { ok: true as const, registered: true as const };
               }
               if (prepared.kind === 'offer') {
                 run.outcome = {
