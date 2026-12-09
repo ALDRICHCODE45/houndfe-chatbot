@@ -185,7 +185,12 @@ export const ORDER_CASES: NlCase[] = [
 
   ...group(
     'pay_in_store',
-    { state: 'order_unpaid_pickup', expect: ['tool:choosePayInStore'] },
+    {
+      state: 'order_unpaid_pickup',
+      // T9 (S10e): the hold set from chooseStorePickup's words is the same
+      // [Pagar en tienda] path.
+      expect: ['tool:choosePayInStore', 'effect:pay-in-store'],
+    },
     [
       'prefiero pagar en tienda',
       'Pago cuando pase a recoger',
@@ -203,6 +208,9 @@ export const ORDER_CASES: NlCase[] = [
       'no voy a transferir, lo liquido en tienda',
       'Lo pago en caja cuando pase',
       'Quiero pagar al recoger',
+      // T9 (S10e).
+      'mejor lo pago en tienda',
+      'Mejor en tienda, ahí le pago en efectivo',
     ],
   ),
 

@@ -2489,7 +2489,10 @@ describe('MinimalCatalogAgentService (minimal SDK route)', () => {
       expect(captured).toHaveLength(1);
     });
 
-    it('a closed preparation yields the cautious copy and never a model claim or write', async () => {
+    // natural-language T9 (S10b): the product WAS identified by this run's
+    // search (in stock: parent_not_depleted), so the honest answer is the
+    // application's options message, never «No alcancé a identificar…».
+    it('a closed preparation after a search yields the application options message, never a model claim or write', async () => {
       const w = wire();
       const steps = [
         call('s1', 'searchCatalog', { q: 'ibuprofeno' }),
@@ -2509,9 +2512,8 @@ describe('MinimalCatalogAgentService (minimal SDK route)', () => {
         }),
       ).resolves.toEqual({
         kind: 'handled',
-        // T22 (S26a): never the bare dead end; no agotado name was shown.
         reply:
-          'No alcancé a identificar el producto de esa consulta de reposición. ¿Me confirma el nombre del producto que busca?',
+          'Encontré estas opciones:\n• *Ibuprofeno 400 mg*: $99.00\n\n¿Cuál le gustaría llevar?',
       });
       expect(w.coordinate).not.toHaveBeenCalled();
     });

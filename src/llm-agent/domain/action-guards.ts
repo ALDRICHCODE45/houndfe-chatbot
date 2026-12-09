@@ -81,6 +81,20 @@ export function isPayInStoreChoice(text: unknown): boolean {
   );
 }
 
+/** T9: the customer names paying (or a way to pay at the counter). */
+const PAY_WORD = /\b(?:pag\w*|liquid\w*|tarjeta|efectivo|en caja)\b/;
+
+/**
+ * T9 (S10e): with an unpaid pickup order, the words choose paying in store
+ * («Mejor en tienda, ahí le pago con tarjeta») even when the model picked
+ * chooseStorePickup: a payment word AND a pay-in-store choice. «mejor paso
+ * a recogerlo», «¿dónde queda la tienda?» name no payment.
+ */
+export function paysInStoreInWords(text: unknown): boolean {
+  if (typeof text !== 'string') return false;
+  return PAY_WORD.test(fold(text)) && isPayInStoreChoice(text);
+}
+
 // --------------------------------------------------------------- talkToHuman
 
 /** Someone else wants to talk («mi esposo quiere hablar con su veterinario»). */
@@ -117,16 +131,62 @@ const CANCEL_POLICY =
 const OTHER_OBJECT =
   /\b(?:cancel|anul)\w*\s+(?:(?:el|la|los|las|mi|su|esa|ese)\s+)?(?:factura|facturas|envio|busqueda|cita|llamada|tarjeta|suscripcion|cuenta|compra en linea|carrito)\b/;
 
+/** T9: «(y) qué pasa si…» opens a policy question even without «?». */
+const WHAT_IF = /^(?:\w+\s+){0,3}que\s+pasa\s+si\b/;
+
 /**
  * True when cancelMyBackorder may ask its confirmation for this message;
- * false for a policy question or a cancel of something that is not the
- * backorder.
+ * false for a policy question, a cancel of something that is not the
+ * backorder, or (T9) a message that keeps it («no lo cancelen»).
  */
 export function isBackorderCancelAsk(text: unknown): boolean {
   if (typeof text !== 'string') return false;
   const own = fold(text);
-  if (OTHER_OBJECT.test(own)) return false;
+  if (OTHER_OBJECT.test(own) || keepsBackorder(text)) return false;
+  // T9 (S10a): «que pasa si ya no lo quiero…» asks the policy, with or
+  // without the question mark.
+  if (WHAT_IF.test(own)) return false;
   return !(/[?¿]/.test(text) && CANCEL_POLICY.test(own));
+}
+
+const CLITIC = '(?:me|te|se|nos|lo|la|los|las|le|les)';
+/**
+ * T9 (S10a): the customer says NOT to cancel. A negated cancel verb with no
+ * enclitic («no lo cancelen», «no me lo cancelen», «no lo cancelo»; an
+ * affirmative imperative carries the enclitic, so «no, cancélalo» is not
+ * one), or a negated wish to cancel («no quiero cancelarlo», «no lo vayan a
+ * cancelar»).
+ */
+const KEEP_NEGATED = new RegExp(
+  `\\bno\\s+(?:${CLITIC}\\s+){0,2}(?:(?:cancel|anul|quit)(?:en|e|es|o|a|as|an|amos)\\b|(?:quiero|queremos|vayan a|vaya a|vayas a|van a|vas a|va a)\\s+(?:${CLITIC}\\s+){0,2}(?:cancel|anul|quit)ar\\w*)`,
+);
+/**
+ * T9 (S10a): the customer keeps it in other words: «déjalo así», «todavía
+ * lo quiero», «sí lo quiero», «sí lo voy a recoger», «(pero) yo sí».
+ */
+const KEEP_WORDS: readonly RegExp[] = [
+  /\b(?:dejalo|dejenlo|dejelo|dejala|dejenla|dejela)\s+(?:asi|como esta|igual)\b/,
+  /\b(?:todavia|aun|si)\s+(?:lo|la|los|las)\s+(?:quiero|queremos|ocupo|ocupamos|necesito|sigo queriendo)\b/,
+  /\bsi\s+(?:lo|la|los|las)\s+(?:voy|vamos)\s+a\s+(?:recoger|pasar|ir)\b/,
+];
+/** «(ella ya no) pero yo sí»: the customer's own keep wins. */
+const KEEP_MINE = /\bpero\s+yo\s+si\b/;
+/**
+ * The customer's OWN drop («ya no lo quiero», «ya no quiero esperar»):
+ * then «mejor déjalo así» means leave the order, not keep it.
+ */
+const OWN_DROP =
+  /\bya\s+no\s+(?:(?:lo|la|los|las|me)\s+)?(?:quiero|queremos|necesito|ocupo|interesa)\b/;
+
+/**
+ * True when the message keeps the backorder (a negated cancel or a «déjalo
+ * así»): cancelMyBackorder answers that it stays, never asks the cancel.
+ */
+export function keepsBackorder(text: unknown): boolean {
+  if (typeof text !== 'string') return false;
+  const own = fold(text);
+  if (KEEP_NEGATED.test(own) || KEEP_MINE.test(own)) return true;
+  return !OWN_DROP.test(own) && KEEP_WORDS.some((p) => p.test(own));
 }
 
 /** «no lo cancelen», «no me lo cancelen», «no lo cancelo», «no quiero cancelar». */
@@ -159,4 +219,24 @@ export function folioSaidByCustomer(
     String(Number(m[1])),
   );
   return said.includes(wanted) ? folio : null;
+}
+
+// -------------------------------------------------------------- forgetMyData
+
+/**
+ * T9 (S10d): delivery data or an address («borra mis datos de entrega y usa
+ * esta dirección…», «olvida mi domicilio anterior»): an address change for
+ * the checkout, not the profile.
+ */
+const DELIVERY_DATA =
+  /\b(?:datos|informacion|info)\s+de\s+(?:entrega|envio|domicilio)\b|\bdireccion\w*\b|\bdomicilio\w*\b/;
+
+/**
+ * True when forgetMyData may ask its confirmation for this message; false
+ * when it is about the delivery data / address (the model updates the
+ * address instead).
+ */
+export function isForgetMyDataAsk(text: unknown): boolean {
+  if (typeof text !== 'string') return false;
+  return !DELIVERY_DATA.test(fold(text));
 }

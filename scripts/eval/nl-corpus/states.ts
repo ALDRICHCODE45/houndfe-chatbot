@@ -270,6 +270,8 @@ export function stateFixture(name: NlStateName, now: number): NlStateFixture {
       };
     case 'cart':
       return { ...EMPTY, cart: true };
+    case 'cart_and_backorder':
+      return { ...EMPTY, cart: true, backorders: [backorder(now)] };
     case 'restock_open':
       return {
         ...EMPTY,

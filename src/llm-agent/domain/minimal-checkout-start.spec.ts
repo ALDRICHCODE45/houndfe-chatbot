@@ -5,7 +5,10 @@ import {
   interactiveReplyText,
   parseInteractiveReplyId,
 } from './customer-reply';
-import { isCheckoutStartRequest } from './minimal-checkout-start';
+import {
+  isCartOrderWish,
+  isCheckoutStartRequest,
+} from './minimal-checkout-start';
 
 describe('isCheckoutStartRequest (retest S4, N15)', () => {
   it.each([
@@ -130,5 +133,36 @@ describe('delivery-or-pickup buttons', () => {
   it('a bare id without the cart reference is not honoured', () => {
     expect(parseInteractiveReplyId('fulfil_pickup')).toBeNull();
     expect(parseInteractiveReplyId('fulfil_delivery:')).toBeNull();
+  });
+});
+
+/**
+ * natural-language T9 (S10c): «mi pedido» said about the cart (live eval
+ * rerun 2026-12-08: getMyOrders answered «no tiene pedidos»). The agent
+ * uses it only with cart lines and nothing placed or set aside.
+ */
+describe('isCartOrderWish (T9, S10c)', () => {
+  it.each([
+    'Quiero finalizar mi pedido',
+    '¿Cómo hago para que me lo manden?',
+    'quiero terminar mi compra',
+    'ya quiero mi pedido',
+    'quiero terminar mi pedido',
+    '¿cómo le hago para que me lo envíen?',
+    'Ya quiero cerrar mi pedido porfa',
+    'completar mi pedido',
+  ])('%j is the cart order', (text) => {
+    expect(isCartOrderWish(text)).toBe(true);
+  });
+
+  it.each([
+    '¿Cómo va mi pedido?',
+    '¿ya quedó mi pedido?',
+    '¿para cuándo llega mi pedido?',
+    'quiero cancelar mi pedido',
+    '¿Cómo hago para que me lo manden a otra dirección?',
+    'no quiero terminar mi compra todavía',
+  ])('%j is not the cart order', (text) => {
+    expect(isCartOrderWish(text)).toBe(false);
   });
 });

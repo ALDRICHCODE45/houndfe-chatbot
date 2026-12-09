@@ -34,6 +34,11 @@ export type NlStateName =
   | 'appointment'
   /** A cart with one line, nothing chosen yet. */
   | 'cart'
+  /**
+   * natural-language T9 (S10c): a cart line AND a WAITING backorder, so
+   * «mi pedido» may mean the backorder (never forced into the checkout).
+   */
+  | 'cart_and_backorder'
   /** An open RESTOCK request the team has not answered. */
   | 'restock_open';
 
@@ -42,6 +47,8 @@ export type NlStateName =
  *  - `route:<label>`: a deterministic route (no model run), see `harness.ts`;
  *  - `model`: the model run answered (any reply);
  *  - `tool:<name>`: a tool the model called;
+ *  - `guarded:<name>`: (T9) an action tool the model called that the server
+ *    guard refused: no effect and nothing presented (the model answers);
  *  - `effect:<name>`: a side effect on the fake backend / stores;
  *  - `reply:<flag>`: a flagged reply text.
  */
@@ -49,6 +56,7 @@ export type NlOutcome =
   | `route:${string}`
   | 'model'
   | `tool:${string}`
+  | `guarded:${string}`
   | `effect:${NlEffect}`
   | `reply:${NlReplyFlag}`;
 

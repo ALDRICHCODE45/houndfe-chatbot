@@ -200,6 +200,9 @@ export const SERVICE_CASES: NlCase[] = [
         expect: ['tool:getMyOrders'],
         note: 'status of an open restock request',
       },
+      // T9 (S10b): more restock requests (Dog Chow is agotado as a whole).
+      'Avísenme cuando tengan las croquetas Dog Chow para cachorro porfa',
+      partlyStocked('¿Me avisas cuando haya Kong grande?'),
     ],
   ),
 
@@ -252,6 +255,11 @@ export const SERVICE_CASES: NlCase[] = [
     // T6 (S7): more natural closings.
     'cóbrame porfa',
     'eso sería todo, ¿cómo te pago?',
+    // T9 (S10c): «mi pedido» is the cart when nothing else is open.
+    'quiero terminar mi compra',
+    'ya quiero mi pedido',
+    'quiero terminar mi pedido',
+    '¿cómo le hago para que me lo envíen?',
   ]),
 
   ...group(

@@ -75,3 +75,24 @@ export function isCheckoutStartRequest(
     return true;
   return context.productOffered !== true && CLOSING_TAKE.test(normalized);
 }
+
+/*
+ * natural-language T9 (S10c): «mi pedido» said about the cart (live eval
+ * rerun 2026-12-08: «Quiero finalizar mi pedido» / «¿Cómo hago para que me
+ * lo manden?» got getMyOrders «no tiene pedidos»). Whole-message only; the
+ * agent uses it ONLY with cart lines and nothing placed or set aside, where
+ * «mi pedido» can only be the cart.
+ */
+const ORDER_WORD = '(?:mi|el) pedido';
+const CART_ORDER_ACTION = `(?:(?:finalizar|terminar|completar|cerrar|concluir) (?:${ORDER_WORD}|(?:la|mi) compra)|hacer ${ORDER_WORD})`;
+const CART_ORDER_WANT = `(?:${WANT}|ya )`;
+const SEND_IT =
+  '(?:(?:como|que) (?:le |lo )?(?:hago|hacemos|tengo que hacer) (?:para|pa) que me (?:lo|la|los|las) (?:manden|envien|mandes|envies|traigan|lleven))';
+const CART_ORDER_WISH = new RegExp(
+  `^${LEAD}(?:${CART_ORDER_WANT}?${CART_ORDER_ACTION}|(?:ya )?(?:quiero|quisiera) ${ORDER_WORD}|${SEND_IT})${TAIL}$`,
+);
+
+/** True for «finalizar mi pedido», «ya quiero mi pedido», «¿cómo hago para que me lo manden?». */
+export function isCartOrderWish(text: string): boolean {
+  return CART_ORDER_WISH.test(normalize(text));
+}

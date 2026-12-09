@@ -69,6 +69,15 @@ export const NEGATIVE_CASES: NlCase[] = [
         state: 'cart',
         expect: ['model', 'tool:setCartItem', 'tool:adjustCartItem'],
       },
+      // T9 (S10d): an address change, never the forget confirmation.
+      {
+        text: 'borra mi dirección y pon esta: Av. Juárez 5, Centro',
+        expect: ['model', 'tool:updateCheckoutDetails'],
+      },
+      {
+        text: 'olvida mi domicilio anterior, ya me cambié a la colonia Roma',
+        expect: ['model', 'tool:updateCheckoutDetails'],
+      },
     ],
   ),
 
@@ -163,6 +172,11 @@ export const NEGATIVE_CASES: NlCase[] = [
       // T6 (S7): more policy questions / negations.
       '¿Me cobran algo si cancelo mi apartado?',
       'no me lo cancelen, ahorita no puedo pasar pero sí lo quiero',
+      // T9 (S10a): more keeps / policy questions.
+      'todavía lo quiero, déjalo así',
+      'no lo vayan a cancelar porfa, sí paso por él',
+      'no quiero cancelarlo, nada más preguntaba',
+      'que pasa si ya no lo quiero cuando llegue',
     ],
   ),
 
@@ -311,6 +325,18 @@ export const NEGATIVE_CASES: NlCase[] = [
       '¿Me guardas el carrito para mañana?',
       'no quiero pagar todavía',
       '¿Cuánto tarda en llegar si lo pido hoy?',
+      // T9 (S10c): with a WAITING backorder too, «mi pedido» may be the
+      // backorder: never forced into the checkout.
+      {
+        text: 'ya quiero mi pedido',
+        state: 'cart_and_backorder',
+        expect: [
+          'model',
+          'route:backorder.status',
+          'tool:getMyOrders',
+          'tool:lookupCheckoutCustomer',
+        ],
+      },
     ],
   ),
 

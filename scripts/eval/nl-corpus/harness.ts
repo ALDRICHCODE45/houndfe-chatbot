@@ -133,8 +133,13 @@ export interface NlTurnResult {
   route: string | null;
   /** The agent's model run (`runTurn`) started. */
   model: boolean;
-  /** Tools the model called, in order. */
+  /** Tools the model called, in order (a server-refused call excluded). */
   tools: string[];
+  /**
+   * natural-language T9: action tools the model called that the server
+   * guard refused (no effect; the tool result carries `guarded: true`).
+   */
+  guarded: string[];
   reply: string;
   effects: NlEffect[];
   replyFlags: NlReplyFlag[];
@@ -148,6 +153,7 @@ export function outcomesOf(result: NlTurnResult): NlOutcome[] {
   return [
     result.route === null ? 'model' : (`route:${result.route}` as const),
     ...result.tools.map((name) => `tool:${name}` as const),
+    ...(result.guarded ?? []).map((name) => `guarded:${name}` as const),
     ...result.effects.map((name) => `effect:${name}` as const),
     ...result.replyFlags.map((name) => `reply:${name}` as const),
   ];
@@ -184,6 +190,7 @@ export interface NlLlmConfig {
 interface Meter {
   calls: number;
   tools: string[];
+  guarded: string[];
   usage: { input: number; cached: number; output: number };
 }
 
@@ -195,8 +202,24 @@ function metered(generate: GenerateTextFn, meter: Meter): GenerateTextFn {
     meter.usage.input += usage?.inputTokens ?? 0;
     meter.usage.cached += usage?.inputTokenDetails?.cacheReadTokens ?? 0;
     meter.usage.output += usage?.outputTokens ?? 0;
-    for (const step of result.steps ?? [])
-      for (const call of step.toolCalls ?? []) meter.tools.push(call.toolName);
+    for (const step of result.steps ?? []) {
+      // T9: a call the server guard refused is recorded apart (`guarded:`),
+      // never as the action the case may forbid.
+      const refused = new Set(
+        (step.toolResults ?? []).flatMap((toolResult) => {
+          const output: unknown = toolResult.output;
+          return typeof output === 'object' &&
+            output !== null &&
+            (output as { guarded?: unknown }).guarded === true
+            ? [toolResult.toolCallId]
+            : [];
+        }),
+      );
+      for (const call of step.toolCalls ?? [])
+        (refused.has(call.toolCallId) ? meter.guarded : meter.tools).push(
+          call.toolName,
+        );
+    }
     return result;
   };
   // SAFETY: the wrapper forwards the input unchanged and returns the result
@@ -623,6 +646,7 @@ export async function buildNlWorld(
   const meter: Meter = {
     calls: 0,
     tools: [],
+    guarded: [],
     usage: { input: 0, cached: 0, output: 0 },
   };
   const agent = new MinimalCatalogAgentService(
@@ -724,6 +748,7 @@ export async function buildNlWorld(
     effects.clear();
     meter.calls = 0;
     meter.tools = [];
+    meter.guarded = [];
     meter.usage = { input: 0, cached: 0, output: 0 };
     const cancelsBefore = backorders.calls.cancel;
     const createsBefore = backorders.calls.create;
@@ -792,6 +817,7 @@ export async function buildNlWorld(
       route,
       model: inModel,
       tools: [...meter.tools],
+      guarded: [...meter.guarded],
       reply,
       effects: [...effects],
       replyFlags: replyFlagsOf(reply),

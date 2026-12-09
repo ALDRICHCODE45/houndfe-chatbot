@@ -4,7 +4,10 @@ import {
   isBackorderCancelAsk,
   isBackorderConfirmAsk,
   isCompletedPaymentReport,
+  isForgetMyDataAsk,
   isPayInStoreChoice,
+  keepsBackorder,
+  paysInStoreInWords,
 } from './action-guards';
 
 /**
@@ -148,5 +151,91 @@ describe('isBackorderCancelAsk / isBackorderConfirmAsk / folioSaidByCustomer', (
       'BO-000013',
     );
     expect(folioSaidByCustomer(null, 'el BO-000013')).toBe(null);
+  });
+});
+
+/**
+ * natural-language T9 (S10): the live eval rerun after T6
+ * (scripts/eval/out/nl-2026-12-08T23-27-14-848Z.md).
+ */
+describe('T9 (S10a): cancelMyBackorder never asks on a negation or a keep', () => {
+  it.each([
+    'no, no lo cancelen',
+    'No me lo cancelen porfa, sí lo voy a recoger',
+    'mi esposa dice que ya no lo quiere pero yo sí, déjalo así',
+    'no me lo cancelen, ahorita no puedo pasar pero sí lo quiero',
+    'no lo cancelo, todavía lo quiero',
+    'déjalo así',
+    'todavía lo quiero',
+    'sí lo voy a recoger',
+    'no quiero cancelarlo, nada más preguntaba',
+    'no lo quiero cancelar',
+    'no lo vayan a cancelar porfa',
+  ])('%j keeps the backorder: no cancel question', (text) => {
+    expect(keepsBackorder(text)).toBe(true);
+    expect(isBackorderCancelAsk(text)).toBe(false);
+  });
+
+  it.each([
+    '¿Qué pasa si ya no lo quiero cuando llegue?',
+    'que pasa si ya no lo quiero cuando llegue',
+    '¿y si ya no lo quiero me cobran?',
+  ])('%j is a policy question: no cancel question', (text) => {
+    expect(isBackorderCancelAsk(text)).toBe(false);
+  });
+
+  it.each([
+    'Oiga, lo que les encargué mejor ya no, gracias',
+    'ya no lo quiero',
+    'no, ya no lo quiero, cancélalo',
+    'No, cancélalo',
+    'quítenme de la espera',
+    'ya lo conseguí en otro lado, cancélenlo',
+    'cancela mi pedido apartado',
+    'mejor dejalo asi, ya no quiero esperar a que llegue',
+  ])('existing behavior: %j still asks the cancel confirmation', (text) => {
+    expect(keepsBackorder(text)).toBe(false);
+    expect(isBackorderCancelAsk(text)).toBe(true);
+  });
+});
+
+describe('T9 (S10d): forgetMyData is never the delivery data / address', () => {
+  it.each([
+    'borra mis datos de entrega y usa esta dirección: Calle Pino 12, Coyoacán',
+    'borra mi dirección y pon esta: Av. Juárez 5, Centro',
+    'elimina mis datos de envío, ahora es otra dirección',
+    'olvida mi domicilio anterior, ya me cambié',
+  ])('%j is an address change, not a forget request', (text) => {
+    expect(isForgetMyDataAsk(text)).toBe(false);
+  });
+
+  it.each([
+    'borra mis datos por favor',
+    'bórrame de su sistema, ya no quiero que tengan mis datos',
+    'borra mis datos de la tarjeta',
+    'Borra todo lo que sepas de mí',
+  ])('existing behavior: %j still asks the forget confirmation', (text) => {
+    expect(isForgetMyDataAsk(text)).toBe(true);
+  });
+});
+
+describe('T9 (S10e): pay in store named in words (chooseStorePickup on a placed order)', () => {
+  it.each([
+    'Mejor en tienda, ahí le pago con tarjeta',
+    'mejor lo pago en tienda',
+    'Lo pago en efectivo cuando lo recoja',
+    'mejor pago allá en la sucursal',
+  ])('%j chooses paying in store', (text) => {
+    expect(paysInStoreInWords(text)).toBe(true);
+  });
+
+  it.each([
+    'mejor lo pago por transferencia y paso por él',
+    '¿Cuánto tiempo me guardan el pedido si lo pago en tienda?',
+    'no voy a poder pasar a la tienda esta semana',
+    'mejor paso a recogerlo a la tienda',
+    '¿Dónde queda la tienda?',
+  ])('%j is not a pay-in-store choice', (text) => {
+    expect(paysInStoreInWords(text)).toBe(false);
   });
 });

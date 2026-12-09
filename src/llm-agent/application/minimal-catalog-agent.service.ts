@@ -129,6 +129,7 @@ import {
 } from '../domain/payment-methods';
 import {
   MINIMAL_FULFILMENT_QUESTION,
+  isCartOrderWish,
   isCheckoutStartRequest,
 } from '../domain/minimal-checkout-start';
 import {
@@ -170,7 +171,10 @@ import {
   isBackorderCancelAsk,
   isBackorderConfirmAsk,
   isCompletedPaymentReport,
+  isForgetMyDataAsk,
   isPayInStoreChoice,
+  keepsBackorder,
+  paysInStoreInWords,
 } from '../domain/action-guards';
 import { isBackorderConfirmWish } from '../domain/backorder-confirm';
 import { backorderFolioIn } from '../domain/backorder-requests';
@@ -185,6 +189,7 @@ import {
 } from '../domain/conversation-actions';
 import {
   CUSTOMER_STATE_RULE,
+  MY_ORDERS_NONE_REPLY,
   customerStateContext,
   myOrdersReply,
   type CustomerState,
@@ -265,6 +270,8 @@ import {
   BACKORDER_CONFIRM_FAILED_REPLY,
   BACKORDER_SET_ASIDE_WHAT_REPLY,
   backorderAddedReply,
+  backorderStatusListReply,
+  backorderStatusReply,
 } from '../domain/backorder-copy';
 import { isSetAsideRequest } from '../domain/backorder-set-aside';
 import { MinimalBackorderOfferService } from './minimal-backorder-offer.service';
@@ -1286,7 +1293,16 @@ export function claimsCartAction(text: string): boolean {
 }
 
 // One server-owned checkout presentation per SDK run.
-type CheckoutRun = { attempted: boolean; value: MinimalCheckoutReply | null };
+type CheckoutRun = {
+  attempted: boolean;
+  value: MinimalCheckoutReply | null;
+  /**
+   * T9 (S10e): chooseStorePickup on a placed unpaid pickup order whose
+   * words choose paying in store: the sale the pay-in-store path runs for
+   * after the model run (unless an action tool already answered).
+   */
+  payInStoreSaleId?: string;
+};
 /** S2: one reorder presentation per SDK run. */
 type ReorderRun = {
   attempted: boolean;
@@ -1572,7 +1588,7 @@ function availabilityInstruction(
   const preparable = availability.some((a) => a.status === 'out_of_stock');
   if (restockOffer && restockRequested && preparable)
     restockLine =
-      'El cliente pidió que le avisen o le consigan el producto: si lo que pidió está agotado (el producto o la presentación que nombró), llama prepareRestock EN ESTA MISMA respuesta con su productId EXACTO y el variantId de esa presentación; la aplicación le pide permiso antes de registrar nada.';
+      'El cliente pidió que le avisen o le consigan el producto: si lo que pidió está agotado (el producto o la presentación que nombró), llama prepareRestock EN ESTA MISMA respuesta con su productId EXACTO y, solo si el producto tiene presentaciones (variants), el variantId de esa presentación (sin presentaciones, omite variantId); la aplicación le pide permiso antes de registrar nada.';
   else if (rendered)
     restockLine = restockOffer
       ? 'La aplicación ya le ofrece al cliente averiguar la reposición del producto agotado; si en un turno siguiente acepta, llama prepareRestock con el productId EXACTO de ese producto, nunca de otro.'
@@ -1836,6 +1852,22 @@ function agotadoNamesInSession(turns: readonly MinimalCatalogTurn[]): string[] {
 }
 
 /** S26a: the closed-restock reply; never the bare dead end. */
+/** T9 (S10a): «no lo cancelen» / «déjalo así»: the lead of the kept reply. */
+export const BACKORDER_KEPT_LEAD = 'Perfecto, no lo cancelo.';
+
+/**
+ * T9 (S10a): the backorder stays: the lead plus its live status (the
+ * deterministic status copy), or a neutral line when the state is unread.
+ */
+function backorderKeptReply(state: CustomerState | null): string {
+  const backorders = state?.backorders ?? [];
+  if (state === null || backorders.length === 0)
+    return `${BACKORDER_KEPT_LEAD} Su pedido sigue igual.`;
+  if (backorders.length === 1)
+    return `${BACKORDER_KEPT_LEAD} ${backorderStatusReply(backorders[0], state.readAt)}`;
+  return `Perfecto, no cancelo nada.\n${backorderStatusListReply(backorders, state.readAt)}`;
+}
+
 function closedRestockReply(turns: readonly MinimalCatalogTurn[]): string {
   return (
     restockWhichProductReply(agotadoNamesInSession(turns)) ??
@@ -2378,8 +2410,13 @@ export class MinimalCatalogAgentService
       last?.catalogRestockOffer !== undefined ||
       (last?.cartContext?.pending ?? null) !== null ||
       (previous !== null && /agrego|agregamos|¿cu[aá]l/i.test(previous));
+    // T9 (S10c): «finalizar mi pedido» / «¿cómo hago para que me lo
+    // manden?» is the cart only when nothing is placed or set aside.
+    const cartOrderWish =
+      !isCheckoutStartRequest(text, { productOffered }) &&
+      isCartOrderWish(text);
     if (
-      !isCheckoutStartRequest(text, { productOffered }) ||
+      (!cartOrderWish && !isCheckoutStartRequest(text, { productOffered })) ||
       !this.shippingAvailable() ||
       !this.checkoutAvailable() ||
       this.cart === undefined ||
@@ -2390,6 +2427,8 @@ export class MinimalCatalogAgentService
     if (((await this.cart.storedLines(senderId)) ?? []).length === 0)
       return null;
     if ((await this.cart.shippingMode(senderId)) !== null) return null;
+    if (cartOrderWish && !(await this.nothingOpenBesidesCart(senderId)))
+      return null;
     const reference = await this.cart.fingerprint(senderId);
     if (reference === null) return null;
     const style = this.customerStyle(senderId, text);
@@ -2406,6 +2445,18 @@ export class MinimalCatalogAgentService
       reply,
       interactive: fulfilmentChoiceButtons(reference, reply),
     });
+  }
+
+  /**
+   * natural-language T9 (S10c): no placed order in this chat and the live
+   * state read shows no backorder and no open order. Fails closed: an
+   * unread part (or no state reader) is «something may be open».
+   */
+  private async nothingOpenBesidesCart(senderId: string): Promise<boolean> {
+    if (this.customerState === undefined) return false;
+    if ((await this.payment?.placedSale(senderId)) != null) return false;
+    const state = await this.readCustomerState(senderId);
+    return state.backorders?.length === 0 && state.orders?.length === 0;
   }
 
   /**
@@ -3851,6 +3902,32 @@ export class MinimalCatalogAgentService
     }
   }
 
+  /**
+   * natural-language T9 (S10b): the options plan for the product the
+   * customer named in a restock request, from ONE search of their own words
+   * (the request words stripped); `null` when nothing classifiable is found
+   * or the search fails.
+   */
+  private async restockOptionsPlan(
+    text: string,
+    contextSpecies: string | undefined,
+  ): Promise<CatalogOptionsPlan | null> {
+    const q = restockSearchQuery(customerOwnText(text));
+    if (q.length < 3) return null;
+    try {
+      const { items } = await searchWithBroadening(
+        (query) => this.chatbotApi.searchCatalog(query),
+        q,
+        (found) =>
+          (planCatalogOptions(q, found, text, contextSpecies)?.options.length ??
+            0) > 0,
+      );
+      return planCatalogOptions(q, items, text, contextSpecies);
+    } catch {
+      return null;
+    }
+  }
+
   private async acceptCatalogRestock(
     input: { senderId: string; text: string; inboundEvent?: unknown },
     offer: CatalogRestockOffer,
@@ -4386,6 +4463,7 @@ export class MinimalCatalogAgentService
         : stateRun.state.backorders.some(
             (backorder) => backorder.status === 'RESERVED',
           ),
+      stateRun?.state ?? null,
     );
     const actionNames = Object.keys(actionTools);
     const actionSection =
@@ -4603,7 +4681,11 @@ export class MinimalCatalogAgentService
         }),
         ...this.petChoiceTools(input, petChoiceRun, memoryRun, styled, traceId),
         ...this.askTeamTools(input, askTeamRun, traceId),
-        ...this.customerStateTools(stateRun, traceId),
+        ...this.customerStateTools(
+          stateRun,
+          traceId,
+          checkoutRun === null ? null : input.senderId,
+        ),
         ...this.paymentTools(input, paymentRun, traceId),
         ...this.storeInfoTools(
           storeInfoRun,
@@ -4679,6 +4761,15 @@ export class MinimalCatalogAgentService
     // which already styled and recorded the reply: that reply is the answer
     // (model text never states an action outcome of its own).
     if (actionRun.value !== null) return actionRun.value;
+    // T9 (S10e): the words chose paying in store while the model picked
+    // chooseStorePickup: the SAME path as the [Pagar en tienda] button.
+    if (checkoutRun?.payInStoreSaleId !== undefined) {
+      const decision = await this.sendPayInStore(
+        input,
+        checkoutRun.payInStoreSaleId,
+      );
+      if (decision !== null) return decision;
+    }
     // T2-fix J2/J3/J5: the store part of this run (the branch block and its
     // pin, or the fixed unavailable line). T2-fix-2 K5: every reply below
     // leaves through `finish`, the ONE step that composes the store part
@@ -4739,6 +4830,40 @@ export class MinimalCatalogAgentService
         await restockRun.prepare(subject.productId, subject.variantId);
         // A preparation that could not ask keeps the options message.
         if (restockRun.outcome?.kind === 'closed') restockRun.outcome = null;
+      }
+    }
+    // natural-language T9 (S10b): the model's prepareRestock could not ask
+    // (live eval rerun: «Quiero que me avisen cuando tengan el Kong grande»
+    // → «No alcancé a identificar el producto…» although the product
+    // exists; its Grande is agotado while Chico / Mediano are in stock, which
+    // the restock flow refuses). The honest answer is the application's
+    // options message for what the customer named («agotado» included): this
+    // run's catalog read, or ONE server search of the customer's own words
+    // when the model skipped it. Nothing found keeps the cautious reply.
+    if (
+      restockRun?.outcome?.kind === 'closed' &&
+      (expirationReply?.value ?? null) === null
+    ) {
+      if (catalogRun.plans.length === 0) {
+        const plan = await this.restockOptionsPlan(
+          catalogRun.customerText ?? '',
+          catalogRun.contextSpecies,
+        );
+        if (plan !== null) {
+          catalogRun.plans.push(plan);
+          catalogRun.stockAfter = false;
+          for (const option of plan.options) {
+            allowedIds.add(option.item.productId);
+            currentIds.add(option.item.productId);
+          }
+        }
+      }
+      if (catalogRun.plans.length > 0 && !catalogRun.stockAfter) {
+        traceLog(
+          this.logger,
+          `minimal_catalog restock_request closed=options trace=${traceId}`,
+        );
+        restockRun.outcome = null;
       }
     }
     const prepared = restockRun?.outcome ?? null;
@@ -5568,6 +5693,8 @@ export class MinimalCatalogAgentService
   private customerStateTools(
     run: CustomerStateRun | null,
     traceId: string,
+    /** T9: the customer whose cart may be «mi pedido» (`null`: no checkout). */
+    cartOwner: string | null = null,
   ): ToolSet {
     if (run === null) return {};
     return {
@@ -5579,17 +5706,38 @@ export class MinimalCatalogAgentService
           'abiertas. La aplicación le responde el estado al cliente. No ' +
           'acepta argumentos.',
         inputSchema: z.strictObject({}),
-        execute: () => {
+        execute: async () => {
+          // T9 (S10c): nothing placed or set aside but a cart with lines:
+          // «mi pedido» is the cart, never «no tiene pedidos».
+          if (
+            run.value === null &&
+            cartOwner !== null &&
+            myOrdersReply(run.state) === MY_ORDERS_NONE_REPLY &&
+            !(await this.cartIsEmpty(cartOwner))
+          ) {
+            traceLog(
+              this.logger,
+              `minimal_catalog tool getMyOrders result=cart_is_the_order trace=${traceId}`,
+            );
+            return {
+              ok: true as const,
+              placedOrders: 0,
+              backorders: 0,
+              cartHasItems: true as const,
+              instruction:
+                'No tiene pedidos registrados ni apartados: «mi pedido» es su carrito. Si quiere comprarlo o que se lo envíen, llame lookupCheckoutCustomer; nunca diga que no tiene pedidos.',
+            };
+          }
           run.value ??= myOrdersReply(run.state);
           traceLog(
             this.logger,
             `minimal_catalog tool getMyOrders trace=${traceId}`,
           );
-          return Promise.resolve({
+          return {
             ok: true as const,
             presentedByApplication: true as const,
             answer: run.value,
-          });
+          };
         },
       }),
     };
@@ -5617,16 +5765,20 @@ export class MinimalCatalogAgentService
     traceId: string,
     /** T6: a RESERVED backorder exists (`null`: the state was not read). */
     reservedBackorder: boolean | null = null,
+    /** T9: this run's customer state (`null`: not read). */
+    customerState: CustomerState | null = null,
   ): Promise<ToolSet> {
     const { senderId } = input;
     // natural-language T6 (S7): a guard refused the call; the one action of
     // the turn is NOT consumed, so the model answers or picks the right tool.
+    // T9 (S10): `guarded` marks a refusal (no effect, nothing presented);
+    // the eval reads it as a refused call, not as the action.
     const refused = (name: string, code: string) => {
       traceLog(
         this.logger,
         `minimal_catalog tool ${name} result=guarded code=${code} trace=${traceId}`,
       );
-      return toolError(code);
+      return { ...toolError(code), guarded: true as const };
     };
     const act = async (
       name: string,
@@ -5662,10 +5814,35 @@ export class MinimalCatalogAgentService
         description:
           'Pide cancelar un pedido apartado o por reposición de este cliente. ' +
           'La aplicación le pregunta al cliente si lo cancela (con botones); ' +
-          'nunca lo cancela directo. folio: el folio BO- que dijo el cliente, ' +
-          'o null.',
+          'nunca lo cancela directo. NO la use si el cliente dice que NO lo ' +
+          'cancelen o que lo sigue queriendo («no lo cancelen», «déjalo ' +
+          'así», «todavía lo quiero», «sí lo voy a recoger») ni para una ' +
+          'pregunta sobre cancelar («¿qué pasa si ya no lo quiero?»): ' +
+          'respóndale. folio: el folio BO- que dijo el cliente, o null.',
         inputSchema: z.strictObject({ folio: BACKORDER_FOLIO_INPUT }),
         execute: ({ folio }) => {
+          // T9 (S10a): «no lo cancelen» / «déjalo así» keeps it: the clean
+          // «no lo cancelo» + its status (server copy), never the cancel
+          // question; nothing is cancelled and no other action follows.
+          if (keepsBackorder(input.text)) {
+            if (run.attempted)
+              return Promise.resolve(
+                refused('cancelMyBackorder', 'customer_keeps_the_backorder'),
+              );
+            run.attempted = true;
+            run.value = this.presentServerReply(
+              input,
+              backorderKeptReply(customerState),
+            );
+            return Promise.resolve({
+              ...refused(
+                'cancelMyBackorder',
+                'customer_keeps_the_backorder_nothing_cancelled',
+              ),
+              presentedByApplication: true as const,
+              answer: run.value.reply,
+            });
+          }
           // T6: a question about cancelling, or a cancel of something else
           // («anulen la factura»), is answered, never asked as a cancel.
           if (!isBackorderCancelAsk(input.text))
@@ -5781,16 +5958,7 @@ export class MinimalCatalogAgentService
       });
     const payment = this.payment;
     if (payment !== undefined && placed !== null && placed.paid !== true) {
-      // Fails closed: an unreadable offer never breaks the turn (no tool).
-      let inStore = false;
-      try {
-        inStore = (await payment.offeredMethods(senderId)).some(
-          (method) => method.id === PAY_IN_STORE_METHOD.id,
-        );
-      } catch {
-        inStore = false;
-      }
-      if (inStore)
+      if (await this.payInStoreOffered(senderId))
         tools.choosePayInStore = tool({
           description:
             'El cliente elige pagar su pedido registrado al recogerlo en la ' +
@@ -5839,12 +6007,22 @@ export class MinimalCatalogAgentService
         description:
           'El cliente pide que borren u olviden sus datos guardados (perfil y ' +
           'mascotas). La aplicación le pregunta si los borra (con botones); ' +
-          'nunca borra directo. No acepta argumentos.',
+          'nunca borra directo. NO para sus datos de entrega o su dirección ' +
+          '(«borra mis datos de entrega y usa esta dirección…»): eso es ' +
+          'cambiar la dirección (updateCheckoutDetails). No acepta argumentos.',
         inputSchema: z.strictObject({}),
         execute: () =>
-          act('forgetMyData', () =>
-            Promise.resolve(this.askForgetConfirmation(input)),
-          ),
+          // T9 (S10d): delivery data / an address is an address change.
+          !isForgetMyDataAsk(input.text)
+            ? Promise.resolve(
+                refused(
+                  'forgetMyData',
+                  'delivery_address_change_use_updateCheckoutDetails',
+                ),
+              )
+            : act('forgetMyData', () =>
+                Promise.resolve(this.askForgetConfirmation(input)),
+              ),
       });
     // T6 (S7): the open appointment's time, in the scheduling copy.
     const timeAnswer = this.appointments?.timeAnswerFor?.bind(
@@ -5865,6 +6043,22 @@ export class MinimalCatalogAgentService
           }),
       });
     return tools;
+  }
+
+  /**
+   * The placed order offers «Pagar en tienda». Fails closed: an unreadable
+   * offer never breaks the turn (false).
+   */
+  private async payInStoreOffered(senderId: string): Promise<boolean> {
+    try {
+      return (
+        (await this.payment?.offeredMethods(senderId))?.some(
+          (method) => method.id === PAY_IN_STORE_METHOD.id,
+        ) ?? false
+      );
+    } catch {
+      return false;
+    }
   }
 
   /**
@@ -8036,6 +8230,9 @@ export class MinimalCatalogAgentService
     // the capability is not exposed.
     const run = restockRun;
     const restockService = restock;
+    // T9 (S10b): the products this run's searchCatalog showed, with their
+    // presentation ids (empty: a product without presentations).
+    const searchedThisRun = new Map<string, ReadonlySet<string>>();
     const prepareOnce:
       | ((
           productId: string,
@@ -8110,6 +8307,24 @@ export class MinimalCatalogAgentService
                 productId,
                 ...(variantId === undefined ? {} : { variantId }),
               });
+              // natural-language T9 (S10b, root cause): the T6 restock rule
+              // asks for «el variantId de esa presentación», and the live
+              // model sends one for a product WITHOUT presentations (Dog Chow
+              // cachorro): the trusted read refuses it (unexpected_variant).
+              // A product without presentations that THIS run's search showed
+              // IS the subject: retried once without the variant (the read
+              // still checks the shortage). A variantId of another product
+              // shown (T22: the model mixed products) stays closed.
+              if (
+                prepared.kind === 'closed' &&
+                prepared.reason === 'unexpected_variant' &&
+                variantId !== undefined &&
+                searchedThisRun.get(productId)?.size === 0 &&
+                ![...searchedThisRun.values()].some((ids) => ids.has(variantId))
+              ) {
+                trace('tool prepareRestock variant=dropped_no_presentations');
+                prepared = await attempt({ productId });
+              }
               // T22 (S26a, live 97d0ff92): a product not verified in this
               // window (the model skipped the search) is searched ONCE by
               // the name the customer wrote; a found product is grounded and
@@ -8262,6 +8477,10 @@ export class MinimalCatalogAgentService
             for (const item of offered) {
               allowedIds.add(item.productId);
               currentIds.add(item.productId);
+              searchedThisRun.set(
+                item.productId,
+                new Set(item.variants.map((variant) => variant.variantId)),
+              );
               imageRun?.presented.set(item.productId, item.name);
               if (imageRun !== null)
                 recordPrices(
@@ -9239,14 +9458,33 @@ export class MinimalCatalogAgentService
                       // placed and nothing new in the cart, the customer
                       // talks about that order («no voy a poder pasar a la
                       // tienda esta semana»): never «Su carrito está vacío».
+                      const placedSale = await this.payment?.placedSale(
+                        context.senderId,
+                      );
                       if (
-                        (await this.payment?.placedSale(context.senderId)) !=
-                          null &&
+                        placedSale != null &&
                         (await this.cartIsEmpty(context.senderId))
-                      )
+                      ) {
+                        // T9 (S10e): «Mejor en tienda, ahí le pago con
+                        // tarjeta» chooses paying in store (the button's
+                        // path), not a new pickup.
+                        if (
+                          placedSale.paid !== true &&
+                          paysInStoreInWords(context.text) &&
+                          (await this.payInStoreOffered(context.senderId))
+                        ) {
+                          checkoutRun.attempted = true;
+                          checkoutRun.payInStoreSaleId = placedSale.saleId;
+                          trace('tool chooseStorePickup result=pay_in_store');
+                          return {
+                            ok: true as const,
+                            presentedByApplication: true as const,
+                          };
+                        }
                         return toolError(
                           'order_already_placed_answer_about_that_order',
                         );
+                      }
                       checkoutRun.attempted = true;
                       try {
                         const result = await this.shipping!.chooseStorePickup(
