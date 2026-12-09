@@ -142,7 +142,14 @@ let maxCaseUsd = 0;
 let budgetHit = false;
 
 function generatorFor(c: NlCase): GenerateTextFn {
-  if (dryRun !== null) return cannedGenerate(dryRun, expectedTools(c), c.text);
+  if (dryRun !== null)
+    return cannedGenerate(
+      dryRun,
+      expectedTools(c),
+      c.text,
+      undefined,
+      c.oracleInput === undefined ? {} : { getMyOrders: c.oracleInput },
+    );
   const wrapped = (input: Parameters<GenerateTextFn>[0]) => {
     // Checked before every call: a run never crosses the cap by much.
     if (spentUsd >= maxUsd) {

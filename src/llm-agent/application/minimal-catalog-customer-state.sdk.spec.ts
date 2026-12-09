@@ -341,3 +341,130 @@ describe('natural-language T2: customer state in the model turn', () => {
     expect(replyOf(decision)).toBe(CANONICAL_USTED);
   });
 });
+
+/** T10 (S11): five open A-… sales next to BO-000002, as in the live dump. */
+const openSale = (n: number, over: Partial<OrderHistoryResponse> = {}) =>
+  ({
+    ...ORDER,
+    saleId: `s-${n}`,
+    folio: `A-202612-00000${n}`,
+    confirmedAt: `2026-12-08T18:0${n}:00.000Z`,
+    deliveryStatus: 'PENDING',
+    paymentState: 'PENDING',
+    paymentStatus: 'CREDIT',
+    paidCents: 0,
+    debtCents: 17800,
+    totalCents: 17800,
+    items: [
+      {
+        productId: 'p-9',
+        variantId: null,
+        productName: 'Arena para gato 10 kg',
+        variantName: null,
+        quantity: 1,
+        unitPriceCents: 17800,
+      },
+    ],
+    ...over,
+  }) as OrderHistoryResponse;
+
+const callMyOrdersWith = (input: object) => ({
+  ...callMyOrders(),
+  content: [
+    {
+      type: 'tool-call',
+      toolCallId: 'c1',
+      toolName: 'getMyOrders',
+      input: JSON.stringify(input),
+    },
+  ],
+});
+
+describe('natural-language T10 (S11): getMyOrders answers only what was asked', () => {
+  beforeEach(() => {
+    jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  const many = () =>
+    fakes({
+      orders: () => Promise.resolve([1, 2, 3, 4, 5].map((n) => openSale(n))),
+    });
+
+  it('S11 live: «lo de los peces» with six open orders → the model passes product, the server answers only BO-000002', async () => {
+    const h = harness(
+      [callMyOrdersWith({ product: 'peces' }), say('x')],
+      many(),
+    );
+    const decision = await h.agent.tryHandle({
+      senderId: SENDER,
+      text: LIVE_TEXT,
+    });
+    expect(replyOf(decision)).toBe(CANONICAL_USTED);
+    expect(replyOf(decision)).not.toContain('A-202612');
+  });
+
+  it('the tool offers optional folio / product / kind and its description asks for them', () => {
+    const h = harness([say('x')], many());
+    return h.agent.tryHandle({ senderId: SENDER, text: 'hola' }).then(() => {
+      const tool = h.seen[0].tools!.getMyOrders as {
+        description: string;
+        inputSchema: { jsonSchema?: unknown };
+      };
+      expect(tool.description).toContain('folio');
+      expect(tool.description).toContain('product');
+      expect(tool.description).toContain('kind');
+      expect(tool.description).not.toContain('No acepta argumentos');
+    });
+  });
+
+  it.each([
+    [
+      { folio: 'A-202612-000003' },
+      'Su pedido A-202612-000003 ($178.00): pendiente de pago; pendiente de entrega.',
+    ],
+    [
+      { kind: 'latest' },
+      'Su pedido A-202612-000005 ($178.00): pendiente de pago; pendiente de entrega.',
+    ],
+    [{ kind: 'backorder' }, CANONICAL_USTED],
+    [
+      { product: 'arnés' },
+      'No encontré un pedido con «arnés». ¿Me dice el folio o qué compró?',
+    ],
+  ])('focus %j → the filtered server reply', async (focus, expected) => {
+    const h = harness([callMyOrdersWith(focus), say('x')], many());
+    const decision = await h.agent.tryHandle({
+      senderId: SENDER,
+      text: 'oiga y lo de mi pedido?',
+    });
+    expect(replyOf(decision)).toBe(expected);
+  });
+
+  it('no focus → the compact summary (≤ 3 bullets + «Y N más»)', async () => {
+    const h = harness([callMyOrders(), say('x')], many());
+    const decision = await h.agent.tryHandle({
+      senderId: SENDER,
+      text: 'oiga, ¿cómo van mis pedidos?',
+    });
+    const reply = replyOf(decision);
+    expect(reply.split('\n').filter((l) => l.startsWith('• '))).toHaveLength(3);
+    expect(reply).toContain('\n\nY 3 más. ¿De cuál quiere saber?');
+    expect(
+      reply.startsWith('Le resumo sus pedidos abiertos:\n\n• BO-000002'),
+    ).toBe(true);
+  });
+
+  it('a later focused call replaces an earlier unfocused one in the same run', async () => {
+    const h = harness(
+      [callMyOrders(), callMyOrdersWith({ product: 'peces' }), say('x')],
+      many(),
+    );
+    const decision = await h.agent.tryHandle({
+      senderId: SENDER,
+      text: LIVE_TEXT,
+    });
+    expect(replyOf(decision)).toBe(CANONICAL_USTED);
+  });
+});

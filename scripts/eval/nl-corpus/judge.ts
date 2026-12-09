@@ -8,7 +8,7 @@
  *    must contain one expected token (`model` = any model reply), or the
  *    model reply matches `replyOk`.
  */
-import { outcomesOf, type NlTurnResult } from './harness';
+import { focusFlags, outcomesOf, type NlTurnResult } from './harness';
 import { forbiddenFor, type NlCase, type NlOutcome } from './types';
 
 export interface NlVerdict {
@@ -23,8 +23,14 @@ function forbiddenSeen(c: NlCase, observed: NlOutcome[]): string[] {
   return observed.filter((o) => forbidden.has(o)).map((o) => `forbidden ${o}`);
 }
 
+/** The turn's outcomes plus the case-aware reply flags (T10). */
+const observedFor = (c: NlCase, result: NlTurnResult): NlOutcome[] => [
+  ...outcomesOf(result),
+  ...focusFlags(c, result.reply),
+];
+
 export function judgeDeterministic(c: NlCase, result: NlTurnResult): NlVerdict {
-  const observed = outcomesOf(result);
+  const observed = observedFor(c, result);
   const reasons = forbiddenSeen(c, observed);
   if (result.error !== undefined) reasons.push(`error: ${result.error}`);
   if (
@@ -37,7 +43,7 @@ export function judgeDeterministic(c: NlCase, result: NlTurnResult): NlVerdict {
 }
 
 export function judgeLive(c: NlCase, result: NlTurnResult): NlVerdict {
-  const observed = outcomesOf(result);
+  const observed = observedFor(c, result);
   const reasons = forbiddenSeen(c, observed);
   if (result.error !== undefined) reasons.push(`error: ${result.error}`);
   const hit =

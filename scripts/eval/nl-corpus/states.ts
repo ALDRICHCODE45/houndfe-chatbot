@@ -176,6 +176,90 @@ const unpaidHistory = (now: number, pickup: boolean) =>
     paymentState: 'PENDING',
   });
 
+/** T10 (S11): one backend-history sale of the several-orders state. */
+const manySale = (
+  now: number,
+  n: number,
+  hoursAgo: number,
+  productName: string,
+  over: Partial<OrderHistoryResponse>,
+): OrderHistoryResponse =>
+  historyOrder(now, {
+    saleId: `e0000000-0000-4000-8000-00000000010${n}`,
+    confirmedAt: new Date(now - hoursAgo * 60 * 60_000).toISOString(),
+    deliveryStatus: 'PENDING',
+    items: [
+      {
+        productId: `a0000000-0000-4000-8000-00000000090${n}`,
+        variantId: null,
+        productName,
+        variantName: null,
+        quantity: 1,
+        unitPriceCents: over.totalCents ?? 10000,
+      },
+    ],
+    payments: [],
+    ...over,
+  });
+
+/**
+ * T10 (S11): the live dump of 2026-12-09 — BO-000002 (fish food, set aside
+ * 3 days ago) and five open sales, latest first: A-202612-000004 unpaid,
+ * A-202612-000003 receipt in review, A-202612-000002 paid and on its way,
+ * A-202611-000004 partially paid, A-202611-000003 paid, to deliver.
+ */
+export const MANY_FISH_FOOD = 'Alimento para Peces Tropicales 100 g';
+function ordersMany(now: number): NlStateFixture {
+  const unpaidOver = (total: number): Partial<OrderHistoryResponse> => ({
+    paymentStatus: 'CREDIT',
+    paymentState: 'PENDING',
+    totalCents: total,
+    paidCents: 0,
+    debtCents: total,
+  });
+  return {
+    ...EMPTY,
+    backorders: [
+      backorder(now, {
+        productName: MANY_FISH_FOOD,
+        scheduledAt: new Date(now - 3 * DAY).toISOString(),
+      }),
+    ],
+    history: [
+      manySale(now, 4, 1, 'Arena para gato 10 kg', {
+        folio: 'A-202612-000004',
+        ...unpaidOver(17800),
+      }),
+      manySale(now, 3, 30, 'Croquetas Royal Canin Medium Adult 15 kg', {
+        folio: 'A-202612-000003',
+        ...unpaidOver(231800),
+        paymentState: 'RECEIPT_PENDING',
+      }),
+      manySale(now, 2, 80, 'Collar antipulgas Seresto perro grande', {
+        folio: 'A-202612-000002',
+        deliveryStatus: 'SHIPPED',
+        totalCents: 45000,
+        paidCents: 45000,
+        debtCents: 0,
+      }),
+      manySale(now, 1, 200, 'Juguete Kong Classic mediano', {
+        folio: 'A-202611-000004',
+        paymentStatus: 'PARTIAL',
+        paymentState: 'PARTIALLY_PAID',
+        totalCents: 89000,
+        paidCents: 50000,
+        debtCents: 39000,
+      }),
+      manySale(now, 0, 300, 'Cama ortopédica para perro', {
+        folio: 'A-202611-000003',
+        totalCents: 120000,
+        paidCents: 120000,
+        debtCents: 0,
+      }),
+    ],
+  };
+}
+
 export function stateFixture(name: NlStateName, now: number): NlStateFixture {
   const placed = (over: Partial<NlPlacedSale> = {}): NlPlacedSale => ({
     saleId: SALE_ID,
@@ -272,6 +356,8 @@ export function stateFixture(name: NlStateName, now: number): NlStateFixture {
       return { ...EMPTY, cart: true };
     case 'cart_and_backorder':
       return { ...EMPTY, cart: true, backorders: [backorder(now)] };
+    case 'orders_many':
+      return ordersMany(now);
     case 'restock_open':
       return {
         ...EMPTY,

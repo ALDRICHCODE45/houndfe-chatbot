@@ -191,6 +191,7 @@ import {
   CUSTOMER_STATE_RULE,
   MY_ORDERS_NONE_REPLY,
   customerStateContext,
+  MY_ORDERS_KINDS,
   myOrdersReply,
   type CustomerState,
   type PendingBackorderOffer,
@@ -5703,10 +5704,19 @@ export class MinimalCatalogAgentService
           'Consulta el estado real de los pedidos de este cliente (por su ' +
           'número de WhatsApp): pedidos apartados o por reposición, pedidos ' +
           'registrados con su pago y entrega, y consultas de reposición ' +
-          'abiertas. La aplicación le responde el estado al cliente. No ' +
-          'acepta argumentos.',
-        inputSchema: z.strictObject({}),
-        execute: async () => {
+          'abiertas. La aplicación le responde el estado al cliente. Si el ' +
+          'cliente se refiere a algo concreto, pase el foco (todo opcional): ' +
+          'folio (el folio que escribió), product (sus palabras del ' +
+          'producto, p. ej. «peces»), kind (backorder = lo que apartó o ' +
+          'encargó; latest = el último; payment = lo que pagó o su ' +
+          'comprobante; unpaid = lo que debe; delivery = envío o entrega; ' +
+          'order = sus compras; all = todo). Sin foco: un resumen corto.',
+        inputSchema: z.strictObject({
+          folio: z.string().max(40).optional(),
+          product: z.string().max(80).optional(),
+          kind: z.enum(MY_ORDERS_KINDS).optional(),
+        }),
+        execute: async (focus) => {
           // T9 (S10c): nothing placed or set aside but a cart with lines:
           // «mi pedido» is the cart, never «no tiene pedidos».
           if (
@@ -5728,10 +5738,20 @@ export class MinimalCatalogAgentService
                 'No tiene pedidos registrados ni apartados: «mi pedido» es su carrito. Si quiere comprarlo o que se lo envíen, llame lookupCheckoutCustomer; nunca diga que no tiene pedidos.',
             };
           }
-          run.value ??= myOrdersReply(run.state);
+          // T10 (S11): the server filters by the model's focus; a later
+          // (more precise) call of the same run replaces the earlier one.
+          run.value = myOrdersReply(run.state, focus);
           traceLog(
             this.logger,
-            `minimal_catalog tool getMyOrders trace=${traceId}`,
+            `minimal_catalog tool getMyOrders focus=${
+              [
+                focus.folio === undefined ? null : 'folio',
+                focus.product === undefined ? null : 'product',
+                focus.kind ?? null,
+              ]
+                .filter((part) => part !== null)
+                .join('+') || 'none'
+            } trace=${traceId}`,
           );
           return {
             ok: true as const,

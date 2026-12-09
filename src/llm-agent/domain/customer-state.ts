@@ -3,7 +3,6 @@ import type { OrderHistoryResponse } from '../../chatbot-api/domain/dtos/sales.d
 import {
   backorderDate,
   backorderDateTime,
-  backorderStatusListReply,
   backorderStatusReply,
 } from './backorder-copy';
 import { money } from './whatsapp-format';
@@ -61,7 +60,13 @@ export const CUSTOMER_STATE_RULE =
   '\n\nPedidos del cliente: si pregunta por sus pedidos, apartados, pedidos por ' +
   'reposición, consultas de reposición, pagos o entregas, con cualquier ' +
   'redacción (también con saludo, sin acentos o de forma indirecta), llama ' +
-  'getMyOrders sin argumentos: la aplicación le responde el estado real. ' +
+  'getMyOrders: la aplicación le responde el estado real. Si se refiere a ' +
+  'algo concreto, pásale el foco: folio (el que escribió), product (las ' +
+  'palabras del producto que usó, p. ej. «lo de los peces» → product ' +
+  '"peces") o kind (backorder: lo que apartó o encargó; latest: el último; ' +
+  'payment: lo que pagó o su comprobante; unpaid: lo que debe; delivery: ' +
+  'envío o entrega; order: sus compras). Sin foco («¿cómo van mis ' +
+  'pedidos?») llámala sin argumentos: responde un resumen corto. ' +
   'Usa solo el "Estado actual del cliente" y getMyOrders: nunca inventes un ' +
   'estado, una fecha, un folio ni un monto. Para responder sobre sus propios ' +
   'pedidos no pidas datos que no hacen falta (nombre de mascota, folio, ' +
@@ -141,30 +146,339 @@ function restockLine(request: OpenRestockRequest): string {
 }
 
 /**
- * The server-owned answer of getMyOrders: the deterministic backorder status
- * copy (`backorderStatusReply` / `backorderStatusListReply`), one line per
- * open placed order and per open RESTOCK request. With nothing readable, or
+ * natural-language T10 (S11): what the customer asked about, chosen by the
+ * model from the customer's words; the SERVER filters. `folio`: exact
+ * (case, spaces and dashes ignored); `product`: the customer's product
+ * words, matched word by word (accents, plurals ignored) against backorder
+ * product names, sale item names (the order history carries them) and
+ * restock product names; `kind`: a part of the state (`latest` = the most
+ * recent one). Several given: all must hold.
+ */
+export const MY_ORDERS_KINDS = [
+  'backorder',
+  'order',
+  'payment',
+  'unpaid',
+  'delivery',
+  'latest',
+  'all',
+] as const;
+export type MyOrdersKind = (typeof MY_ORDERS_KINDS)[number];
+
+export interface MyOrdersFocus {
+  readonly folio?: string | null;
+  readonly product?: string | null;
+  readonly kind?: MyOrdersKind | null;
+}
+
+type Entry =
+  | { readonly type: 'backorder'; readonly backorder: BackorderBot }
+  | { readonly type: 'order'; readonly order: OrderHistoryResponse }
+  | { readonly type: 'restock'; readonly request: OpenRestockRequest };
+
+/** Bullets shown in a summary (S11: at most 3, then «Y N más»). */
+const SUMMARY_MAX = 3;
+const FOCUS_WORDS_MAX = 40;
+const SUMMARY_HINT = '¿De cuál quiere saber?';
+const NO_MATCH_ASK = '¿Me dice el folio o qué compró?';
+
+/** Words that never identify a product («lo de los peces que les dije»). */
+const STOPWORDS = new Set(
+  (
+    'los las que les del para con por una uno unos unas mis tus sus este esta ' +
+    'eso esto ese esa dije pedi pedido pedidos compra compre compras producto ' +
+    'productos cosa cosas encargo encargue aparte apartado mio mia'
+  ).split(' '),
+);
+
+const fold = (text: string): string =>
+  text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+
+/** One word and its singular forms: «peces» → peces, pece, pec, pez. */
+function forms(word: string): string[] {
+  const out = [word];
+  if (word.endsWith('ces') && word.length > 4)
+    out.push(`${word.slice(0, -3)}z`);
+  if (word.endsWith('es') && word.length > 4) out.push(word.slice(0, -2));
+  if (word.endsWith('s') && word.length > 3) out.push(word.slice(0, -1));
+  return out;
+}
+
+function wordForms(text: string, dropStopwords: boolean): Set<string> {
+  const out = new Set<string>();
+  for (const word of fold(text).split(/[^a-z0-9]+/)) {
+    if (word.length < 3 || !/[a-z]/.test(word)) continue;
+    if (dropStopwords && STOPWORDS.has(word)) continue;
+    for (const form of forms(word)) out.add(form);
+  }
+  return out;
+}
+
+const folioKey = (folio: string): string =>
+  fold(folio).replace(/[^a-z0-9]/g, '');
+
+function entryFolio(entry: Entry): string | null {
+  if (entry.type === 'backorder') return entry.backorder.folio;
+  if (entry.type === 'order') return entry.order.folio;
+  return null;
+}
+
+function entryNames(entry: Entry): string[] {
+  if (entry.type === 'backorder') return [label(entry.backorder)];
+  if (entry.type === 'restock') return [entry.request.productName];
+  return entry.order.items.map((item) =>
+    item.variantName === null
+      ? item.productName
+      : `${item.productName} ${item.variantName}`,
+  );
+}
+
+function entryTime(entry: Entry): number {
+  const at =
+    entry.type === 'backorder'
+      ? entry.backorder.scheduledAt
+      : entry.type === 'order'
+        ? entry.order.confirmedAt
+        : null;
+  const time = at === null ? NaN : Date.parse(at);
+  return Number.isNaN(time) ? 0 : time;
+}
+
+const UNPAID_STATES = new Set(['PENDING', 'PARTIALLY_PAID']);
+
+function unpaid(order: OrderHistoryResponse): boolean {
+  return order.paymentState === undefined
+    ? !paid(order)
+    : UNPAID_STATES.has(order.paymentState);
+}
+
+/**
+ * S11 relevance: backorders (an arrived one first), then placed orders that
+ * need action: unpaid → receipt in review → on its way → to deliver; then
+ * open restock requests. Ties: most recent first.
+ */
+function rank(entry: Entry): number {
+  if (entry.type === 'backorder')
+    return entry.backorder.status === 'RESERVED' ? 0 : 1;
+  if (entry.type === 'restock') return 7;
+  const order = entry.order;
+  if (unpaid(order)) return 2;
+  if (order.paymentState === 'RECEIPT_PENDING') return 3;
+  if (order.deliveryStatus === 'SHIPPED') return 4;
+  if (order.deliveryStatus === 'PENDING') return 5;
+  return 6;
+}
+
+const byRelevance = (a: Entry, b: Entry): number =>
+  rank(a) - rank(b) || entryTime(b) - entryTime(a);
+
+/** The first non-empty tier («lo que pagué»: the receipt in review first). */
+function firstTier(
+  entries: readonly Entry[],
+  tiers: readonly ((order: OrderHistoryResponse) => boolean)[],
+): Entry[] {
+  for (const tier of tiers) {
+    const hit = entries.filter((e) => e.type === 'order' && tier(e.order));
+    if (hit.length > 0) return hit;
+  }
+  return [];
+}
+
+function byKind(entries: readonly Entry[], kind: MyOrdersKind): Entry[] {
+  switch (kind) {
+    case 'backorder':
+      return entries.filter((e) => e.type === 'backorder');
+    case 'order':
+      return entries.filter((e) => e.type === 'order');
+    case 'unpaid':
+      return entries.filter((e) => e.type === 'order' && unpaid(e.order));
+    case 'payment':
+      return firstTier(entries, [
+        (o) => o.paymentState === 'RECEIPT_PENDING',
+        (o) => o.paymentState === 'PARTIALLY_PAID',
+        (o) => paid(o),
+      ]);
+    case 'delivery':
+      return firstTier(entries, [
+        (o) => o.deliveryStatus === 'SHIPPED',
+        (o) => o.deliveryStatus === 'PENDING' && paid(o),
+        (o) => o.deliveryStatus === 'PENDING',
+      ]);
+    case 'latest': {
+      const dated = entries.filter((e) => e.type !== 'restock');
+      if (dated.length === 0) return [];
+      return [
+        dated.reduce((best, e) => (entryTime(e) > entryTime(best) ? e : best)),
+      ];
+    }
+    case 'all':
+      return [...entries];
+  }
+}
+
+/** The customer's words, shown back as data: one line, bounded, no quotes. */
+function focusWords(text: string): string {
+  const flat = text
+    .replace(/[«»"“”]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return flat.length > FOCUS_WORDS_MAX
+    ? `${flat.slice(0, FOCUS_WORDS_MAX - 1)}…`
+    : flat;
+}
+
+const present = (text: string | null | undefined): text is string =>
+  typeof text === 'string' && text.trim() !== '';
+
+function applyFocus(entries: readonly Entry[], focus: MyOrdersFocus): Entry[] {
+  let out = [...entries];
+  if (present(focus.folio)) {
+    const key = folioKey(focus.folio);
+    out = out.filter((e) => {
+      const folio = entryFolio(e);
+      return folio !== null && folioKey(folio) === key;
+    });
+  }
+  if (present(focus.product)) {
+    const wanted = wordForms(focus.product, true);
+    out =
+      wanted.size === 0
+        ? []
+        : out.filter((e) =>
+            entryNames(e).some((name) =>
+              [...wordForms(name, false)].some((form) => wanted.has(form)),
+            ),
+          );
+  }
+  const kind = focus.kind ?? 'all';
+  return kind === 'all' ? out : byKind(out, kind);
+}
+
+const isFocused = (focus: MyOrdersFocus): boolean =>
+  present(focus.folio) ||
+  present(focus.product) ||
+  (focus.kind !== undefined && focus.kind !== null && focus.kind !== 'all');
+
+const KIND_NONE: Record<MyOrdersKind, string> = {
+  backorder: 'Por ahora no tiene pedidos apartados.',
+  order: 'Por ahora no tiene pedidos en curso.',
+  payment: 'No encontré un pedido con pago registrado.',
+  unpaid: 'Por ahora no tiene pedidos pendientes de pago.',
+  delivery: 'Por ahora no tiene pedidos pendientes de entrega.',
+  latest: 'No encontré ese pedido.',
+  all: 'No encontré ese pedido.',
+};
+
+function noMatchReply(focus: MyOrdersFocus): string {
+  const lead = present(focus.folio)
+    ? `No encontré el pedido ${focusWords(focus.folio)}.`
+    : present(focus.product)
+      ? `No encontré un pedido con «${focusWords(focus.product)}».`
+      : KIND_NONE[focus.kind ?? 'all'];
+  return `${lead} ${NO_MATCH_ASK}`;
+}
+
+/** The full sentence of one entry (the canonical copy for one match). */
+function entrySentence(entry: Entry, now: Date): string {
+  if (entry.type === 'backorder')
+    return backorderStatusReply(entry.backorder, now);
+  if (entry.type === 'order') return placedOrderLine(entry.order);
+  return restockLine(entry.request);
+}
+
+/** One summary bullet: «• A-1 · Arena 10 kg ($178.00): pendiente de pago.» */
+function entryBullet(entry: Entry, now: Date): string {
+  if (entry.type === 'restock')
+    return `• Consulta de reposición de ${clean(entry.request.productName)}: sigue abierta.`;
+  if (entry.type === 'backorder') {
+    const b = entry.backorder;
+    const head = `• ${b.folio} · ${clean(label(b))}: `;
+    if (b.status === 'RESERVED') {
+      const until =
+        b.reservedUntil !== null && Date.parse(b.reservedUntil) > now.getTime()
+          ? backorderDateTime(b.reservedUntil, now)
+          : null;
+      return until === null
+        ? `${head}ya llegó; se lo tenemos apartado.`
+        : `${head}ya llegó; se lo tenemos apartado hasta ${until.endsWith('.') ? until : `${until}.`}`;
+    }
+    const date =
+      Date.parse(b.estimatedAt) > now.getTime()
+        ? backorderDate(b.estimatedAt, now)
+        : null;
+    return `${head}en espera; ${date === null ? 'estamos confirmando la fecha con el equipo' : `llega aprox. el ${date}`}.`;
+  }
+  const order = entry.order;
+  const first = order.items.at(0);
+  const name =
+    first === undefined
+      ? ''
+      : ` · ${clean(first.variantName === null ? first.productName : `${first.productName} (${first.variantName})`)}${order.items.length > 1 ? ', entre otros' : ''}`;
+  const delivery = deliveryPhrase(order);
+  return (
+    `• ${order.folio ?? 'Pedido sin folio'}${name} (${money(order.totalCents)}): ` +
+    `${paymentPhrase(order)}${delivery === null ? '' : `; ${delivery}`}.`
+  );
+}
+
+function summary(lead: string, entries: readonly Entry[], now: Date): string {
+  const shown = entries.slice(0, SUMMARY_MAX).map((e) => entryBullet(e, now));
+  const more = entries.length - shown.length;
+  return [
+    lead,
+    '',
+    ...shown,
+    ...(more > 0 ? ['', `Y ${more} más. ${SUMMARY_HINT}`] : []),
+  ].join('\n');
+}
+
+/**
+ * The server-owned answer of getMyOrders. One open thing (or one match of
+ * the focus): its full sentence (the canonical backorder status copy, the
+ * placed order line, the restock line). Several: a compact summary (lead,
+ * blank line, at most 3 bullets most relevant first, «Y N más» + hint). A
+ * focus nothing matches: says so and asks which. With nothing readable, or
  * nothing found while a part is unknown, it never claims there is nothing.
  */
-export function myOrdersReply(state: CustomerState): string {
-  const lines: string[] = [];
-  const backorders = state.backorders ?? [];
-  if (backorders.length === 1)
-    lines.push(backorderStatusReply(backorders[0], state.readAt));
-  else if (backorders.length > 1)
-    lines.push(backorderStatusListReply(backorders, state.readAt));
-  for (const order of (state.orders ?? []).slice(0, PART_MAX))
-    lines.push(placedOrderLine(order));
-  for (const request of (state.restockRequests ?? []).slice(0, PART_MAX))
-    lines.push(restockLine(request));
+export function myOrdersReply(
+  state: CustomerState,
+  focus: MyOrdersFocus = {},
+): string {
+  const now = state.readAt;
+  const entries: Entry[] = [
+    ...(state.backorders ?? []).map(
+      (backorder) => ({ type: 'backorder', backorder }) as const,
+    ),
+    ...(state.orders ?? []).map((order) => ({ type: 'order', order }) as const),
+    ...(state.restockRequests ?? []).map(
+      (request) => ({ type: 'restock', request }) as const,
+    ),
+  ].sort(byRelevance);
   const unknown =
     state.backorders === null ||
     state.orders === null ||
     state.restockRequests === null;
-  if (lines.length === 0)
+  if (entries.length === 0)
     return unknown ? MY_ORDERS_FAILED_REPLY : MY_ORDERS_NONE_REPLY;
-  if (unknown) lines.push(MY_ORDERS_PARTIAL_NOTE);
-  return lines.join('\n');
+  const focused = isFocused(focus);
+  const matched = focused ? applyFocus(entries, focus) : entries;
+  if (matched.length === 0)
+    return unknown ? MY_ORDERS_FAILED_REPLY : noMatchReply(focus);
+  const body =
+    matched.length === 1
+      ? entrySentence(matched[0], now)
+      : summary(
+          !focused
+            ? state.restockRequests?.length
+              ? 'Le resumo sus pedidos y consultas abiertos:'
+              : 'Le resumo sus pedidos abiertos:'
+            : present(focus.product) && !present(focus.folio)
+              ? `Encontré ${matched.length} pedidos con «${focusWords(focus.product)}»:`
+              : `Encontré ${matched.length} pedidos:`,
+          matched,
+          now,
+        );
+  return unknown ? `${body}\n${MY_ORDERS_PARTIAL_NOTE}` : body;
 }
 
 function backorderFact(b: BackorderBot, now: Date): string {

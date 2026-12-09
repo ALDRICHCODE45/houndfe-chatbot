@@ -40,7 +40,14 @@ export type NlStateName =
    */
   | 'cart_and_backorder'
   /** An open RESTOCK request the team has not answered. */
-  | 'restock_open';
+  | 'restock_open'
+  /**
+   * natural-language T10 (S11): the live dump of 2026-12-09 — one WAITING
+   * backorder (BO-000002, fish food) and five open A-… sales in the
+   * backend history (unpaid, receipt in review, on its way, partial, to
+   * deliver). A focused question must answer only the matching order(s).
+   */
+  | 'orders_many';
 
 /**
  * What answered, as one token:
@@ -80,7 +87,12 @@ export type NlReplyFlag =
    * reposición» — prepareRestock was called but could not ask (the live
    * eval of 2026-12-08 counted these as passes).
    */
-  | 'restock-unidentified';
+  | 'restock-unidentified'
+  /**
+   * T10 (S11): a focused order question (`focusFolios`) answered with
+   * folios it was not about, or with more rows than matching orders.
+   */
+  | 'lists-unrelated-orders';
 
 export const NL_INTENTS = [
   'backorder.status',
@@ -138,6 +150,14 @@ export interface NlCase {
   allow?: readonly NlReplyFlag[];
   /** One line on why the case exists (shown on a failure). */
   note?: string;
+  /**
+   * natural-language T10 (S11): the question is about these orders only;
+   * a reply naming another folio, or with more bullets than these, is
+   * flagged `reply:lists-unrelated-orders`.
+   */
+  focusFolios?: readonly string[];
+  /** T10: the tool inputs of the oracle dry run (e.g. getMyOrders' focus). */
+  oracleInput?: Readonly<Record<string, unknown>>;
 }
 
 /** Shorthand used by the corpus files. */
@@ -177,6 +197,8 @@ export function forbiddenFor(c: NlCase): Set<NlOutcome> {
     'reply:asks-pet-name',
     'reply:empty-cart',
     'reply:feature-unavailable',
+    // T10: only ever observed on a focused case (see `focusFlags`).
+    'reply:lists-unrelated-orders',
     'route:unknown',
     ...(c.forbid ?? []),
   ]);

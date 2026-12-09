@@ -174,6 +174,24 @@ const REPLY_FLAGS: Array<[NlReplyFlag, RegExp]> = [
   ],
 ];
 
+/** An order folio in a reply: BO-000002, V-000042, A-202612-000004. */
+const FOLIO = /\b[A-Z]{1,3}-\d[\d-]*\d\b/g;
+
+/**
+ * natural-language T10 (S11): a focused order question (`focusFolios`)
+ * answered with another folio, or with more bullets than matching orders.
+ */
+export function focusFlags(c: NlCase, reply: string): NlOutcome[] {
+  const focus = c.focusFolios;
+  if (focus === undefined) return [];
+  const folios = reply.match(FOLIO) ?? [];
+  const bullets = reply.split('\n').filter((line) => /^\s*•/.test(line));
+  return folios.some((folio) => !focus.includes(folio)) ||
+    bullets.length > focus.length
+    ? ['reply:lists-unrelated-orders']
+    : [];
+}
+
 export function replyFlagsOf(reply: string): NlReplyFlag[] {
   return REPLY_FLAGS.filter(([, pattern]) => pattern.test(reply)).map(
     ([flag]) => flag,
@@ -238,8 +256,11 @@ export function cannedGenerate(
   expectedTools: readonly string[] = [],
   customerText = '',
   promptChars?: number[],
+  /** T10: per-tool inputs that replace the default (a case's oracleInput). */
+  inputs: Readonly<Record<string, object>> = {},
 ): GenerateTextFn {
   const inputFor = (name: string): object | null => {
+    if (inputs[name] !== undefined) return inputs[name];
     if (name === 'searchCatalog') return { q: customerText.slice(0, 80) };
     if (name === 'cancelMyBackorder' || name === 'confirmMyBackorder')
       return { folio: null };

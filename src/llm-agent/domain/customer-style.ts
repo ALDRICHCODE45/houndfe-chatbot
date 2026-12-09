@@ -452,6 +452,12 @@ const TU_PHRASES: ReadonlyArray<readonly [string, string]> = [
   ['Le aviso en cuanto llegue', 'Te aviso en cuanto llegue'],
   // natural-language T2 (S1/S2): the getMyOrders status answer.
   ['no tiene pedidos apartados', 'no tienes pedidos apartados'],
+  // natural-language T10 (S11): the focused answer and the compact summary.
+  ['no tiene pedidos en curso', 'no tienes pedidos en curso'],
+  ['no tiene pedidos pendientes', 'no tienes pedidos pendientes'],
+  ['Le resumo sus ', 'Te resumo tus '],
+  ['¿De cuál quiere saber?', '¿De cuál quieres saber?'],
+  ['¿Me dice el folio o qué compró?', '¿Me dices el folio o qué compraste?'],
   ['¿En qué le puedo ayudar?', '¿En qué te puedo ayudar?'],
   ['consultar sus pedidos', 'consultar tus pedidos'],
   ['todos sus pedidos', 'todos tus pedidos'],

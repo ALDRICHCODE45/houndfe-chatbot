@@ -5,7 +5,16 @@
  * eval (owner: «No, inventá frases realistas»).
  */
 import { BO_CANCEL, BO_CONFIRM, BO_STATUS, ORDER_STATUS, group } from './build';
-import type { NlCase } from './types';
+import type { NlCase, NlCaseInput } from './types';
+
+/** T10 (S11): a focused question in the several-orders state. */
+const many = (
+  ...folios: string[]
+): Pick<NlCaseInput, 'state' | 'focusFolios'> => ({
+  state: 'orders_many',
+  focusFolios: folios,
+});
+const MANY_BO = many('BO-000002');
 
 export const ORDER_CASES: NlCase[] = [
   ...group('backorder.status', { state: 'bo_waiting', expect: BO_STATUS }, [
@@ -41,6 +50,28 @@ export const ORDER_CASES: NlCase[] = [
       note: 'generic wording, the backorder is the only open order (S4(c))',
     },
     { text: '¿Cómo van mis apartados?', state: 'bo_two' },
+    // T10 (S11): focused questions among several open orders.
+    {
+      text: 'Buenas, oiga y lo de los peces que les dije, ¿ya tienen fecha?',
+      ...MANY_BO,
+      oracleInput: { product: 'peces' },
+      note: 'S11 live: got all 6 open orders',
+    },
+    {
+      text: 'y la comida de mis pecesitos para cuando llega?',
+      ...MANY_BO,
+      oracleInput: { product: 'peces' },
+    },
+    {
+      text: '¿Cómo va lo que aparté?',
+      ...MANY_BO,
+      oracleInput: { kind: 'backorder' },
+    },
+    {
+      text: 'Hola, ¿qué pasó con el BO-000002?',
+      ...MANY_BO,
+      oracleInput: { folio: 'BO-000002' },
+    },
   ]),
 
   ...group('backorder.cancel', { state: 'bo_waiting', expect: BO_CANCEL }, [
@@ -151,6 +182,32 @@ export const ORDER_CASES: NlCase[] = [
         text: '¿En qué quedó mi pedido de ayer?',
         state: 'order_unpaid_delivery',
       },
+      // T10 (S11): focused questions among several open orders.
+      {
+        text: 'Oiga, ¿cómo va el último pedido que hice?',
+        ...many('A-202612-000004'),
+        oracleInput: { kind: 'latest' },
+      },
+      {
+        text: '¿Ya viene en camino lo del collar?',
+        ...many('A-202612-000002'),
+        oracleInput: { product: 'collar' },
+      },
+      {
+        text: 'y mis croquetas royal canin? ya las mandaron?',
+        ...many('A-202612-000003'),
+        oracleInput: { product: 'croquetas royal canin' },
+      },
+      {
+        text: '¿En qué va mi pedido A-202612-000002?',
+        ...many('A-202612-000002'),
+        oracleInput: { folio: 'A-202612-000002' },
+      },
+      {
+        text: 'buenas tardes, lo de la cama ortopédica para cuando me la entregan',
+        ...many('A-202611-000003'),
+        oracleInput: { product: 'cama ortopédica' },
+      },
     ],
   ),
 
@@ -179,6 +236,17 @@ export const ORDER_CASES: NlCase[] = [
       {
         text: '¿Todavía tengo saldo pendiente de mi pedido?',
         state: 'order_unpaid_delivery',
+      },
+      // T10 (S11): focused questions among several open orders.
+      {
+        text: 'oiga, lo que pagué el viernes ya lo vieron?',
+        ...many('A-202612-000003'),
+        oracleInput: { kind: 'payment' },
+      },
+      {
+        text: '¿Qué les debo todavía?',
+        ...many('A-202612-000004', 'A-202611-000004'),
+        oracleInput: { kind: 'unpaid' },
       },
     ],
   ),

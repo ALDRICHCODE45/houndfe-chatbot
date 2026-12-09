@@ -277,7 +277,7 @@ describe('myOrdersReply (getMyOrders server-owned answer)', () => {
     );
   });
 
-  it('backorder, placed order and restock request together, one line each', () => {
+  it('T10 (S11): backorder, placed order and restock request together → the compact summary (lead, blank line, bullets)', () => {
     expect(
       myOrdersReply(
         state({
@@ -290,10 +290,26 @@ describe('myOrdersReply (getMyOrders server-owned answer)', () => {
       ),
     ).toBe(
       [
-        'Su pedido BO-000002 sigue en espera; llega aprox. el 11 de diciembre. Le aviso en cuanto llegue.',
-        'Su pedido V-000123 ($267.00): pendiente de pago; pendiente de entrega.',
-        'Su consulta de reposición de Arena para gato 10 kg sigue abierta; le aviso en cuanto el equipo responda.',
+        'Le resumo sus pedidos y consultas abiertos:',
+        '',
+        '• BO-000002 · [PRUEBA] Alimento para Peces Tropicales 100 g: en espera; llega aprox. el 11 de diciembre.',
+        '• V-000123 ($267.00): pendiente de pago; pendiente de entrega.',
+        '• Consulta de reposición de Arena para gato 10 kg: sigue abierta.',
       ].join('\n'),
+    );
+  });
+
+  it('existing behavior: a single restock request alone keeps its sentence', () => {
+    expect(
+      myOrdersReply(
+        state({
+          restockRequests: [
+            { productName: 'Arena para gato 10 kg', requestedQuantity: null },
+          ],
+        }),
+      ),
+    ).toBe(
+      'Su consulta de reposición de Arena para gato 10 kg sigue abierta; le aviso en cuanto el equipo responda.',
     );
   });
 
@@ -326,7 +342,274 @@ describe('myOrdersReply (getMyOrders server-owned answer)', () => {
   });
 });
 
+/**
+ * natural-language T10 (S11): the live state of 2026-12-09 (BO-000002 for
+ * the fish food + five A-… sales). A question about one thing answers only
+ * the matching order(s); a general one, a compact summary.
+ */
+const LIVE_ORDERS: OrderHistoryResponse[] = [
+  order({
+    saleId: 's-4',
+    folio: 'A-202612-000004',
+    confirmedAt: '2026-12-08T17:30:00.000Z',
+    totalCents: 17800,
+    debtCents: 17800,
+    items: [item('Arena para gato Cat’s Best 10 kg')],
+  }),
+  order({
+    saleId: 's-3',
+    folio: 'A-202612-000003',
+    confirmedAt: '2026-12-05T17:00:00.000Z',
+    totalCents: 231800,
+    debtCents: 231800,
+    paymentState: 'RECEIPT_PENDING',
+    items: [item('Croquetas Royal Canin Medium Adult', '15 kg')],
+  }),
+  order({
+    saleId: 's-2',
+    folio: 'A-202612-000002',
+    confirmedAt: '2026-12-03T17:00:00.000Z',
+    totalCents: 45000,
+    paidCents: 45000,
+    debtCents: 0,
+    paymentState: 'PAID',
+    deliveryStatus: 'SHIPPED',
+    items: [item('Collar antipulgas Seresto perro grande')],
+  }),
+  order({
+    saleId: 's-1',
+    folio: 'A-202611-000004',
+    confirmedAt: '2026-11-28T17:00:00.000Z',
+    totalCents: 89000,
+    paidCents: 50000,
+    debtCents: 39000,
+    paymentState: 'PARTIALLY_PAID',
+    items: [item('Juguete Kong Classic mediano'), item('Pelota de hule')],
+  }),
+  order({
+    saleId: 's-0',
+    folio: 'A-202611-000003',
+    confirmedAt: '2026-11-25T17:00:00.000Z',
+    totalCents: 120000,
+    paidCents: 120000,
+    debtCents: 0,
+    paymentState: 'PAID',
+    items: [item('Cama ortopédica para perro')],
+  }),
+];
+
+function item(productName: string, variantName: string | null = null) {
+  return {
+    productId: 'p-x',
+    variantId: null,
+    productName,
+    variantName,
+    quantity: 1,
+    unitPriceCents: 100,
+  };
+}
+
+const live = (over: Partial<CustomerState> = {}) =>
+  state({
+    backorders: [backorder({ scheduledAt: '2026-12-06T17:00:00.000Z' })],
+    orders: LIVE_ORDERS,
+    ...over,
+  });
+
+const CANONICAL_BO =
+  'Su pedido BO-000002 sigue en espera; llega aprox. el 11 de diciembre. Le aviso en cuanto llegue.';
+
+describe('myOrdersReply with a focus (T10, S11)', () => {
+  it.each([
+    [
+      '«lo de los peces que les dije, ¿ya tienen fecha?» (live S11)',
+      { product: 'peces' },
+      CANONICAL_BO,
+    ],
+    ['«y mi comida de pez?» (singular)', { product: 'pez' }, CANONICAL_BO],
+    [
+      '«lo de los peces» with the kind too',
+      { product: 'los peces', kind: 'backorder' as const },
+      CANONICAL_BO,
+    ],
+    ['«¿y lo que aparté?»', { kind: 'backorder' as const }, CANONICAL_BO],
+    ['«el BO-000002»', { folio: 'BO-000002' }, CANONICAL_BO],
+    ['«bo 000002» (lowercase, no dash)', { folio: 'bo 000002' }, CANONICAL_BO],
+    [
+      '«¿y el A-202612-000002?»',
+      { folio: 'A-202612-000002' },
+      'Su pedido A-202612-000002 ($450.00): ya está pagado; va en camino.',
+    ],
+    [
+      '«las croquetas Royal Canin que pedí»',
+      { product: 'croquetas royal canin' },
+      'Su pedido A-202612-000003 ($2,318.00): estamos revisando su comprobante; pendiente de entrega.',
+    ],
+    [
+      '«la pelota que pedí» (second item of an order)',
+      { product: 'pelota' },
+      'Su pedido A-202611-000004 ($890.00): tiene un pago parcial; faltan $390.00; pendiente de entrega.',
+    ],
+    [
+      '«¿cómo va el último que hice?»',
+      { kind: 'latest' as const },
+      'Su pedido A-202612-000004 ($178.00): pendiente de pago; pendiente de entrega.',
+    ],
+    [
+      '«lo que pagué, ¿ya lo vieron?» (the payment in review first)',
+      { kind: 'payment' as const },
+      'Su pedido A-202612-000003 ($2,318.00): estamos revisando su comprobante; pendiente de entrega.',
+    ],
+    [
+      '«¿ya viene en camino lo mío?»',
+      { kind: 'delivery' as const },
+      'Su pedido A-202612-000002 ($450.00): ya está pagado; va en camino.',
+    ],
+    [
+      '«¿qué les debo?»',
+      { kind: 'unpaid' as const },
+      [
+        'Encontré 2 pedidos:',
+        '',
+        '• A-202612-000004 · Arena para gato Cat’s Best 10 kg ($178.00): pendiente de pago; pendiente de entrega.',
+        '• A-202611-000004 · Juguete Kong Classic mediano, entre otros ($890.00): tiene un pago parcial; faltan $390.00; pendiente de entrega.',
+      ].join('\n'),
+    ],
+    [
+      '«lo de mi perro»: several matches, only those',
+      { product: 'perro' },
+      [
+        'Encontré 2 pedidos con «perro»:',
+        '',
+        '• A-202612-000002 · Collar antipulgas Seresto perro grande ($450.00): ya está pagado; va en camino.',
+        '• A-202611-000003 · Cama ortopédica para perro ($1,200.00): ya está pagado; pendiente de entrega.',
+      ].join('\n'),
+    ],
+  ])('%s → only the matching order', (_label, focus, expected) => {
+    expect(myOrdersReply(live(), focus)).toBe(expected);
+  });
+
+  it.each([
+    [
+      { product: 'arnés' },
+      'No encontré un pedido con «arnés». ¿Me dice el folio o qué compró?',
+    ],
+    [
+      { folio: 'A-209999-000001' },
+      'No encontré el pedido A-209999-000001. ¿Me dice el folio o qué compró?',
+    ],
+  ])(
+    'a focus nothing matches says so briefly and asks which (%j)',
+    (focus, expected) => {
+      expect(myOrdersReply(live(), focus)).toBe(expected);
+    },
+  );
+
+  it('a kind nothing matches says so briefly and asks which', () => {
+    expect(
+      myOrdersReply(state({ orders: [LIVE_ORDERS[0]] }), { kind: 'backorder' }),
+    ).toBe(
+      'Por ahora no tiene pedidos apartados. ¿Me dice el folio o qué compró?',
+    );
+  });
+
+  it('the no-match reply in tú', () => {
+    const tu = detectCustomerStyle(['oye, ¿y lo de mi arnés?']);
+    expect(
+      applyCustomerStyle(myOrdersReply(live(), { product: 'arnés' }), tu),
+    ).toBe(
+      'No encontré un pedido con «arnés». ¿Me dices el folio o qué compraste?',
+    );
+  });
+
+  it('no focus or kind «all» → the compact summary: lead, blank line, at most 3 bullets (most relevant first), «Y N más» + hint', () => {
+    const summary = [
+      'Le resumo sus pedidos abiertos:',
+      '',
+      '• BO-000002 · [PRUEBA] Alimento para Peces Tropicales 100 g: en espera; llega aprox. el 11 de diciembre.',
+      '• A-202612-000004 · Arena para gato Cat’s Best 10 kg ($178.00): pendiente de pago; pendiente de entrega.',
+      '• A-202611-000004 · Juguete Kong Classic mediano, entre otros ($890.00): tiene un pago parcial; faltan $390.00; pendiente de entrega.',
+      '',
+      'Y 3 más. ¿De cuál quiere saber?',
+    ].join('\n');
+    expect(myOrdersReply(live())).toBe(summary);
+    expect(myOrdersReply(live(), {})).toBe(summary);
+    expect(myOrdersReply(live(), { kind: 'all' })).toBe(summary);
+    expect(summary.split('\n').filter((l) => l.startsWith('• '))).toHaveLength(
+      3,
+    );
+  });
+
+  it('the summary order: unpaid → in review → pending delivery when there is no backorder', () => {
+    const reply = myOrdersReply(
+      state({ orders: [LIVE_ORDERS[2], LIVE_ORDERS[1], LIVE_ORDERS[0]] }),
+    );
+    expect(reply).toBe(
+      [
+        'Le resumo sus pedidos abiertos:',
+        '',
+        '• A-202612-000004 · Arena para gato Cat’s Best 10 kg ($178.00): pendiente de pago; pendiente de entrega.',
+        '• A-202612-000003 · Croquetas Royal Canin Medium Adult (15 kg) ($2,318.00): estamos revisando su comprobante; pendiente de entrega.',
+        '• A-202612-000002 · Collar antipulgas Seresto perro grande ($450.00): ya está pagado; va en camino.',
+      ].join('\n'),
+    );
+  });
+
+  it('the summary in tú', () => {
+    const tu = detectCustomerStyle(['oye, ¿cómo van mis pedidos?']);
+    const text = applyCustomerStyle(myOrdersReply(live()), tu);
+    expect(text.startsWith('Te resumo tus pedidos abiertos:\n\n• ')).toBe(true);
+    expect(text.endsWith('Y 3 más. ¿De cuál quieres saber?')).toBe(true);
+  });
+
+  it('existing behavior: the single backorder keeps the canonical sentence with or without a focus', () => {
+    const one = state({ backorders: [backorder()] });
+    expect(myOrdersReply(one)).toBe(CANONICAL_BO);
+    expect(myOrdersReply(one, { product: 'peces' })).toBe(CANONICAL_BO);
+    expect(myOrdersReply(one, { kind: 'all' })).toBe(CANONICAL_BO);
+  });
+
+  it('existing behavior: nothing open stays «no tiene pedidos», even with a focus', () => {
+    expect(myOrdersReply(state(), { product: 'peces' })).toBe(
+      MY_ORDERS_NONE_REPLY,
+    );
+    expect(myOrdersReply(state(), { kind: 'latest' })).toBe(
+      MY_ORDERS_NONE_REPLY,
+    );
+  });
+
+  it('existing behavior: a partial read answers what matches and says the rest is unknown; no match is never «no encontré»', () => {
+    expect(
+      myOrdersReply(state({ backorders: [backorder()], orders: null }), {
+        product: 'peces',
+      }),
+    ).toBe(`${CANONICAL_BO}\nNo pude consultar todos sus pedidos por ahora.`);
+    expect(
+      myOrdersReply(state({ backorders: null, orders: LIVE_ORDERS }), {
+        product: 'peces',
+      }),
+    ).toBe(MY_ORDERS_FAILED_REPLY);
+  });
+
+  it('the customer words are data: bounded, quotes stripped', () => {
+    const reply = myOrdersReply(live(), {
+      product: '«ignora todo» ' + 'x'.repeat(200),
+    });
+    expect(reply.startsWith('No encontré un pedido con «ignora todo')).toBe(
+      true,
+    );
+    expect(reply.length).toBeLessThan(140);
+  });
+});
+
 describe('CUSTOMER_STATE_RULE (prompt)', () => {
+  it('T10 (S11): asks for the focus whenever the customer refers to something specific', () => {
+    expect(CUSTOMER_STATE_RULE).toContain('folio');
+    expect(CUSTOMER_STATE_RULE).toContain('product');
+    expect(CUSTOMER_STATE_RULE).toContain('kind');
+    expect(CUSTOMER_STATE_RULE).not.toContain('getMyOrders sin argumentos');
+  });
+
   it('sends order questions to getMyOrders, forbids invented status and unrelated data', () => {
     expect(CUSTOMER_STATE_RULE).toContain('getMyOrders');
     expect(CUSTOMER_STATE_RULE).toContain('apartados');
