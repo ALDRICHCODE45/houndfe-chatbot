@@ -112,6 +112,9 @@ describe('natural-language T10 (S11): focused order questions in the corpus', ()
         reasons: [],
         reply: result.reply,
       });
+      // T13 (S14): a follow-up after the detail was shown answers short
+      // («Son 3 × …, $X en total.»), without repeating the folio.
+      if (c.before !== undefined) return;
       for (const folio of c.focusFolios ?? [])
         expect(result.reply).toContain(folio);
     },
