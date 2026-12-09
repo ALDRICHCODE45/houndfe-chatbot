@@ -22,7 +22,7 @@ Owner request 2026-12-08 after the live audit (audit-fixes.md L43-L44). The mode
 - T6 [S7] Eval-driven precision fixes. Route: gentle-ai-worker. Commit: 2d1779ed
 - T9 [S10] Eval follow-up UX fixes. Route: gentle-ai-worker. Commit: 51ab378a
 - T10 [S11] getMyOrders answers only what was asked; compact general summary. Route: gentle-ai-worker. Commit: 542b4b67
-- T11 [S12] Order status with items and total; follow-up detail questions. Route: gentle-ai-worker. Commit: —
+- T11 [S12] Order status with items and total; follow-up detail questions. Route: gentle-ai-worker. Commit: fd947538
 - T7 [S8] Per-presentation restock and backorder (chatbot + backend contract). Route: backend coordination first, then gentle-ai-worker. Commit: —
 - T8 [S9] Investigation of capability limits that would raise the bot's level. Route: gentle-ai-explore (read-only), then discuss with the owner. Commit: —
 - T5 [S6] Customer link on restock/expiration requests (audit-fixes T20). Route: gentle-ai-worker. Commit: 57e446fb, 319017f3
@@ -45,3 +45,4 @@ Owner request 2026-12-08 after the live audit (audit-fixes.md L43-L44). The mode
 - L14 (2026-12-09): T10 542b4b67 (getMyOrders focus folio/product/kind filtered server-side; product matching uses items[].productName/variantName from order history and backorder names; compact summary ≤3 bullets + «Y N más»; no-match asks for folio). Oracle 457/457; full suite 15257 passed. Live: step 3 forget-data confirmation PASS (owner tapped No), step 4 «¿a qué hora me atienden?» → store hours PASS (note: also sent the full address; answer-first tone pass later).
 - L15 (2026-12-09): live step 5 PASS: «prefiero que me atienda alguien de la tienda, porfa» → «Con gusto, ya le pedí a una persona del equipo que le atienda. En cuanto alguien esté disponible, le escribe por aquí.»; POS S-000017 «Hablar con una persona», customer linked (Bryan Aldrich Flores Vazquez, +525585876245, orders listed), needs = customer text, conversation mirrored (incl. forget-data «No» → «Listo, no borré nada. Sus datos siguen guardados.»). Owner deploying T9+T10.
 - L16 (2026-12-09, deployed T9+T10): live step 6 PASS (focused reply: only BO-000002). Follow-up «que productos son de ese pedido?» repeated the status → S12/T11.
+- L17 (2026-12-09): T11 fd947538 (backorderStatusDetailReply + placedOrderDetail with items/total; answerOrderDetail follow-up route from the folio in the bot's last message; order.detail corpus 17 cases two-turn). Oracle 474/474; full suite 15372 passed. ~19 tests pinned to sentence-only copy updated deliberately.
