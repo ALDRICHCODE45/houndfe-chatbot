@@ -197,7 +197,7 @@ import {
   type CustomerState,
   type PendingBackorderOffer,
 } from '../domain/customer-state';
-import { isOrderDetailQuestion } from '../domain/order-detail-request';
+import { orderDetailAsk } from '../domain/order-detail-request';
 import { CostGuardService } from './cost-guard.service';
 import {
   budgetTeamSummary,
@@ -3545,19 +3545,25 @@ export class MinimalCatalogAgentService
    * son de ese pedido?», «¿qué pedí?», «¿cuánto era?») about the order the
    * bot's last message named. Exactly one open order or backorder named
    * there → its detail from the live state (the getMyOrders copy for that
-   * folio). Anything else (no folio, several, not open, unreadable) → `null`:
-   * the model answers with the conversation. Never throws into the turn.
+   * folio). T13 (S14): when that message already showed the detail, the
+   * answer is short and only what was asked (items or total). Anything
+   * else (no folio, several, not open, unreadable) → `null`: the model
+   * answers with the conversation. Never throws into the turn.
    */
   private async answerOrderDetail(input: {
     senderId: string;
     text: string;
   }): Promise<MinimalCatalogAgentDecision | null> {
-    if (!isOrderDetailQuestion(input.text)) return null;
+    const ask = orderDetailAsk(input.text);
+    if (ask === null) return null;
     const previous = lastAssistantText(this.sessionStore.read(input.senderId));
     if (previous === null || !/[A-Z]{1,3}-\d/i.test(previous)) return null;
+    // T13 (S14): when that message already showed the detail, the answer is
+    // short and only what was asked (items or total).
     const detail = orderDetailFollowUpReply(
       await this.readCustomerState(input.senderId),
       previous,
+      ask,
     );
     if (detail === null) return null;
     traceLog(this.logger, 'minimal_catalog order_detail_follow_up answered');
@@ -5756,8 +5762,11 @@ export class MinimalCatalogAgentService
           'cliente se refiere a algo concreto, pase el foco (todo opcional): ' +
           'folio (el folio que escribió), product (sus palabras del ' +
           'producto, p. ej. «peces»), kind (backorder = lo que apartó o ' +
-          'encargó; latest = el último; payment = lo que pagó o su ' +
-          'comprobante; unpaid = lo que debe; delivery = envío o entrega; ' +
+          'encargó; latest = el último; unpaid = lo que debe o tiene ' +
+          'pendiente de pagar, p. ej. «¿tengo algo pendiente de pagar?», ' +
+          '«¿cuánto debo?», «¿qué me falta pagar?»; payment = solo si ' +
+          'pregunta si un pedido concreto ya quedó pagado o por su ' +
+          'comprobante, con su folio o producto; delivery = envío o entrega; ' +
           'order = sus compras; all = todo). Sin foco: un resumen corto.',
         inputSchema: z.strictObject({
           folio: z.string().max(40).optional(),

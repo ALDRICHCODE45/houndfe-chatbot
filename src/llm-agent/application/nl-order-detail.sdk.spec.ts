@@ -29,16 +29,22 @@ const itemBlock = (name: string, detail: string) =>
   );
 const FISH_ITEM = itemBlock(MANY_FISH_FOOD, '3 × $389.00 = *$1,167.00*');
 
+/**
+ * T13 (S14): after the detail was shown, a follow-up answers short and only
+ * what was asked (updated deliberately: T11 repeated the whole block).
+ */
+const FISH_ITEMS_SHORT = `Son 3 × ${MANY_FISH_FOOD}, $1,167.00 en total.`;
+const FISH_TOTAL_SHORT = 'Son $1,167.00 en total.';
 const FOLLOW_UPS = [
-  'que productos son de ese pedido?',
-  '¿qué pedí?',
-  '¿cuánto era?',
-  '¿de cuánto es?',
-  '¿qué traía?',
-  'Oye, ¿y qué productos eran?',
-  'perdón, ¿qué encargué?',
-  '¿cuánto es en total?',
-];
+  ['que productos son de ese pedido?', FISH_ITEMS_SHORT],
+  ['¿qué pedí?', FISH_ITEMS_SHORT],
+  ['¿qué traía?', FISH_ITEMS_SHORT],
+  ['Oye, ¿y qué productos eran?', FISH_ITEMS_SHORT],
+  ['perdón, ¿qué encargué?', FISH_ITEMS_SHORT],
+  ['¿cuánto era?', FISH_TOTAL_SHORT],
+  ['¿de cuánto es?', FISH_TOTAL_SHORT],
+  ['¿cuánto es en total?', FISH_TOTAL_SHORT],
+] as const;
 
 describe('natural-language T11 (S12): one order with its detail; detail follow-ups', () => {
   beforeAll(() => {
@@ -73,8 +79,8 @@ describe('natural-language T11 (S12): one order with its detail; detail follow-u
   });
 
   it.each(FOLLOW_UPS)(
-    'after the BO-000002 status, «%s» answers that order’s detail (never the bare status)',
-    async (text) => {
+    'after the BO-000002 detail, «%s» answers short and focused: %s',
+    async (text, expected) => {
       const world = await buildNlWorld(
         'orders_many',
         cannedGenerate('text'),
@@ -86,15 +92,17 @@ describe('natural-language T11 (S12): one order with its detail; detail follow-u
       const second = await world.turn(text, 1);
       expect(second.route).toBe('order.detail');
       expect(second.model).toBe(false);
-      expect(second.reply).toContain('*BO-000002*');
-      expect(second.reply).toMatch(FISH_ITEM);
-      expect(second.reply).not.toMatch(/A-2026/);
+      expect(second.reply).toBe(expected);
+      expect(second.reply).not.toMatch(FISH_ITEM);
     },
   );
 
-  it.each(['¿qué productos son?', '¿cuánto era?'])(
-    'after the status of one sale (getMyOrders folio), «%s» answers its items and total',
-    async (text) => {
+  it.each([
+    ['¿qué productos son?', 'Son 1 × Arena para gato 10 kg, $178.00 en total.'],
+    ['¿cuánto era?', 'Son $178.00 en total.'],
+  ])(
+    'after the detail of one sale (getMyOrders folio), «%s» answers short: %s',
+    async (text, expected) => {
       const world = await buildNlWorld(
         'orders_many',
         cannedGenerate('oracle', ['getMyOrders'], '', undefined, {
@@ -105,16 +113,16 @@ describe('natural-language T11 (S12): one order with its detail; detail follow-u
       const first = await world.turn('¿y mi pedido A-202612-000004?');
       expect(first.tools).toEqual(['getMyOrders']);
       expect(first.reply).toContain('*A-202612-000004*: pendiente de pago');
-      const second = await world.turn(text, 1);
-      expect(second.route).toBe('order.detail');
-      expect(second.reply).toMatch(
+      expect(first.reply).toMatch(
         itemBlock('Arena para gato 10 kg', '1 × $178.00 = *$178.00*'),
       );
-      expect(second.reply).toMatch(/Total: \*\$178\.00\*$/);
+      const second = await world.turn(text, 1);
+      expect(second.route).toBe('order.detail');
+      expect(second.reply).toBe(expected);
     },
   );
 
-  it('in tú the follow-up keeps the customer’s register', async () => {
+  it('existing behavior: the first status answer stays the full detail (item block + notice), in tú too', async () => {
     const world = await buildNlWorld(
       'orders_many',
       cannedGenerate('text'),
@@ -122,10 +130,41 @@ describe('natural-language T11 (S12): one order with its detail; detail follow-u
     );
     const first = await world.turn('oye, ¿q pasó con mi BO-000002?');
     expect(first.route).toBe('backorder.status');
-    const second = await world.turn('oye, ¿y qué traía?', 1);
-    expect(second.route).toBe('order.detail');
-    expect(second.reply.split('\n')[0]).toMatch(/^Tu pedido \*BO-000002\*/);
-    expect(second.reply).toMatch(/Te aviso en cuanto llegue\.$/);
+    expect(first.reply.split('\n')[0]).toMatch(/^Tu pedido \*BO-000002\*/);
+    expect(first.reply).toMatch(FISH_ITEM);
+    expect(first.reply).toMatch(/Te aviso en cuanto llegue\.$/);
+  });
+
+  it.each([
+    ['oye, ¿y qué traía?', FISH_ITEMS_SHORT],
+    ['oye, ¿y de cuánto es?', FISH_TOTAL_SHORT],
+  ])(
+    'in tú the short follow-up «%s» has no usted form: %s',
+    async (text, expected) => {
+      const world = await buildNlWorld(
+        'orders_many',
+        cannedGenerate('text'),
+        llm,
+      );
+      await world.turn('oye, ¿q pasó con mi BO-000002?');
+      const second = await world.turn(text, 1);
+      expect(second.route).toBe('order.detail');
+      expect(second.reply).toBe(expected);
+    },
+  );
+
+  it('existing behavior: after the short answer (no folio in it) the next detail question goes to the model', async () => {
+    const world = await buildNlWorld(
+      'orders_many',
+      cannedGenerate('text'),
+      llm,
+    );
+    await world.turn('Hola, ¿qué pasó con el BO-000002?');
+    const second = await world.turn('¿qué productos son?', 1);
+    expect(second.reply).toBe(FISH_ITEMS_SHORT);
+    const third = await world.turn('¿y cuánto era?', 2);
+    expect(third.route).toBeNull();
+    expect(third.model).toBe(true);
   });
 
   it('existing behavior: after the compact summary (several folios) a detail question goes to the model', async () => {
@@ -167,7 +206,17 @@ describe('natural-language T11 (S12): detail cases in the corpus and the judge',
 
   it('has ≥ 15 order.detail cases: the live follow-up (two turns), sale and backorder, each naming the item to show', () => {
     expect(detail.length).toBeGreaterThanOrEqual(15);
-    expect(detail.every((c) => c.detailItem !== undefined)).toBe(true);
+    expect(
+      detail.every(
+        (c) => c.detailItem !== undefined || c.detailTotal !== undefined,
+      ),
+    ).toBe(true);
+    // T13 (S14): the follow-ups say what they ask (items or total).
+    expect(
+      detail.filter((c) => c.before !== undefined).every((c) => c.detailAsk),
+    ).toBe(true);
+    expect(detail.some((c) => c.detailAsk === 'items')).toBe(true);
+    expect(detail.some((c) => c.detailAsk === 'total')).toBe(true);
     const live = detail.find(
       (c) => c.text === 'que productos son de ese pedido?',
     );
@@ -220,6 +269,44 @@ describe('natural-language T11 (S12): detail cases in the corpus and the judge',
     });
   });
 
+  const FULL_FISH = [
+    'Su pedido *BO-000002* sigue en espera; llega aprox. el 11 de diciembre.',
+    `• ${MANY_FISH_FOOD}`,
+    '   3 × $389.00 = *$1,167.00*',
+    'Le aviso en cuanto llegue.',
+  ].join('\n');
+  const after = (reply: string): NlTurnResult => ({
+    ...turn(reply, 'order.detail'),
+    beforeReply: FULL_FISH,
+  });
+
+  it.each([
+    [
+      'que productos son de ese pedido?',
+      `Son 3 × ${MANY_FISH_FOOD}, $1,167.00 en total.`,
+    ],
+    ['¿cuánto era?', 'Son $1,167.00 en total.'],
+  ])(
+    'T13 (S14): «%s» after the detail was shown: the short answer passes, the repeated block fails',
+    (text, short) => {
+      const c = detail.find((x) => x.text === text && x.before !== undefined)!;
+      expect(judgeLive(c, after(short))).toMatchObject({ pass: true });
+      expect(judgeDeterministic(c, after(short))).toMatchObject({ pass: true });
+      const repeated = judgeLive(c, after(FULL_FISH));
+      expect(repeated.pass).toBe(false);
+      expect(repeated.observed).toContain('reply:repeats-order-detail');
+    },
+  );
+
+  it('T13 (S14): a short answer without what was asked fails (items question answered with the total only)', () => {
+    const c = detail.find(
+      (x) => x.text === '¿qué pedí?' && x.before !== undefined,
+    )!;
+    const verdict = judgeLive(c, after('Son $1,167.00 en total.'));
+    expect(verdict.pass).toBe(false);
+    expect(verdict.observed).toContain('reply:missing-order-detail');
+  });
+
   it('existing behavior: a case without detailItem never gets the flag; item bullets are not counted as orders', () => {
     const focused = NL_CORPUS.find(
       (x) => x.focusFolios !== undefined && x.intent === 'backorder.status',
@@ -253,7 +340,13 @@ describe('natural-language T11 (S12): detail cases in the corpus and the judge',
         reasons: [],
         reply: result.reply,
       });
-      expect(result.reply).toContain(`• ${c.detailItem}`);
+      if (c.detailAsk === undefined) {
+        expect(result.reply).toContain(`• ${c.detailItem}`);
+      } else {
+        // T13 (S14): the follow-up after the detail is short and focused.
+        expect(result.reply).not.toMatch(/ = \*\$/);
+        expect(result.reply).toMatch(/^Son /);
+      }
     },
   );
 });

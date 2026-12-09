@@ -12,7 +12,7 @@ import {
   type CustomerState,
 } from './customer-state';
 import { applyCustomerStyle, detectCustomerStyle } from './customer-style';
-import { isOrderDetailQuestion } from './order-detail-request';
+import { isOrderDetailQuestion, orderDetailAsk } from './order-detail-request';
 
 /**
  * natural-language T11 (S12): the status of ONE specific order carries its
@@ -392,5 +392,156 @@ describe('orderDetailFollowUpReply (T11, S12)', () => {
 
   it('a folio is matched whole (V-0001234 is not V-000123)', () => {
     expect(orderDetailFollowUpReply(s, 'Su pedido V-0001234 …')).toBeNull();
+  });
+});
+
+/**
+ * natural-language T13 (S14), live 2026-12-09: «¿qué productos son de ese
+ * pedido?» right after the BO-000002 detail repeated the whole block. When
+ * the bot's last message already showed that order's detail, the follow-up
+ * answers short and only what was asked.
+ */
+describe('orderDetailAsk (T13, S14)', () => {
+  it.each([
+    'que productos son de ese pedido?',
+    '¿Qué productos son?',
+    '¿qué pedí?',
+    '¿Qué compré?',
+    '¿Qué traía?',
+    'Oye, ¿y qué productos eran?',
+    'perdón, ¿qué encargué?',
+    '¿qué incluye?',
+    '¿me das el detalle?',
+    '¿de qué es ese pedido?',
+  ])('«%s» asks the items', (text) => {
+    expect(orderDetailAsk(text)).toBe('items');
+  });
+
+  it.each([
+    '¿cuánto era?',
+    '¿De cuánto es?',
+    'y de cuanto era en total',
+    '¿Cuánto es en total?',
+    '¿cuánto fue?',
+    '¿cuál es el total?',
+  ])('«%s» asks the total', (text) => {
+    expect(orderDetailAsk(text)).toBe('total');
+  });
+
+  it.each(['¿cuánto cuesta el Pro Plan de 3 kg?', '¿cómo va mi pedido?', 'sí'])(
+    'existing behavior: «%s» is not a detail question',
+    (text) => {
+      expect(orderDetailAsk(text)).toBeNull();
+      expect(isOrderDetailQuestion(text)).toBe(false);
+    },
+  );
+});
+
+describe('orderDetailFollowUpReply after the detail was shown (T13, S14)', () => {
+  const s = state({
+    backorders: [backorder()],
+    orders: [order(), order({ saleId: 's-2', folio: 'V-000124' })],
+  });
+  const oneItemSale = order({
+    saleId: 's-3',
+    folio: 'V-000125',
+    totalCents: 17800,
+    debtCents: 17800,
+    items: [line('Arena para gato 10 kg', 2, 8900)],
+  });
+  const withOne = state({ orders: [oneItemSale] });
+  const ONE_ITEM_SALE_DETAIL = myOrdersReply(withOne, { folio: 'V-000125' });
+
+  it.each([
+    [
+      'usted',
+      'items',
+      USTED,
+      BO_DETAIL,
+      s,
+      'Son 3 × [PRUEBA] Alimento para Peces Tropicales 100 g, $267.00 en total.',
+    ],
+    [
+      'tú',
+      'items',
+      TU,
+      BO_DETAIL,
+      s,
+      'Son 3 × [PRUEBA] Alimento para Peces Tropicales 100 g, $267.00 en total.',
+    ],
+    ['usted', 'total', USTED, BO_DETAIL, s, 'Son $267.00 en total.'],
+    ['tú', 'total', TU, BO_DETAIL, s, 'Son $267.00 en total.'],
+    [
+      'usted',
+      'items',
+      USTED,
+      SALE_DETAIL,
+      s,
+      [
+        '• 2 × Arena para gato 10 kg',
+        '• 1 × Pelota de hule (chica)',
+        'Total: $267.00',
+      ].join('\n'),
+    ],
+    [
+      'tú',
+      'items',
+      TU,
+      SALE_DETAIL,
+      s,
+      [
+        '• 2 × Arena para gato 10 kg',
+        '• 1 × Pelota de hule (chica)',
+        'Total: $267.00',
+      ].join('\n'),
+    ],
+    ['usted', 'total', USTED, SALE_DETAIL, s, 'Son $267.00 en total.'],
+    [
+      'usted',
+      'items',
+      USTED,
+      ONE_ITEM_SALE_DETAIL,
+      withOne,
+      'Son 2 × Arena para gato 10 kg, $178.00 en total.',
+    ],
+  ] as const)(
+    '%s, asks the %s → short and focused, never the block again',
+    (_label, ask, style, previous, st, expected) => {
+      const previousShown = applyCustomerStyle(previous, style);
+      const reply = orderDetailFollowUpReply(st, previousShown, ask);
+      expect(reply).not.toBeNull();
+      const text = applyCustomerStyle(reply!, style);
+      expect(text).toBe(expected);
+      expect(text).not.toMatch(ITEM_DETAIL);
+      expect(text).not.toMatch(/Su pedido|Tu pedido/);
+    },
+  );
+
+  it('existing behavior: the first status answer (bot named the folio without the detail) stays the full detail', () => {
+    for (const ask of ['items', 'total'] as const) {
+      expect(
+        orderDetailFollowUpReply(
+          s,
+          'Su pedido BO-000002 sigue en espera; llega aprox. el 11 de diciembre. Le aviso en cuanto llegue.',
+          ask,
+        ),
+      ).toBe(BO_DETAIL);
+    }
+  });
+
+  it('existing behavior: no folio in the last message (e.g. the short answer itself) → null, the model answers', () => {
+    expect(
+      orderDetailFollowUpReply(
+        s,
+        'Son 3 × [PRUEBA] Alimento para Peces Tropicales 100 g, $267.00 en total.',
+        'total',
+      ),
+    ).toBeNull();
+  });
+
+  it('existing behavior: several folios in the last message → null', () => {
+    expect(
+      orderDetailFollowUpReply(s, `${BO_DETAIL}\n${SALE_DETAIL}`, 'items'),
+    ).toBeNull();
   });
 });

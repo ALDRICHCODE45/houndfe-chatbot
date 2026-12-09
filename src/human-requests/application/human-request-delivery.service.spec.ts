@@ -770,6 +770,82 @@ describe('HumanRequestDeliveryService', () => {
       expect(client.acks[0].body.outcome).toBe('PROVIDER_ACCEPTED');
     });
 
+    // S13: a request to talk to a person is not "una respuesta del equipo".
+    const TALK_USTED =
+      'Sigo buscando a alguien del equipo para que le atienda; en cuanto se desocupe, le escribe por aquí.';
+    const TALK_TU =
+      'Sigo buscando a alguien del equipo para que te atienda; en cuanto se desocupe, te escribe por aquí.';
+    const NOTICE_TU =
+      'Todavía no tengo respuesta del equipo; sigue pendiente y te aviso en cuanto la tenga.';
+
+    it.each([
+      ['usted', 'payload', null, TALK_USTED],
+      ['tú', 'payload', TU, TALK_TU],
+      ['usted', 'registry', null, TALK_USTED],
+      ['tú', 'registry', TU, TALK_TU],
+    ] as const)(
+      'talk to a person (%s, subtype from the %s): "sigo buscando a alguien del equipo"',
+      async (_label, source, style, expected) => {
+        const { service, sender, client, store, setStyle } = setup();
+        if (style !== null) setStyle(style);
+        await store.recordOpenRequest({
+          requestId: 'req-th',
+          conversationRef: REF,
+          subtype: 'TALK_TO_HUMAN',
+        });
+        const base = overdueItem('th');
+        await service.accept(
+          overdueItem('th', {
+            payload: {
+              ...base.payload,
+              kind: source === 'payload' ? 'CLARIFICATION' : null,
+              subtype: source === 'payload' ? 'TALK_TO_HUMAN' : null,
+            },
+          }),
+        );
+        expect(sender.sent).toEqual([{ to: SENDER, text: expected }]);
+        expect(client.acks[0].body.outcome).toBe('PROVIDER_ACCEPTED');
+        await expect(store.getDelivery('th')).resolves.toMatchObject({
+          localState: 'SENT',
+          decision: 'OVERDUE_NOTICE',
+        });
+      },
+    );
+
+    it.each([
+      ['usted', 'UNKNOWN_QUESTION', null, NOTICE_USTED],
+      ['tú', 'UNKNOWN_QUESTION', TU, NOTICE_TU],
+      ['usted', 'COMPLAINT', null, NOTICE_USTED],
+      ['tú', 'COMPLAINT', TU, NOTICE_TU],
+    ] as const)(
+      'a question to the team (%s, %s) keeps "todavía no tengo respuesta del equipo"',
+      async (_label, subtype, style, expected) => {
+        const { service, sender, store, setStyle } = setup();
+        if (style !== null) setStyle(style);
+        await store.recordOpenRequest({
+          requestId: 'req-q',
+          conversationRef: REF,
+          subtype,
+        });
+        const base = overdueItem('q');
+        await service.accept(
+          overdueItem('q', { payload: { ...base.payload, subtype } }),
+        );
+        expect(sender.sent).toEqual([{ to: SENDER, text: expected }]);
+      },
+    );
+
+    it('payload subtype wins over the registry row (a question in the payload keeps the question copy)', async () => {
+      const { service, sender, store } = setup();
+      await store.recordOpenRequest({
+        requestId: 'req-pw',
+        conversationRef: REF,
+        subtype: 'TALK_TO_HUMAN',
+      });
+      await service.accept(overdueItem('pw'));
+      expect(sender.sent).toEqual([{ to: SENDER, text: NOTICE_USTED }]);
+    });
+
     it('window closed: no send, ACK STALE / WINDOW_CLOSED, never a deferral', async () => {
       const { service, sender, client, store, window } = setup();
       window.open = false;

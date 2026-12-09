@@ -337,6 +337,22 @@ export const CANCEL_NOTICE =
 /** request.overdue_notice: told once; the request stays open. */
 export const OVERDUE_NOTICE =
   'Todavía no tengo respuesta del equipo; sigue pendiente y le aviso en cuanto la tenga.';
+/** request.overdue_notice for a request to talk to a person (TALK_TO_HUMAN,
+ *  S13): nobody owes an answer, the customer is waiting for someone. */
+export const OVERDUE_TALK_TO_HUMAN_NOTICE =
+  'Sigo buscando a alguien del equipo para que le atienda; en cuanto se desocupe, le escribe por aquí.';
+
+/** The overdue copy for a request subtype (the feed payload's first, the
+ *  local registry row's when the payload has none). */
+export function overdueNoticeFor(
+  payloadSubtype: string | null,
+  registrySubtype: string | null,
+): string {
+  const subtype = payloadSubtype ?? registrySubtype;
+  return subtype === 'TALK_TO_HUMAN'
+    ? OVERDUE_TALK_TO_HUMAN_NOTICE
+    : OVERDUE_NOTICE;
+}
 
 // Live conversation (unit 11) customer notices, S5 (owner-approved usted
 // copy; the tú variants are curated pairs in `customer-style.ts`). Audit

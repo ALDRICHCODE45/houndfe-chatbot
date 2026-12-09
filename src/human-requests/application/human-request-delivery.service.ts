@@ -46,7 +46,7 @@ import type {
 import {
   CANCEL_NOTICE,
   LEDGER_RETENTION_MS,
-  OVERDUE_NOTICE,
+  overdueNoticeFor,
   RETRY_AFTER_MAX_MS,
   ackBackoffMs,
   ackBodyFor,
@@ -1358,7 +1358,10 @@ export class HumanRequestDeliveryService {
         action: 'send',
         decision: 'OVERDUE_NOTICE',
         senderId,
-        text: styleFixedCopy(OVERDUE_NOTICE, style),
+        text: styleFixedCopy(
+          overdueNoticeFor(item.payload.subtype, known?.subtype ?? null),
+          style,
+        ),
         cancellation: true,
         overdue: true,
       };

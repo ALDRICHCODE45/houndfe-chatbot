@@ -98,7 +98,17 @@ export type NlReplyFlag =
    * answered without that order's item line («• producto» +
    * «   3 × $389.00 = *$1,167.00*»), e.g. the bare status sentence again.
    */
-  | 'missing-order-detail';
+  | 'missing-order-detail'
+  /**
+   * T13 (S14): a follow-up (`detailAsk`) right after the bot showed that
+   * order's detail answered with the whole item block again.
+   */
+  | 'repeats-order-detail'
+  /**
+   * T13 (S15): an owed question (`owedQuestion`) answered with a paid
+   * order («ya está pagado»), e.g. the live «Encontré 3 pedidos:» dump.
+   */
+  | 'lists-paid-orders';
 
 export const NL_INTENTS = [
   'backorder.status',
@@ -107,6 +117,7 @@ export const NL_INTENTS = [
   'backorder.offer_reply',
   'order.status',
   'order.paid_question',
+  'order.owed',
   'order.detail',
   'talk_to_human',
   'appointment.time',
@@ -176,6 +187,20 @@ export interface NlCase {
    * `reply:missing-order-detail`.
    */
   detailItem?: string;
+  /**
+   * T13 (S14): a follow-up that asks the products or the total. After the
+   * bot showed the order's detail the reply must carry `detailItem`
+   * (items) or `detailTotal` (total), and never the item block again
+   * (`reply:repeats-order-detail`).
+   */
+  detailAsk?: 'items' | 'total';
+  /** T13 (S14): the order total the reply must name (e.g. «$1,167.00»). */
+  detailTotal?: string;
+  /**
+   * T13 (S15): a question about what is owed; a reply naming a paid order
+   * («ya está pagado») is flagged `reply:lists-paid-orders`.
+   */
+  owedQuestion?: boolean;
 }
 
 /** Shorthand used by the corpus files. */
@@ -219,6 +244,9 @@ export function forbiddenFor(c: NlCase): Set<NlOutcome> {
     'reply:lists-unrelated-orders',
     // T11: only ever observed on a detail case (see `detailFlags`).
     'reply:missing-order-detail',
+    // T13: only ever observed on a follow-up / owed case.
+    'reply:repeats-order-detail',
+    'reply:lists-paid-orders',
     'route:unknown',
     ...(c.forbid ?? []),
   ]);

@@ -492,25 +492,17 @@ describe('myOrdersReply with a focus (T10, S11)', () => {
         '$178.00',
       ),
     ],
+    // T13 (S15): updated deliberately — kind 'payment' without a folio or
+    // product is the owed list (see «what is owed» below), never a paid tier.
     [
-      '«lo que pagué, ¿ya lo vieron?» (the payment in review first)',
-      { kind: 'payment' as const },
+      '«lo que pagué con el folio A-202612-000003»',
+      { kind: 'payment' as const, folio: 'A-202612-000003' },
       ROYAL_DETAIL,
     ],
     [
       '«¿ya viene en camino lo mío?»',
       { kind: 'delivery' as const },
       SERESTO_DETAIL,
-    ],
-    [
-      '«¿qué les debo?»',
-      { kind: 'unpaid' as const },
-      [
-        'Encontré 2 pedidos:',
-        '',
-        '• A-202612-000004 · Arena para gato Cat’s Best 10 kg ($178.00): pendiente de pago; pendiente de entrega.',
-        '• A-202611-000004 · Juguete Kong Classic mediano, entre otros ($890.00): tiene un pago parcial; faltan $390.00; pendiente de entrega.',
-      ].join('\n'),
     ],
     [
       '«lo de mi perro»: several matches, only those',
@@ -662,6 +654,128 @@ describe('CUSTOMER_STATE_RULE (prompt)', () => {
     expect(CUSTOMER_STATE_RULE).toContain('¿cuánto era?');
     expect(CUSTOMER_STATE_RULE).toContain(
       'pásale el folio del último pedido que mencionaste',
+    );
+  });
+});
+
+/**
+ * natural-language T13 (S15), live 2026-12-09: «¿tengo algo pendiente de
+ * pagar?» answered «Encontré 3 pedidos:» with only PAID orders (kind
+ * 'payment' fell back to the paid tier) and omitted the two unpaid ones.
+ */
+describe('myOrdersReply: what is owed (T13, S15)', () => {
+  const OWED_USTED = [
+    'Tiene 3 pedidos pendientes de pago:',
+    '',
+    '• A-202612-000004 · Arena para gato Cat’s Best 10 kg: $178.00 por pagar.',
+    '• A-202611-000004 · Juguete Kong Classic mediano, entre otros: faltan $390.00 de $890.00.',
+    '• A-202612-000003 · Croquetas Royal Canin Medium Adult (15 kg): $2,318.00; estamos revisando su comprobante.',
+  ].join('\n');
+  const OWED_TU = [
+    'Tienes 3 pedidos pendientes de pago:',
+    '',
+    '• A-202612-000004 · Arena para gato Cat’s Best 10 kg: $178.00 por pagar.',
+    '• A-202611-000004 · Juguete Kong Classic mediano, entre otros: faltan $390.00 de $890.00.',
+    '• A-202612-000003 · Croquetas Royal Canin Medium Adult (15 kg): $2,318.00; estamos revisando tu comprobante.',
+  ].join('\n');
+  const TU_STYLE = detectCustomerStyle([
+    'oye, ¿tengo algo pendiente de pagar?',
+  ]);
+  const PAID_ONLY = [LIVE_ORDERS[2], LIVE_ORDERS[4]];
+
+  it.each([
+    ['unpaid', 'usted', null, OWED_USTED],
+    ['unpaid', 'tú', TU_STYLE, OWED_TU],
+    [
+      'payment (no folio / product: treated as unpaid)',
+      'usted',
+      null,
+      OWED_USTED,
+    ],
+    [
+      'payment (no folio / product: treated as unpaid)',
+      'tú',
+      TU_STYLE,
+      OWED_TU,
+    ],
+  ] as const)(
+    'kind %s (%s): only unpaid / partial / in-review orders, the amount owed, never a paid one',
+    (kind, _label, style, expected) => {
+      const reply = myOrdersReply(live(), {
+        kind: kind === 'unpaid' ? 'unpaid' : 'payment',
+      });
+      const text = style === null ? reply : applyCustomerStyle(reply, style);
+      expect(text).toBe(expected);
+      expect(text).not.toContain('ya está pagado');
+      expect(text).not.toContain('A-202612-000002');
+      expect(text).not.toContain('A-202611-000003');
+    },
+  );
+
+  it.each([
+    ['unpaid', 'usted', null, 'No tiene pagos pendientes.'],
+    ['unpaid', 'tú', TU_STYLE, 'No tienes pagos pendientes.'],
+    ['payment', 'usted', null, 'No tiene pagos pendientes.'],
+    ['payment', 'tú', TU_STYLE, 'No tienes pagos pendientes.'],
+  ] as const)(
+    'kind %s (%s) with only paid orders: «no tiene pagos pendientes», never the paid orders',
+    (kind, _label, style, expected) => {
+      const reply = myOrdersReply(state({ orders: PAID_ONLY }), { kind });
+      expect(style === null ? reply : applyCustomerStyle(reply, style)).toBe(
+        expected,
+      );
+    },
+  );
+
+  it('one order owed → its detail (folio, payment state, items, total)', () => {
+    expect(
+      myOrdersReply(state({ orders: [LIVE_ORDERS[0], ...PAID_ONLY] }), {
+        kind: 'unpaid',
+      }),
+    ).toBe(
+      saleDetail(
+        'Su pedido *A-202612-000004*: pendiente de pago; pendiente de entrega.',
+        ['Arena para gato Cat’s Best 10 kg'],
+        '$178.00',
+      ),
+    );
+  });
+
+  it('existing behavior: «¿ya quedó pagado el A-202612-000002?» (payment + folio) still answers that paid order', () => {
+    expect(
+      myOrdersReply(live(), { kind: 'payment', folio: 'A-202612-000002' }),
+    ).toBe(SERESTO_DETAIL);
+  });
+
+  it('existing behavior: «¿ya pagué lo del collar?» (payment + product) still answers that paid order', () => {
+    expect(myOrdersReply(live(), { kind: 'payment', product: 'collar' })).toBe(
+      SERESTO_DETAIL,
+    );
+  });
+
+  it('existing behavior: a partial read never claims nothing is owed', () => {
+    expect(
+      myOrdersReply(state({ orders: null, backorders: [backorder()] }), {
+        kind: 'unpaid',
+      }),
+    ).toBe(MY_ORDERS_FAILED_REPLY);
+  });
+});
+
+describe('CUSTOMER_STATE_RULE: owed questions (T13, S15)', () => {
+  it.each([
+    '¿tengo algo pendiente de pagar?',
+    '¿cuánto debo?',
+    '¿qué me falta pagar?',
+    '¿qué les debo?',
+  ])('maps «%s» to kind unpaid', (phrase) => {
+    expect(CUSTOMER_STATE_RULE).toContain(phrase);
+    expect(CUSTOMER_STATE_RULE).toMatch(/unpaid: lo que debe/);
+  });
+
+  it('payment is only for whether one named order is paid', () => {
+    expect(CUSTOMER_STATE_RULE).toMatch(
+      /payment: solo si pregunta si un pedido concreto ya quedó pagado/,
     );
   });
 });

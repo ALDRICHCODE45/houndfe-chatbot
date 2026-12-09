@@ -6,6 +6,7 @@ import {
   backorderItemLines,
   backorderStatusDetailReply,
 } from './backorder-copy';
+import type { OrderDetailAsk } from './order-detail-request';
 import { bold, money } from './whatsapp-format';
 
 /**
@@ -65,7 +66,10 @@ export const CUSTOMER_STATE_RULE =
   'algo concreto, pásale el foco: folio (el que escribió), product (las ' +
   'palabras del producto que usó, p. ej. «lo de los peces» → product ' +
   '"peces") o kind (backorder: lo que apartó o encargó; latest: el último; ' +
-  'payment: lo que pagó o su comprobante; unpaid: lo que debe; delivery: ' +
+  'unpaid: lo que debe o tiene pendiente de pagar, p. ej. «¿tengo algo ' +
+  'pendiente de pagar?», «¿cuánto debo?», «¿qué me falta pagar?», «¿qué ' +
+  'les debo?»; payment: solo si pregunta si un pedido concreto ya quedó ' +
+  'pagado o por su comprobante, con su folio o producto; delivery: ' +
   'envío o entrega; order: sus compras). Sin foco («¿cómo van mis ' +
   'pedidos?») llámala sin argumentos: responde un resumen corto. ' +
   'Si pregunta por el detalle del pedido del que se acaba de hablar ' +
@@ -282,6 +286,16 @@ function unpaid(order: OrderHistoryResponse): boolean {
 }
 
 /**
+ * T13 (S15): something is still owed — unpaid, partially paid, or a
+ * receipt in review (not confirmed yet). Never a paid order.
+ */
+function owes(order: OrderHistoryResponse): boolean {
+  return order.paymentState === undefined
+    ? !paid(order)
+    : unpaid(order) || order.paymentState === 'RECEIPT_PENDING';
+}
+
+/**
  * S11 relevance: backorders (an arrived one first), then placed orders that
  * need action: unpaid → receipt in review → on its way → to deliver; then
  * open restock requests. Ties: most recent first.
@@ -320,7 +334,7 @@ function byKind(entries: readonly Entry[], kind: MyOrdersKind): Entry[] {
     case 'order':
       return entries.filter((e) => e.type === 'order');
     case 'unpaid':
-      return entries.filter((e) => e.type === 'order' && unpaid(e.order));
+      return entries.filter((e) => e.type === 'order' && owes(e.order));
     case 'payment':
       return firstTier(entries, [
         (o) => o.paymentState === 'RECEIPT_PENDING',
@@ -383,6 +397,25 @@ function applyFocus(entries: readonly Entry[], focus: MyOrdersFocus): Entry[] {
   return kind === 'all' ? out : byKind(out, kind);
 }
 
+/**
+ * T13 (S15): 'payment' without a folio or product is an owed question
+ * («¿tengo algo pendiente de pagar?»): treated as 'unpaid', so a wrong kind
+ * can never list paid orders. Paid orders only answer a named order.
+ */
+function normalizeFocus(focus: MyOrdersFocus): MyOrdersFocus {
+  return focus.kind === 'payment' &&
+    !present(focus.folio) &&
+    !present(focus.product)
+    ? { ...focus, kind: 'unpaid' }
+    : focus;
+}
+
+/** T13 (S15): «¿cuánto debo?» — the owed list (no folio / product). */
+const isOwedQuestion = (focus: MyOrdersFocus): boolean =>
+  focus.kind === 'unpaid' && !present(focus.folio) && !present(focus.product);
+
+export const NOTHING_OWED_REPLY = 'No tiene pagos pendientes.';
+
 const isFocused = (focus: MyOrdersFocus): boolean =>
   present(focus.folio) ||
   present(focus.product) ||
@@ -399,6 +432,7 @@ const KIND_NONE: Record<MyOrdersKind, string> = {
 };
 
 function noMatchReply(focus: MyOrdersFocus): string {
+  if (isOwedQuestion(focus)) return NOTHING_OWED_REPLY;
   const lead = present(focus.folio)
     ? `No encontré el pedido ${focusWords(focus.folio)}.`
     : present(focus.product)
@@ -441,11 +475,7 @@ function entryBullet(entry: Entry, now: Date): string {
     return `${head}en espera; ${date === null ? 'estamos confirmando la fecha con el equipo' : `llega aprox. el ${date}`}.`;
   }
   const order = entry.order;
-  const first = order.items.at(0);
-  const name =
-    first === undefined
-      ? ''
-      : ` · ${clean(first.variantName === null ? first.productName : `${first.productName} (${first.variantName})`)}${order.items.length > 1 ? ', entre otros' : ''}`;
+  const name = orderBulletName(order);
   const delivery = deliveryPhrase(order);
   return (
     `• ${order.folio ?? 'Pedido sin folio'}${name} (${money(order.totalCents)}): ` +
@@ -453,8 +483,35 @@ function entryBullet(entry: Entry, now: Date): string {
   );
 }
 
-function summary(lead: string, entries: readonly Entry[], now: Date): string {
-  const shown = entries.slice(0, SUMMARY_MAX).map((e) => entryBullet(e, now));
+/** First item name of a sale for a bullet: « · Arena 10 kg, entre otros». */
+function orderBulletName(order: OrderHistoryResponse): string {
+  const first = order.items.at(0);
+  return first === undefined
+    ? ''
+    : ` · ${clean(first.variantName === null ? first.productName : `${first.productName} (${first.variantName})`)}${order.items.length > 1 ? ', entre otros' : ''}`;
+}
+
+/**
+ * T13 (S15): one owed order with what is owed (the debt, not the total,
+ * when partially paid): «• A-1 · Arena 10 kg: $178.00 por pagar.»
+ */
+function owedBullet(order: OrderHistoryResponse): string {
+  const head = `• ${order.folio ?? 'Pedido sin folio'}${orderBulletName(order)}: `;
+  const owed = money(order.debtCents > 0 ? order.debtCents : order.totalCents);
+  if (order.paymentState === 'PARTIALLY_PAID')
+    return `${head}faltan ${owed} de ${money(order.totalCents)}.`;
+  if (order.paymentState === 'RECEIPT_PENDING')
+    return `${head}${owed}; estamos revisando su comprobante.`;
+  return `${head}${owed} por pagar.`;
+}
+
+function summary(
+  lead: string,
+  entries: readonly Entry[],
+  now: Date,
+  bullet: (entry: Entry, now: Date) => string = entryBullet,
+): string {
+  const shown = entries.slice(0, SUMMARY_MAX).map((e) => bullet(e, now));
   const more = entries.length - shown.length;
   return [
     lead,
@@ -474,9 +531,10 @@ function summary(lead: string, entries: readonly Entry[], now: Date): string {
  */
 export function myOrdersReply(
   state: CustomerState,
-  focus: MyOrdersFocus = {},
+  requested: MyOrdersFocus = {},
 ): string {
   const now = state.readAt;
+  const focus = normalizeFocus(requested);
   const entries: Entry[] = [
     ...(state.backorders ?? []).map(
       (backorder) => ({ type: 'backorder', backorder }) as const,
@@ -499,17 +557,27 @@ export function myOrdersReply(
   const body =
     matched.length === 1
       ? entrySentence(matched[0], now)
-      : summary(
-          !focused
-            ? state.restockRequests?.length
-              ? 'Le resumo sus pedidos y consultas abiertos:'
-              : 'Le resumo sus pedidos abiertos:'
-            : present(focus.product) && !present(focus.folio)
-              ? `Encontré ${matched.length} pedidos con «${focusWords(focus.product)}»:`
-              : `Encontré ${matched.length} pedidos:`,
-          matched,
-          now,
-        );
+      : isOwedQuestion(focus)
+        ? summary(
+            `Tiene ${matched.length} pedidos pendientes de pago:`,
+            matched,
+            now,
+            (entry, at) =>
+              entry.type === 'order'
+                ? owedBullet(entry.order)
+                : entryBullet(entry, at),
+          )
+        : summary(
+            !focused
+              ? state.restockRequests?.length
+                ? 'Le resumo sus pedidos y consultas abiertos:'
+                : 'Le resumo sus pedidos abiertos:'
+              : present(focus.product) && !present(focus.folio)
+                ? `Encontré ${matched.length} pedidos con «${focusWords(focus.product)}»:`
+                : `Encontré ${matched.length} pedidos:`,
+            matched,
+            now,
+          );
   return unknown ? `${body}\n${MY_ORDERS_PARTIAL_NOTE}` : body;
 }
 
@@ -625,6 +693,7 @@ const escapeRegExp = (text: string): string =>
 export function orderDetailFollowUpReply(
   state: CustomerState,
   previousBotText: string,
+  ask?: OrderDetailAsk,
 ): string | null {
   const folios = [
     ...(state.backorders ?? []).map((b) => b.folio),
@@ -640,5 +709,63 @@ export function orderDetailFollowUpReply(
     ),
   ];
   if (named.length !== 1) return null;
+  if (ask !== undefined && SHOWN_ITEM_LINE.test(previousBotText)) {
+    const short = shortDetail(state, named[0], ask);
+    if (short !== null) return short;
+  }
   return myOrdersReply(state, { folio: named[0] });
+}
+
+/** T13 (S14): the item line of a detail block («   3 × $89.00 = *$267.00*»). */
+const SHOWN_ITEM_LINE = /^\s+\d+ × \$[\d,]+\.\d{2} = /m;
+
+/**
+ * natural-language T13 (S14): the bot's last message already showed this
+ * order's detail, so the follow-up answers only what was asked. Items: one
+ * line «Son 3 × <producto>, $267.00 en total.», several «• N × <producto>»
+ * lines then «Total: $X»; total: «Son $X en total.». No pronoun, so the
+ * same copy reads in usted and tú. `null` when the folio is not open.
+ */
+function shortDetail(
+  state: CustomerState,
+  folio: string,
+  ask: OrderDetailAsk,
+): string | null {
+  const backorder = (state.backorders ?? []).find((b) => b.folio === folio);
+  const order = (state.orders ?? []).find((o) => o.folio === folio);
+  const lines: { quantity: number; label: string }[] = [];
+  let totalCents: number;
+  if (backorder !== undefined) {
+    lines.push({
+      quantity: backorder.quantity,
+      label: clean(label(backorder)),
+    });
+    totalCents =
+      backorder.quantity *
+      (backorder.finalPriceCents ?? backorder.referencePriceCents);
+  } else if (order !== undefined) {
+    for (const item of order.items)
+      lines.push({
+        quantity: item.quantity,
+        label: clean(
+          item.variantName === null
+            ? item.productName
+            : `${item.productName} (${item.variantName})`,
+        ),
+      });
+    totalCents = order.totalCents;
+  } else return null;
+  const total = money(totalCents);
+  if (ask === 'total' || lines.length === 0) return `Son ${total} en total.`;
+  if (lines.length === 1)
+    return `Son ${lines[0].quantity} × ${lines[0].label}, ${total} en total.`;
+  const shown = lines.slice(0, DETAIL_ITEMS_MAX);
+  const more = lines.length - shown.length;
+  return [
+    ...shown.map((line) => `• ${line.quantity} × ${line.label}`),
+    ...(more > 0
+      ? [`Y ${more} ${more === 1 ? 'producto' : 'productos'} más.`]
+      : []),
+    `Total: ${total}`,
+  ].join('\n');
 }

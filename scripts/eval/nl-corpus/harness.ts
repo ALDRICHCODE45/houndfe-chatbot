@@ -148,6 +148,8 @@ export interface NlTurnResult {
   llmCalls: number;
   usage: { input: number; cached: number; output: number };
   error?: string;
+  /** T13 (S14): the reply of the case's `before` turn (not judged). */
+  beforeReply?: string;
 }
 
 /** The outcome tokens of one turn (see `NlOutcome`). */
@@ -207,15 +209,49 @@ export function focusFlags(c: NlCase, reply: string): NlOutcome[] {
  * natural-language T11 (S12): a detail case (`detailItem`) must show that
  * product's item line: «• <producto>» followed by «N × $X = *$Y*».
  */
-export function detailFlags(c: NlCase, reply: string): NlOutcome[] {
-  const name = c.detailItem;
-  if (name === undefined) return [];
+export function detailFlags(
+  c: NlCase,
+  reply: string,
+  beforeReply?: string,
+): NlOutcome[] {
   const lines = reply.split('\n');
+  // T13 (S14): a follow-up after the detail was shown answers short and
+  // only what was asked; before it was shown, the full detail is right.
+  if (
+    c.detailAsk !== undefined &&
+    (beforeReply ?? '').split('\n').some((line) => ITEM_DETAIL_LINE.test(line))
+  ) {
+    const asked = c.detailAsk === 'items' ? c.detailItem : c.detailTotal;
+    return [
+      ...(lines.some((line) => ITEM_DETAIL_LINE.test(line))
+        ? (['reply:repeats-order-detail'] as const)
+        : []),
+      ...(asked === undefined || !reply.includes(asked)
+        ? (['reply:missing-order-detail'] as const)
+        : []),
+    ];
+  }
+  const name = c.detailItem;
+  if (name === undefined) {
+    if (c.detailTotal === undefined) return [];
+    // A total question before any detail: the full detail names the total.
+    return reply.includes(c.detailTotal) ? [] : ['reply:missing-order-detail'];
+  }
   const shown = lines.some(
     (line, i) =>
       line.trim() === `• ${name}` && ITEM_DETAIL_LINE.test(lines[i + 1] ?? ''),
   );
   return shown ? [] : ['reply:missing-order-detail'];
+}
+
+/**
+ * natural-language T13 (S15): an owed question («¿tengo algo pendiente de
+ * pagar?») must never be answered with a paid order.
+ */
+export function owedFlags(c: NlCase, reply: string): NlOutcome[] {
+  return c.owedQuestion === true && /ya est[aá]s? pagad[oa]/i.test(reply)
+    ? ['reply:lists-paid-orders']
+    : [];
 }
 
 export function replyFlagsOf(reply: string): NlReplyFlag[] {
@@ -890,6 +926,7 @@ export async function runNlCase(
   const result = await world.turn(c.text, 1);
   return {
     ...result,
+    beforeReply: first.reply,
     llmCalls: first.llmCalls + result.llmCalls,
     usage: {
       input: first.usage.input + result.usage.input,

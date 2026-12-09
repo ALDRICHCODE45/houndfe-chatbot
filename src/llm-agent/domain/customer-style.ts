@@ -222,6 +222,10 @@ const TU_PHRASES: ReadonlyArray<readonly [string, string]> = [
     'Todavía no tengo respuesta del equipo; sigue pendiente y te aviso en cuanto la tenga.',
   ],
   [
+    'Sigo buscando a alguien del equipo para que le atienda; en cuanto se desocupe, le escribe por aquí.',
+    'Sigo buscando a alguien del equipo para que te atienda; en cuanto se desocupe, te escribe por aquí.',
+  ],
+  [
     'Ya le pregunté al equipo, le aviso por aquí en cuanto me respondan.',
     'Ya le pregunté al equipo, te aviso por aquí en cuanto me respondan.',
   ],
@@ -462,6 +466,16 @@ const TU_PHRASES: ReadonlyArray<readonly [string, string]> = [
   ['consultar sus pedidos', 'consultar tus pedidos'],
   ['todos sus pedidos', 'todos tus pedidos'],
   ['tiene un pago parcial', 'tienes un pago parcial'],
+  // natural-language T13 (S15): the owed list (order history holds ≤ 5).
+  ['No tiene pagos pendientes.', 'No tienes pagos pendientes.'],
+  ...Array.from(
+    { length: 19 },
+    (_, i) =>
+      [
+        `Tiene ${i + 2} pedidos pendientes de pago:`,
+        `Tienes ${i + 2} pedidos pendientes de pago:`,
+      ] as const,
+  ),
   [
     'le aviso en cuanto el equipo responda',
     'te aviso en cuanto el equipo responda',

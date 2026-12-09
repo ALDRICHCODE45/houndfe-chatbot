@@ -11,6 +11,7 @@
 import {
   detailFlags,
   focusFlags,
+  owedFlags,
   outcomesOf,
   type NlTurnResult,
 } from './harness';
@@ -40,7 +41,10 @@ const observedFor = (
 ): NlOutcome[] => [
   ...outcomesOf(result),
   ...focusFlags(c, result.reply),
-  ...(modelText || result.route !== null ? detailFlags(c, result.reply) : []),
+  ...owedFlags(c, result.reply),
+  ...(modelText || result.route !== null
+    ? detailFlags(c, result.reply, result.beforeReply)
+    : []),
 ];
 
 export function judgeDeterministic(c: NlCase, result: NlTurnResult): NlVerdict {

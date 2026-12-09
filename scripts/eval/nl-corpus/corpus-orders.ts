@@ -33,19 +33,39 @@ const AFTER_BO: Partial<NlCaseInput> = {
   ...MANY_BO,
   before: 'Hola, ¿qué pasó con el BO-000002?',
   detailItem: MANY_FISH_FOOD,
+  detailTotal: '$1,167.00',
   oracleInput: { folio: 'BO-000002' },
 };
 const AFTER_BO_ONLY: Partial<NlCaseInput> = {
   state: 'bo_waiting',
   before: '¿Cómo va mi pedido apartado?',
   detailItem: BO_PRODUCT_NAME,
+  detailTotal: '$1,167.00',
   oracleInput: { folio: 'BO-000002' },
 };
 const AFTER_SALE: Partial<NlCaseInput> = {
   ...many('A-202612-000004'),
   before: '¿y mi pedido A-202612-000004?',
   detailItem: 'Arena para gato 10 kg',
+  detailTotal: '$178.00',
   oracleInput: { folio: 'A-202612-000004' },
+};
+/**
+ * T13 (S14): the follow-up asks the products or the total; after the bot
+ * showed the detail the answer is short and only that, never the block.
+ */
+const ITEMS = { detailAsk: 'items' } as const;
+const TOTAL = { detailAsk: 'total' } as const;
+
+/**
+ * natural-language T13 (S15): an owed question in the several-orders state
+ * lists only A-202612-000004 (unpaid), A-202611-000004 (partial) and
+ * A-202612-000003 (receipt in review); a paid order is flagged.
+ */
+const OWED: Partial<NlCaseInput> = {
+  ...many('A-202612-000004', 'A-202611-000004', 'A-202612-000003'),
+  owedQuestion: true,
+  oracleInput: { kind: 'unpaid' },
 };
 
 export const ORDER_CASES: NlCase[] = [
@@ -270,16 +290,16 @@ export const ORDER_CASES: NlCase[] = [
         state: 'order_unpaid_delivery',
       },
       // T10 (S11): focused questions among several open orders.
+      // T13 (S15): updated deliberately — kind 'payment' without a folio
+      // or product is the owed list (the receipt in review among them).
       {
         text: 'oiga, lo que pagué el viernes ya lo vieron?',
-        ...many('A-202612-000003'),
+        ...many('A-202612-000004', 'A-202611-000004', 'A-202612-000003'),
         oracleInput: { kind: 'payment' },
       },
-      {
-        text: '¿Qué les debo todavía?',
-        ...many('A-202612-000004', 'A-202611-000004'),
-        oracleInput: { kind: 'unpaid' },
-      },
+      // T13 (S15): updated deliberately — what is owed includes the
+      // receipt in review (A-202612-000003).
+      { text: '¿Qué les debo todavía?', ...OWED },
     ],
   ),
 
@@ -340,28 +360,64 @@ export const ORDER_CASES: NlCase[] = [
       { text: 'Ya pagué en la tienda', state: 'order_unpaid_pickup' },
     ],
   ),
+  // natural-language T13 (S15): what is owed — only unpaid / partial /
+  // receipt in review orders, never a paid one (live: «Encontré 3 pedidos:»
+  // with only paid orders).
+  ...group('order.owed', { state: 'orders_many', expect: ORDER_STATUS }, [
+    {
+      text: '¿tengo algo pendiente de pagar?',
+      ...OWED,
+      note: 'S15 live: listed 3 paid orders and omitted the unpaid ones',
+    },
+    { text: '¿cuánto debo?', ...OWED },
+    { text: '¿qué me falta pagar?', ...OWED },
+    { text: '¿qué les debo?', ...OWED },
+    { text: 'Hola, ¿tengo algún pago pendiente?', ...OWED },
+    { text: 'oiga cuanto les debo', ...OWED },
+    { text: '¿Me falta pagar algo?', ...OWED },
+    { text: 'buenas, ¿qué tengo pendiente por pagar?', ...OWED },
+    { text: '¿Debo algo de mis pedidos?', ...OWED },
+    { text: 'q me falta por pagar', ...OWED },
+    { text: '¿Cuánto me falta por liquidar?', ...OWED },
+    { text: 'Disculpe, ¿tengo saldo pendiente con ustedes?', ...OWED },
+    { text: '¿Qué pedidos no he pagado?', ...OWED },
+    { text: 'oye, ¿tengo algo sin pagar?', ...OWED },
+    {
+      text: '¿tengo algo pendiente de pagar?',
+      ...OWED,
+      oracleInput: { kind: 'payment' },
+      note: 'the model picks kind payment: the server still lists only what is owed',
+    },
+    {
+      text: '¿cuánto debo en total?',
+      ...OWED,
+      oracleInput: { kind: 'payment' },
+      note: 'wrong kind (payment, no folio): never the paid tier',
+    },
+  ]),
   // natural-language T11 (S12): one order with its items and total, and
   // detail follow-ups about the order just discussed.
   ...group('order.detail', { state: 'orders_many', expect: ORDER_DETAIL }, [
     {
       text: 'que productos son de ese pedido?',
       ...AFTER_BO,
+      ...ITEMS,
       note: 'S12 live: repeated «Su pedido BO-000002 sigue en espera…» without the items',
     },
-    { text: '¿qué pedí?', ...AFTER_BO },
-    { text: '¿cuánto era?', ...AFTER_BO },
-    { text: '¿de cuánto es?', ...AFTER_BO },
-    { text: '¿qué traía?', ...AFTER_BO },
-    { text: 'Oye, ¿y qué productos eran?', ...AFTER_BO },
-    { text: 'perdón, ¿qué encargué?', ...AFTER_BO },
-    { text: 'y de cuanto era en total', ...AFTER_BO },
-    { text: '¿me das el detalle?', ...AFTER_BO },
-    { text: '¿qué productos son?', ...AFTER_BO_ONLY },
-    { text: 'ah ok, ¿y cuánto era?', ...AFTER_BO_ONLY },
-    { text: 'q traia ese pedido', ...AFTER_BO_ONLY },
-    { text: '¿qué productos son?', ...AFTER_SALE },
-    { text: '¿cuánto era?', ...AFTER_SALE },
-    { text: '¿qué compré?', ...AFTER_SALE },
+    { text: '¿qué pedí?', ...AFTER_BO, ...ITEMS },
+    { text: '¿cuánto era?', ...AFTER_BO, ...TOTAL },
+    { text: '¿de cuánto es?', ...AFTER_BO, ...TOTAL },
+    { text: '¿qué traía?', ...AFTER_BO, ...ITEMS },
+    { text: 'Oye, ¿y qué productos eran?', ...AFTER_BO, ...ITEMS },
+    { text: 'perdón, ¿qué encargué?', ...AFTER_BO, ...ITEMS },
+    { text: 'y de cuanto era en total', ...AFTER_BO, ...TOTAL },
+    { text: '¿me das el detalle?', ...AFTER_BO, ...ITEMS },
+    { text: '¿qué productos son?', ...AFTER_BO_ONLY, ...ITEMS },
+    { text: 'ah ok, ¿y cuánto era?', ...AFTER_BO_ONLY, ...TOTAL },
+    { text: 'q traia ese pedido', ...AFTER_BO_ONLY, ...ITEMS },
+    { text: '¿qué productos son?', ...AFTER_SALE, ...ITEMS },
+    { text: '¿cuánto era?', ...AFTER_SALE, ...TOTAL },
+    { text: '¿qué compré?', ...AFTER_SALE, ...ITEMS },
     {
       text: '¿Qué productos tiene mi pedido A-202612-000003?',
       ...many('A-202612-000003'),
