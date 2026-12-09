@@ -26,8 +26,8 @@ Owner request 2026-12-08 after the live audit (audit-fixes.md L43-L44). The mode
 - T9 [S10] Eval follow-up UX fixes. Route: gentle-ai-worker. Commit: 51ab378a
 - T10 [S11] getMyOrders answers only what was asked; compact general summary. Route: gentle-ai-worker. Commit: 542b4b67
 - T11 [S12] Order status with items and total; follow-up detail questions. Route: gentle-ai-worker. Commit: fd947538
-- T12 [S13] Overdue notice copy per request type. Route: parent inline or worker. Commit: —
-- T13 [S14, S15] Short focused follow-up answers about the order just shown. Route: gentle-ai-worker (with T12). Commit: —
+- T12 [S13] Overdue notice copy per request type. Route: parent inline or worker. Commit: 3a00d7e4
+- T13 [S14, S15] Short focused follow-up answers about the order just shown. Route: gentle-ai-worker (with T12). Commit: 3a00d7e4
 - T7 [S8] Per-presentation restock and backorder (chatbot + backend contract). Route: backend coordination first, then gentle-ai-worker. Commit: —
 - T8 [S9] Investigation of capability limits that would raise the bot's level. Route: gentle-ai-explore (read-only), then discuss with the owner. Commit: —
 - T5 [S6] Customer link on restock/expiration requests (audit-fixes T20). Route: gentle-ai-worker. Commit: 57e446fb, 319017f3
@@ -55,3 +55,4 @@ Owner request 2026-12-08 after the live audit (audit-fixes.md L43-L44). The mode
 - L19 (2026-12-09, owner verbatim): «no entiendo.. estos fueron los ultimos mensajes: [Image#5] por que le mandaria eso?» — step 7 «no, no lo cancelen…» was a negative test that makes no sense without a cancel context; replaced by a natural policy question. The 18:45 message was request.overdue_notice for S-000017 → S13/T12.
 - L20 (2026-12-09, owner verbatim): «pero ese mensaje tampoco tiene sentido.. … fue un pedido por reposicion, pero no he pagado nada ni tampoco he dicho que me lo traigan o que lo paso a recojer.. porque los productos no han llegado. me sigues?? no le encuentro sentido a ese mensaje, que se supone que prueba?» — live test steps must follow the customer's real situation; step 7 dropped. Step 8 PASS functionally (items + total) but repeated → S14/T13.
 - L21 (2026-12-09): live step 9 PASS («oiga, siempre no, ya no lo voy a querer» → cancel confirmation → No → «Entendido, su pedido BO-000002 sigue agendado.»). Step 10 FAIL → S15 (added to the running T12/T13 worker).
+- L22 (2026-12-09): T12+T13+S15 3a00d7e4 (overdue copy by subtype; short follow-ups; owed list, payment w/o focus = unpaid) + focus-spec fix (short follow-ups omit the folio; fixture BO price $389 so $1,167.00 is right). Full suite 15494 passed. Owner: A-202611-000003/000004 paid + pending delivery is real.
