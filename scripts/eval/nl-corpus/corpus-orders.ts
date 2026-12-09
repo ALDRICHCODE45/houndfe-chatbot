@@ -4,7 +4,15 @@
  * pay in store and «ya pagué». Realistic Mexican Spanish, written for the
  * eval (owner: «No, inventá frases realistas»).
  */
-import { BO_CANCEL, BO_CONFIRM, BO_STATUS, ORDER_STATUS, group } from './build';
+import {
+  BO_CANCEL,
+  BO_CONFIRM,
+  BO_STATUS,
+  ORDER_DETAIL,
+  ORDER_STATUS,
+  group,
+} from './build';
+import { BO_PRODUCT_NAME, MANY_FISH_FOOD } from './states';
 import type { NlCase, NlCaseInput } from './types';
 
 /** T10 (S11): a focused question in the several-orders state. */
@@ -15,6 +23,30 @@ const many = (
   focusFolios: folios,
 });
 const MANY_BO = many('BO-000002');
+
+/**
+ * natural-language T11 (S12): the follow-up after the bot named ONE order
+ * (two turns: `before` first). The live case: «que productos son de ese
+ * pedido?» right after the BO-000002 status repeated the status.
+ */
+const AFTER_BO: Partial<NlCaseInput> = {
+  ...MANY_BO,
+  before: 'Hola, ¿qué pasó con el BO-000002?',
+  detailItem: MANY_FISH_FOOD,
+  oracleInput: { folio: 'BO-000002' },
+};
+const AFTER_BO_ONLY: Partial<NlCaseInput> = {
+  state: 'bo_waiting',
+  before: '¿Cómo va mi pedido apartado?',
+  detailItem: BO_PRODUCT_NAME,
+  oracleInput: { folio: 'BO-000002' },
+};
+const AFTER_SALE: Partial<NlCaseInput> = {
+  ...many('A-202612-000004'),
+  before: '¿y mi pedido A-202612-000004?',
+  detailItem: 'Arena para gato 10 kg',
+  oracleInput: { folio: 'A-202612-000004' },
+};
 
 export const ORDER_CASES: NlCase[] = [
   ...group('backorder.status', { state: 'bo_waiting', expect: BO_STATUS }, [
@@ -308,4 +340,40 @@ export const ORDER_CASES: NlCase[] = [
       { text: 'Ya pagué en la tienda', state: 'order_unpaid_pickup' },
     ],
   ),
+  // natural-language T11 (S12): one order with its items and total, and
+  // detail follow-ups about the order just discussed.
+  ...group('order.detail', { state: 'orders_many', expect: ORDER_DETAIL }, [
+    {
+      text: 'que productos son de ese pedido?',
+      ...AFTER_BO,
+      note: 'S12 live: repeated «Su pedido BO-000002 sigue en espera…» without the items',
+    },
+    { text: '¿qué pedí?', ...AFTER_BO },
+    { text: '¿cuánto era?', ...AFTER_BO },
+    { text: '¿de cuánto es?', ...AFTER_BO },
+    { text: '¿qué traía?', ...AFTER_BO },
+    { text: 'Oye, ¿y qué productos eran?', ...AFTER_BO },
+    { text: 'perdón, ¿qué encargué?', ...AFTER_BO },
+    { text: 'y de cuanto era en total', ...AFTER_BO },
+    { text: '¿me das el detalle?', ...AFTER_BO },
+    { text: '¿qué productos son?', ...AFTER_BO_ONLY },
+    { text: 'ah ok, ¿y cuánto era?', ...AFTER_BO_ONLY },
+    { text: 'q traia ese pedido', ...AFTER_BO_ONLY },
+    { text: '¿qué productos son?', ...AFTER_SALE },
+    { text: '¿cuánto era?', ...AFTER_SALE },
+    { text: '¿qué compré?', ...AFTER_SALE },
+    {
+      text: '¿Qué productos tiene mi pedido A-202612-000003?',
+      ...many('A-202612-000003'),
+      detailItem: 'Croquetas Royal Canin Medium Adult 15 kg',
+      oracleInput: { folio: 'A-202612-000003' },
+      note: 'one named sale: getMyOrders answers its items and total',
+    },
+    {
+      text: '¿Cómo va mi pedido apartado?',
+      state: 'bo_waiting',
+      detailItem: BO_PRODUCT_NAME,
+      note: 'S12: the status of one backorder carries its item line',
+    },
+  ]),
 ];

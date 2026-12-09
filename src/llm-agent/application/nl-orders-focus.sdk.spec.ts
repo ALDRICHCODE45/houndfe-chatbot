@@ -4,6 +4,7 @@ import {
   buildNlWorld,
   cannedGenerate,
   expectedTools,
+  runNlCase,
   type NlTurnResult,
 } from '../../../scripts/eval/nl-corpus/harness';
 import {
@@ -105,7 +106,7 @@ describe('natural-language T10 (S11): focused order questions in the corpus', ()
         }),
         llm,
       );
-      const result = await world.turn(c.text);
+      const result = await runNlCase(world, c);
       const verdict = judgeLive(c, result);
       expect({ reasons: verdict.reasons, reply: result.reply }).toEqual({
         reasons: [],

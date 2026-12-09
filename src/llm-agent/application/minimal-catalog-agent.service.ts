@@ -193,9 +193,11 @@ import {
   customerStateContext,
   MY_ORDERS_KINDS,
   myOrdersReply,
+  orderDetailFollowUpReply,
   type CustomerState,
   type PendingBackorderOffer,
 } from '../domain/customer-state';
+import { isOrderDetailQuestion } from '../domain/order-detail-request';
 import { CostGuardService } from './cost-guard.service';
 import {
   budgetTeamSummary,
@@ -2160,6 +2162,16 @@ export class MinimalCatalogAgentService
         const answered = await this.answerBackorderRequest(input);
         if (answered !== null) return answered;
       }
+      // natural-language T11 (S12): «¿qué productos son?», «¿cuánto era?»
+      // right after the bot named ONE open order answer that order's detail
+      // (items and total), never the bare status again.
+      if (
+        this.customerState !== undefined &&
+        input.interactiveReplyId === undefined
+      ) {
+        const answered = await this.answerOrderDetail(input);
+        if (answered !== null) return answered;
+      }
       // Restock backorder S6: a tap of the notice's Confirm button (or of the
       // reschedule question) names its backorder, so it is answered here, with
       // the cart and any pending order untouched until the line is verified.
@@ -3526,6 +3538,42 @@ export class MinimalCatalogAgentService
     }
     if (turn === 'none' || turn === 'several') return null;
     return this.presentBackorderConfirmTurn(input, turn);
+  }
+
+  /**
+   * natural-language T11 (S12): a short detail question («¿qué productos
+   * son de ese pedido?», «¿qué pedí?», «¿cuánto era?») about the order the
+   * bot's last message named. Exactly one open order or backorder named
+   * there → its detail from the live state (the getMyOrders copy for that
+   * folio). Anything else (no folio, several, not open, unreadable) → `null`:
+   * the model answers with the conversation. Never throws into the turn.
+   */
+  private async answerOrderDetail(input: {
+    senderId: string;
+    text: string;
+  }): Promise<MinimalCatalogAgentDecision | null> {
+    if (!isOrderDetailQuestion(input.text)) return null;
+    const previous = lastAssistantText(this.sessionStore.read(input.senderId));
+    if (previous === null || !/[A-Z]{1,3}-\d/i.test(previous)) return null;
+    const detail = orderDetailFollowUpReply(
+      await this.readCustomerState(input.senderId),
+      previous,
+    );
+    if (detail === null) return null;
+    traceLog(this.logger, 'minimal_catalog order_detail_follow_up answered');
+    const reply = applyCustomerStyle(
+      detail,
+      this.customerStyle(input.senderId, input.text),
+    );
+    this.recordTurn(
+      input.senderId,
+      [
+        { role: 'user', content: input.text },
+        { role: 'assistant', content: reply },
+      ],
+      [],
+    );
+    return this.decision({ reply });
   }
 
   private async answerBackorderRequest(input: {

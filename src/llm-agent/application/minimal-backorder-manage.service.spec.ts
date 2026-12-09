@@ -400,11 +400,16 @@ describe('cancel from the chat (S8)', () => {
   });
 });
 
+// natural-language T11 (S12): updated deliberately — the status of ONE
+// backorder names the bold folio and carries its item block (the scheduled
+// copy's «• producto / 2 × $1,149.00 = *$2,298.00*»).
+const ITEM = '\n• Croquetas Adulto 18 kg\n   2 × $1,149.00 = *$2,298.00*';
+
 describe('status from the chat (S8)', () => {
-  it('WAITING with a future estimate: the local date and the notice promise', async () => {
+  it('WAITING with a future estimate: the local date, the item and the notice promise', async () => {
     const w = world();
     expect(replyOf(await w.say('¿cómo va mi pedido por reposición?'))).toBe(
-      'Su pedido BO-000012 sigue en espera; llega aprox. el 26 de noviembre. Le aviso en cuanto llegue.',
+      `Su pedido *BO-000012* sigue en espera; llega aprox. el 26 de noviembre.${ITEM}\nLe aviso en cuanto llegue.`,
     );
     expect(w.client.cancelBackorder).not.toHaveBeenCalled();
   });
@@ -412,7 +417,7 @@ describe('status from the chat (S8)', () => {
   it('WAITING with a past estimate omits the date', async () => {
     const w = world([backorder({ estimatedAt: PAST })]);
     expect(replyOf(await w.say('¿ya llegó lo que aparté?'))).toBe(
-      'Su pedido BO-000012 sigue en espera; estamos confirmando la fecha con el equipo. Le aviso en cuanto llegue.',
+      `Su pedido *BO-000012* sigue en espera; estamos confirmando la fecha con el equipo.${ITEM}\nLe aviso en cuanto llegue.`,
     );
   });
 
@@ -429,8 +434,7 @@ describe('status from the chat (S8)', () => {
     const turn = await w.say('¿ya llegó lo que aparté?');
     expect(turn).toEqual({
       kind: 'reply',
-      reply:
-        '¡Ya llegó! Se lo tenemos apartado hasta el 21 de noviembre a las 9:00 a. m.',
+      reply: `¡Ya llegó su pedido *BO-000012*! Se lo tenemos apartado hasta el 21 de noviembre a las 9:00 a. m.${ITEM}`,
     });
     expect((turn as { interactive?: unknown }).interactive).toBeUndefined();
   });
@@ -443,7 +447,7 @@ describe('status from the chat (S8)', () => {
       }),
     ]);
     expect(replyOf(await w.say('¿ya llegó lo que aparté?'))).toBe(
-      '¡Ya llegó! Estamos confirmando con el equipo hasta cuándo se lo tenemos apartado.',
+      `¡Ya llegó su pedido *BO-000012*! Estamos confirmando con el equipo hasta cuándo se lo tenemos apartado.${ITEM}`,
     );
   });
 
@@ -455,7 +459,7 @@ describe('status from the chat (S8)', () => {
       }),
     ]);
     expect(replyOf(await w.say('¿ya llegó lo que aparté?'))).toBe(
-      '¡Ya llegó! Se lo tenemos apartado hasta el 21 de noviembre a las 3:30 p. m.',
+      `¡Ya llegó su pedido *BO-000012*! Se lo tenemos apartado hasta el 21 de noviembre a las 3:30 p. m.${ITEM}`,
     );
   });
 

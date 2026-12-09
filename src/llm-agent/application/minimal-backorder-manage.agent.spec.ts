@@ -508,15 +508,19 @@ describe('cancel from the chat, through the customer turn', () => {
   });
 });
 
+// natural-language T11 (S12): updated deliberately — the status of ONE
+// backorder names the bold folio and carries its item block.
+const ITEM = '\n• Croquetas Adulto 18 kg\n   2 × $1,149.00 = *$2,298.00*';
+
 describe('status from the chat, through the customer turn', () => {
   it.each([
     [
       '¿cómo va mi pedido por reposición?',
-      'Su pedido BO-000012 sigue en espera; llega aprox. el 27 de noviembre. Le aviso en cuanto llegue.',
+      `Su pedido *BO-000012* sigue en espera; llega aprox. el 27 de noviembre.${ITEM}\nLe aviso en cuanto llegue.`,
     ],
     [
       'oye, ¿ya llegó lo que aparté?',
-      'Tu pedido BO-000012 sigue en espera; llega aprox. el 27 de noviembre. Te aviso en cuanto llegue.',
+      `Tu pedido *BO-000012* sigue en espera; llega aprox. el 27 de noviembre.${ITEM}\nTe aviso en cuanto llegue.`,
     ],
   ])('%s', async (text, expected) => {
     const h = setup();
@@ -536,7 +540,7 @@ describe('status from the chat, through the customer turn', () => {
     });
     const decision = await h.turn('¿ya llegó lo que aparté?');
     expect(reply(decision)).toBe(
-      '¡Ya llegó! Se lo tenemos apartado hasta el 21 de noviembre a las 9:00 a. m.',
+      `¡Ya llegó su pedido *BO-000012*! Se lo tenemos apartado hasta el 21 de noviembre a las 9:00 a. m.${ITEM}`,
     );
     expect(interactiveOf(decision)).toBeUndefined();
   });
@@ -553,7 +557,7 @@ describe('status from the chat, through the customer turn', () => {
     const h = setup();
     await h.seedPlacedSale();
     expect(reply(await h.turn('¿cómo va mi pedido por reposición?'))).toContain(
-      'BO-000012 sigue en espera',
+      '*BO-000012* sigue en espera',
     );
     expect(h.seen).toHaveLength(0);
   });
@@ -715,7 +719,7 @@ describe('S4c: an open placed order in the history keeps generic wording out', (
     const h = setup();
     h.api.getOrderHistory.mockResolvedValue([openSale('DELIVERED')]);
     expect(reply(await h.turn('¿para cuándo llega mi pedido?'))).toContain(
-      'BO-000012 sigue en espera',
+      '*BO-000012* sigue en espera',
     );
     expect(h.seen).toHaveLength(0);
   });
@@ -737,7 +741,7 @@ describe('S4c: an open placed order in the history keeps generic wording out', (
         ),
       ),
     ).toBe(
-      'Su pedido BO-000012 sigue en espera; llega aprox. el 27 de noviembre. Le aviso en cuanto llegue.',
+      `Su pedido *BO-000012* sigue en espera; llega aprox. el 27 de noviembre.${ITEM}\nLe aviso en cuanto llegue.`,
     );
     expect(h.seen).toHaveLength(0);
   });

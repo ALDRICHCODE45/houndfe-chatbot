@@ -39,6 +39,16 @@ export const ORDER_STATUS: readonly NlOutcome[] = [
   'route:order.request',
   'tool:getMyOrders',
 ];
+/**
+ * natural-language T11 (S12): the detail of one order — the follow-up route
+ * (folio of the bot's last message), the backorder status route (one
+ * backorder) or getMyOrders with that folio.
+ */
+export const ORDER_DETAIL: readonly NlOutcome[] = [
+  'route:order.detail',
+  'route:backorder.status',
+  'tool:getMyOrders',
+];
 export const HUMAN: readonly NlOutcome[] = [
   'route:talk-to-human',
   'tool:talkToHuman',

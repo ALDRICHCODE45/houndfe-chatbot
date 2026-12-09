@@ -92,7 +92,13 @@ export type NlReplyFlag =
    * T10 (S11): a focused order question (`focusFolios`) answered with
    * folios it was not about, or with more rows than matching orders.
    */
-  | 'lists-unrelated-orders';
+  | 'lists-unrelated-orders'
+  /**
+   * T11 (S12): a question about one order's detail (`detailItem`)
+   * answered without that order's item line («• producto» +
+   * «   3 × $389.00 = *$1,167.00*»), e.g. the bare status sentence again.
+   */
+  | 'missing-order-detail';
 
 export const NL_INTENTS = [
   'backorder.status',
@@ -101,6 +107,7 @@ export const NL_INTENTS = [
   'backorder.offer_reply',
   'order.status',
   'order.paid_question',
+  'order.detail',
   'talk_to_human',
   'appointment.time',
   'appointment.change',
@@ -158,6 +165,17 @@ export interface NlCase {
   focusFolios?: readonly string[];
   /** T10: the tool inputs of the oracle dry run (e.g. getMyOrders' focus). */
   oracleInput?: Readonly<Record<string, unknown>>;
+  /**
+   * natural-language T11 (S12): a customer message sent first in the same
+   * conversation (not judged), so the case is the follow-up turn.
+   */
+  before?: string;
+  /**
+   * T11 (S12): the product whose item line («• <producto>» and its
+   * «N × $X = *$Y*» line) the reply must carry; otherwise flagged
+   * `reply:missing-order-detail`.
+   */
+  detailItem?: string;
 }
 
 /** Shorthand used by the corpus files. */
@@ -199,6 +217,8 @@ export function forbiddenFor(c: NlCase): Set<NlOutcome> {
     'reply:feature-unavailable',
     // T10: only ever observed on a focused case (see `focusFlags`).
     'reply:lists-unrelated-orders',
+    // T11: only ever observed on a detail case (see `detailFlags`).
+    'reply:missing-order-detail',
     'route:unknown',
     ...(c.forbid ?? []),
   ]);

@@ -111,6 +111,8 @@ const AGENT_ROUTES: Record<string, (text: string) => string> = {
   answerBackorderConfirmWish: () => 'backorder.confirm',
   answerBackorderRequest: (text) =>
     `backorder.${classifyBackorderRequest(text)?.kind ?? 'manage'}`,
+  // natural-language T11 (S12): «¿qué productos son?» about the order just named.
+  answerOrderDetail: () => 'order.detail',
   answerBackorderConfirm: () => 'backorder.confirm',
   consumeInteractive: () => 'interactive',
   answerPetChoiceText: () => 'pet-choice',
@@ -181,15 +183,39 @@ const FOLIO = /\b[A-Z]{1,3}-\d[\d-]*\d\b/g;
  * natural-language T10 (S11): a focused order question (`focusFolios`)
  * answered with another folio, or with more bullets than matching orders.
  */
+/** T11: the line under an item bullet («   3 × $389.00 = *$1,167.00*»). */
+const ITEM_DETAIL_LINE = /^\s+\d+ × \$[\d,]+\.\d{2} = \*\$[\d,]+\.\d{2}\*$/;
+
 export function focusFlags(c: NlCase, reply: string): NlOutcome[] {
   const focus = c.focusFolios;
   if (focus === undefined) return [];
   const folios = reply.match(FOLIO) ?? [];
-  const bullets = reply.split('\n').filter((line) => /^\s*•/.test(line));
+  // T11 (S12): an item bullet (followed by its quantity × price line) is a
+  // product of the order, not another order.
+  const lines = reply.split('\n');
+  const bullets = lines.filter(
+    (line, i) =>
+      /^\s*•/.test(line) && !ITEM_DETAIL_LINE.test(lines[i + 1] ?? ''),
+  );
   return folios.some((folio) => !focus.includes(folio)) ||
     bullets.length > focus.length
     ? ['reply:lists-unrelated-orders']
     : [];
+}
+
+/**
+ * natural-language T11 (S12): a detail case (`detailItem`) must show that
+ * product's item line: «• <producto>» followed by «N × $X = *$Y*».
+ */
+export function detailFlags(c: NlCase, reply: string): NlOutcome[] {
+  const name = c.detailItem;
+  if (name === undefined) return [];
+  const lines = reply.split('\n');
+  const shown = lines.some(
+    (line, i) =>
+      line.trim() === `• ${name}` && ITEM_DETAIL_LINE.test(lines[i + 1] ?? ''),
+  );
+  return shown ? [] : ['reply:missing-order-detail'];
 }
 
 export function replyFlagsOf(reply: string): NlReplyFlag[] {
@@ -848,6 +874,32 @@ export async function buildNlWorld(
     };
   };
   return { turn };
+}
+
+/**
+ * natural-language T11 (S12): one corpus case in `world` — its `before`
+ * message first (same conversation, not judged), then the judged turn. The
+ * model calls and tokens of both turns are counted (the live cost cap).
+ */
+export async function runNlCase(
+  world: NlWorld,
+  c: Pick<NlCase, 'text' | 'before'>,
+): Promise<NlTurnResult> {
+  if (c.before === undefined) return world.turn(c.text, 0);
+  const first = await world.turn(c.before, 0);
+  const result = await world.turn(c.text, 1);
+  return {
+    ...result,
+    llmCalls: first.llmCalls + result.llmCalls,
+    usage: {
+      input: first.usage.input + result.usage.input,
+      cached: first.usage.cached + result.usage.cached,
+      output: first.usage.output + result.usage.output,
+    },
+    ...(result.error === undefined && first.error !== undefined
+      ? { error: `before: ${first.error}` }
+      : {}),
+  };
 }
 
 /** The tools a case names in `expect` (for the oracle canned model). */

@@ -8,7 +8,12 @@
  *    must contain one expected token (`model` = any model reply), or the
  *    model reply matches `replyOk`.
  */
-import { focusFlags, outcomesOf, type NlTurnResult } from './harness';
+import {
+  detailFlags,
+  focusFlags,
+  outcomesOf,
+  type NlTurnResult,
+} from './harness';
 import { forbiddenFor, type NlCase, type NlOutcome } from './types';
 
 export interface NlVerdict {
@@ -23,14 +28,23 @@ function forbiddenSeen(c: NlCase, observed: NlOutcome[]): string[] {
   return observed.filter((o) => forbidden.has(o)).map((o) => `forbidden ${o}`);
 }
 
-/** The turn's outcomes plus the case-aware reply flags (T10). */
-const observedFor = (c: NlCase, result: NlTurnResult): NlOutcome[] => [
+/**
+ * The turn's outcomes plus the case-aware reply flags (T10 focus, T11
+ * detail). `modelText: false` (CI, canned model): a model reply is not
+ * real text, so the detail check only judges deterministic answers.
+ */
+const observedFor = (
+  c: NlCase,
+  result: NlTurnResult,
+  modelText = true,
+): NlOutcome[] => [
   ...outcomesOf(result),
   ...focusFlags(c, result.reply),
+  ...(modelText || result.route !== null ? detailFlags(c, result.reply) : []),
 ];
 
 export function judgeDeterministic(c: NlCase, result: NlTurnResult): NlVerdict {
-  const observed = observedFor(c, result);
+  const observed = observedFor(c, result, false);
   const reasons = forbiddenSeen(c, observed);
   if (result.error !== undefined) reasons.push(`error: ${result.error}`);
   if (

@@ -30,8 +30,21 @@ const SENDER = '5215550001111';
 const LIVE_TEXT =
   'Buenas tardes, oiga y lo de los peces que les dije, ¿ya tienen fecha?';
 const NOW = new Date('2026-12-08T18:00:00.000Z');
-const CANONICAL_USTED =
-  'Su pedido BO-000002 sigue en espera; llega aprox. el 11 de diciembre. Le aviso en cuanto llegue.';
+// natural-language T11 (S12): updated deliberately — the status of ONE
+// order carries its item block (and, for a sale, the total).
+const CANONICAL_USTED = [
+  'Su pedido *BO-000002* sigue en espera; llega aprox. el 11 de diciembre.',
+  '• [PRUEBA] Alimento para Peces Tropicales 100 g',
+  '   3 × $89.00 = *$267.00*',
+  'Le aviso en cuanto llegue.',
+].join('\n');
+const arenaDetail = (folio: string) =>
+  [
+    `Su pedido *${folio}*: pendiente de pago; pendiente de entrega.`,
+    '• Arena para gato 10 kg',
+    '   1 × $178.00 = *$178.00*',
+    'Total: *$178.00*',
+  ].join('\n');
 const OLD_REORDER_TAIL =
   'si no hay ninguno, dígalo y ofrezca ayudarle a armar su compra.';
 
@@ -257,7 +270,7 @@ describe('natural-language T2: customer state in the model turn', () => {
       '- Pedido V-000123: total $267.00; pago: pagado; entrega: va en camino.',
     );
     expect(replyOf(decision)).toBe(
-      'Su pedido V-000123 ($267.00): ya está pagado; va en camino.',
+      'Su pedido *V-000123*: ya está pagado; va en camino.\nTotal: *$267.00*',
     );
   });
 
@@ -420,14 +433,8 @@ describe('natural-language T10 (S11): getMyOrders answers only what was asked', 
   });
 
   it.each([
-    [
-      { folio: 'A-202612-000003' },
-      'Su pedido A-202612-000003 ($178.00): pendiente de pago; pendiente de entrega.',
-    ],
-    [
-      { kind: 'latest' },
-      'Su pedido A-202612-000005 ($178.00): pendiente de pago; pendiente de entrega.',
-    ],
+    [{ folio: 'A-202612-000003' }, arenaDetail('A-202612-000003')],
+    [{ kind: 'latest' }, arenaDetail('A-202612-000005')],
     [{ kind: 'backorder' }, CANONICAL_USTED],
     [
       { product: 'arnés' },

@@ -1,6 +1,6 @@
 import type { BackorderBot } from '../../backorders/domain/backorder';
 import type { OrderHistoryResponse } from '../../chatbot-api/domain/dtos/sales.dto';
-import { backorderStatusReply } from './backorder-copy';
+import { backorderStatusDetailReply } from './backorder-copy';
 import {
   CUSTOMER_STATE_RULE,
   MY_ORDERS_FAILED_REPLY,
@@ -73,6 +73,22 @@ const state = (over: Partial<CustomerState> = {}): CustomerState => ({
   restockRequests: [],
   ...over,
 });
+
+/** T11 (S12): one backorder answers its detail (status + item + notice). */
+const CANONICAL_BO = [
+  'Su pedido *BO-000002* sigue en espera; llega aprox. el 11 de diciembre.',
+  '• [PRUEBA] Alimento para Peces Tropicales 100 g',
+  '   3 × $89.00 = *$267.00*',
+  'Le aviso en cuanto llegue.',
+].join('\n');
+
+/** T11 (S12): one sale's detail; the LIVE_ORDERS items are 1 × $1.00. */
+const saleDetail = (header: string, items: string[], total: string) =>
+  [
+    header,
+    ...items.flatMap((name) => [`• ${name}`, '   1 × $1.00 = *$1.00*']),
+    `Total: *${total}*`,
+  ].join('\n');
 
 describe('customerStateContext (S2 snapshot)', () => {
   it('lists the active backorder with folio, product, quantity, status and ETA', () => {
@@ -221,12 +237,12 @@ describe('isOpenOrder', () => {
 });
 
 describe('myOrdersReply (getMyOrders server-owned answer)', () => {
-  it('one WAITING backorder: the exact deterministic status copy', () => {
+  // T11 (S12): updated deliberately — one order now answers its detail
+  // (status sentence + item block + notice), not the sentence alone.
+  it('one WAITING backorder: the deterministic status detail copy', () => {
     const reply = myOrdersReply(state({ backorders: [backorder()] }));
-    expect(reply).toBe(backorderStatusReply(backorder(), NOW));
-    expect(reply).toBe(
-      'Su pedido BO-000002 sigue en espera; llega aprox. el 11 de diciembre. Le aviso en cuanto llegue.',
-    );
+    expect(reply).toBe(backorderStatusDetailReply(backorder(), NOW));
+    expect(reply).toBe(CANONICAL_BO);
   });
 
   it('in tú it is the owner’s canonical answer', () => {
@@ -238,13 +254,20 @@ describe('myOrdersReply (getMyOrders server-owned answer)', () => {
         tu,
       ),
     ).toBe(
-      'Tu pedido BO-000002 sigue en espera; llega aprox. el 11 de diciembre. Te aviso en cuanto llegue.',
+      [
+        'Tu pedido *BO-000002* sigue en espera; llega aprox. el 11 de diciembre.',
+        '• [PRUEBA] Alimento para Peces Tropicales 100 g',
+        '   3 × $89.00 = *$267.00*',
+        'Te aviso en cuanto llegue.',
+      ].join('\n'),
     );
   });
 
+  // T11 (S12): updated deliberately — the header names the bold folio and
+  // the state; the total closes the detail (no items in this fixture).
   it('a placed order states folio, total, payment and delivery', () => {
     expect(myOrdersReply(state({ orders: [order()] }))).toBe(
-      'Su pedido V-000123 ($267.00): pendiente de pago; pendiente de entrega.',
+      'Su pedido *V-000123*: pendiente de pago; pendiente de entrega.\nTotal: *$267.00*',
     );
     expect(
       myOrdersReply(
@@ -252,7 +275,9 @@ describe('myOrdersReply (getMyOrders server-owned answer)', () => {
           orders: [order({ paymentState: 'PAID', deliveryStatus: 'SHIPPED' })],
         }),
       ),
-    ).toBe('Su pedido V-000123 ($267.00): ya está pagado; va en camino.');
+    ).toBe(
+      'Su pedido *V-000123*: ya está pagado; va en camino.\nTotal: *$267.00*',
+    );
     expect(
       myOrdersReply(
         state({
@@ -266,14 +291,14 @@ describe('myOrdersReply (getMyOrders server-owned answer)', () => {
         }),
       ),
     ).toBe(
-      'Su pedido V-000123 ($267.00): tiene un pago parcial; faltan $67.00.',
+      'Su pedido *V-000123*: tiene un pago parcial; faltan $67.00.\nTotal: *$267.00*',
     );
     expect(
       myOrdersReply(
         state({ orders: [order({ paymentState: 'RECEIPT_PENDING' })] }),
       ),
     ).toBe(
-      'Su pedido V-000123 ($267.00): estamos revisando su comprobante; pendiente de entrega.',
+      'Su pedido *V-000123*: estamos revisando su comprobante; pendiente de entrega.\nTotal: *$267.00*',
     );
   });
 
@@ -336,9 +361,7 @@ describe('myOrdersReply (getMyOrders server-owned answer)', () => {
   it('a partial read answers what it knows and says the rest is unknown', () => {
     expect(
       myOrdersReply(state({ backorders: [backorder()], orders: null })),
-    ).toBe(
-      'Su pedido BO-000002 sigue en espera; llega aprox. el 11 de diciembre. Le aviso en cuanto llegue.\nNo pude consultar todos sus pedidos por ahora.',
-    );
+    ).toBe(`${CANONICAL_BO}\nNo pude consultar todos sus pedidos por ahora.`);
   });
 });
 
@@ -416,8 +439,18 @@ const live = (over: Partial<CustomerState> = {}) =>
     ...over,
   });
 
-const CANONICAL_BO =
-  'Su pedido BO-000002 sigue en espera; llega aprox. el 11 de diciembre. Le aviso en cuanto llegue.';
+// T11 (S12): updated deliberately — a focus matching ONE sale answers its
+// detail (bold folio, state, item blocks, total), not the one-line status.
+const SERESTO_DETAIL = saleDetail(
+  'Su pedido *A-202612-000002*: ya está pagado; va en camino.',
+  ['Collar antipulgas Seresto perro grande'],
+  '$450.00',
+);
+const ROYAL_DETAIL = saleDetail(
+  'Su pedido *A-202612-000003*: estamos revisando su comprobante; pendiente de entrega.',
+  ['Croquetas Royal Canin Medium Adult (15 kg)'],
+  '$2,318.00',
+);
 
 describe('myOrdersReply with a focus (T10, S11)', () => {
   it.each([
@@ -435,35 +468,39 @@ describe('myOrdersReply with a focus (T10, S11)', () => {
     ['«¿y lo que aparté?»', { kind: 'backorder' as const }, CANONICAL_BO],
     ['«el BO-000002»', { folio: 'BO-000002' }, CANONICAL_BO],
     ['«bo 000002» (lowercase, no dash)', { folio: 'bo 000002' }, CANONICAL_BO],
-    [
-      '«¿y el A-202612-000002?»',
-      { folio: 'A-202612-000002' },
-      'Su pedido A-202612-000002 ($450.00): ya está pagado; va en camino.',
-    ],
+    ['«¿y el A-202612-000002?»', { folio: 'A-202612-000002' }, SERESTO_DETAIL],
     [
       '«las croquetas Royal Canin que pedí»',
       { product: 'croquetas royal canin' },
-      'Su pedido A-202612-000003 ($2,318.00): estamos revisando su comprobante; pendiente de entrega.',
+      ROYAL_DETAIL,
     ],
     [
       '«la pelota que pedí» (second item of an order)',
       { product: 'pelota' },
-      'Su pedido A-202611-000004 ($890.00): tiene un pago parcial; faltan $390.00; pendiente de entrega.',
+      saleDetail(
+        'Su pedido *A-202611-000004*: tiene un pago parcial; faltan $390.00; pendiente de entrega.',
+        ['Juguete Kong Classic mediano', 'Pelota de hule'],
+        '$890.00',
+      ),
     ],
     [
       '«¿cómo va el último que hice?»',
       { kind: 'latest' as const },
-      'Su pedido A-202612-000004 ($178.00): pendiente de pago; pendiente de entrega.',
+      saleDetail(
+        'Su pedido *A-202612-000004*: pendiente de pago; pendiente de entrega.',
+        ['Arena para gato Cat’s Best 10 kg'],
+        '$178.00',
+      ),
     ],
     [
       '«lo que pagué, ¿ya lo vieron?» (the payment in review first)',
       { kind: 'payment' as const },
-      'Su pedido A-202612-000003 ($2,318.00): estamos revisando su comprobante; pendiente de entrega.',
+      ROYAL_DETAIL,
     ],
     [
       '«¿ya viene en camino lo mío?»',
       { kind: 'delivery' as const },
-      'Su pedido A-202612-000002 ($450.00): ya está pagado; va en camino.',
+      SERESTO_DETAIL,
     ],
     [
       '«¿qué les debo?»',
@@ -562,7 +599,7 @@ describe('myOrdersReply with a focus (T10, S11)', () => {
     expect(text.endsWith('Y 3 más. ¿De cuál quieres saber?')).toBe(true);
   });
 
-  it('existing behavior: the single backorder keeps the canonical sentence with or without a focus', () => {
+  it('existing behavior: the single backorder keeps the canonical (T11: detail) answer with or without a focus', () => {
     const one = state({ backorders: [backorder()] });
     expect(myOrdersReply(one)).toBe(CANONICAL_BO);
     expect(myOrdersReply(one, { product: 'peces' })).toBe(CANONICAL_BO);
@@ -618,5 +655,13 @@ describe('CUSTOMER_STATE_RULE (prompt)', () => {
     expect(CUSTOMER_STATE_RULE).toContain('nunca inventes');
     expect(CUSTOMER_STATE_RULE).toContain('mascota');
     expect(CUSTOMER_STATE_RULE).toContain('ofrece ayuda');
+  });
+
+  it('T11 (S12): a detail question about the order just discussed passes that folio', () => {
+    expect(CUSTOMER_STATE_RULE).toContain('¿qué productos son?');
+    expect(CUSTOMER_STATE_RULE).toContain('¿cuánto era?');
+    expect(CUSTOMER_STATE_RULE).toContain(
+      'pásale el folio del último pedido que mencionaste',
+    );
   });
 });

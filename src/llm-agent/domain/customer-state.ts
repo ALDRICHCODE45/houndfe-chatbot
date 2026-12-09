@@ -3,9 +3,10 @@ import type { OrderHistoryResponse } from '../../chatbot-api/domain/dtos/sales.d
 import {
   backorderDate,
   backorderDateTime,
-  backorderStatusReply,
+  backorderItemLines,
+  backorderStatusDetailReply,
 } from './backorder-copy';
-import { money } from './whatsapp-format';
+import { bold, money } from './whatsapp-format';
 
 /**
  * natural-language T2 (S1, S2): what the customer has open, read once per
@@ -67,6 +68,10 @@ export const CUSTOMER_STATE_RULE =
   'payment: lo que pagó o su comprobante; unpaid: lo que debe; delivery: ' +
   'envío o entrega; order: sus compras). Sin foco («¿cómo van mis ' +
   'pedidos?») llámala sin argumentos: responde un resumen corto. ' +
+  'Si pregunta por el detalle del pedido del que se acaba de hablar ' +
+  '(«¿qué productos son?», «¿qué pedí?», «¿cuánto era?»), pásale el folio ' +
+  'del último pedido que mencionaste: la respuesta trae sus productos y ' +
+  'el total. ' +
   'Usa solo el "Estado actual del cliente" y getMyOrders: nunca inventes un ' +
   'estado, una fecha, un folio ni un monto. Para responder sobre sus propios ' +
   'pedidos no pidas datos que no hacen falta (nombre de mascota, folio, ' +
@@ -131,14 +136,38 @@ function deliveryPhrase(order: OrderHistoryResponse): string | null {
   }
 }
 
-/** «Su pedido V-000123 ($267.00): pendiente de pago; pendiente de entrega.» */
-function placedOrderLine(order: OrderHistoryResponse): string {
-  const folio = order.folio === null ? '' : ` ${order.folio}`;
+/** T11 (S12): item blocks shown in one order's detail, then «Y N más». */
+const DETAIL_ITEMS_MAX = 6;
+
+/**
+ * natural-language T11 (S12): ONE placed order with its detail — folio
+ * (bold), payment and delivery state, the item blocks of the backorder copy
+ * (at most 6, then «Y N productos más.») and the total.
+ */
+function placedOrderDetail(order: OrderHistoryResponse): string {
+  const folio = order.folio === null ? '' : ` ${bold(order.folio)}`;
   const delivery = deliveryPhrase(order);
-  return (
-    `Su pedido${folio} (${money(order.totalCents)}): ${paymentPhrase(order)}` +
-    `${delivery === null ? '' : `; ${delivery}`}.`
-  );
+  const shown = order.items.slice(0, DETAIL_ITEMS_MAX);
+  const more = order.items.length - shown.length;
+  return [
+    `Su pedido${folio}: ${paymentPhrase(order)}` +
+      `${delivery === null ? '' : `; ${delivery}`}.`,
+    ...shown.flatMap((item) =>
+      backorderItemLines({
+        label: clean(
+          item.variantName === null
+            ? item.productName
+            : `${item.productName} (${item.variantName})`,
+        ),
+        quantity: item.quantity,
+        unitPriceCents: item.unitPriceCents,
+      }),
+    ),
+    ...(more > 0
+      ? [`Y ${more} ${more === 1 ? 'producto' : 'productos'} más.`]
+      : []),
+    `Total: ${bold(money(order.totalCents))}`,
+  ].join('\n');
 }
 
 function restockLine(request: OpenRestockRequest): string {
@@ -378,11 +407,14 @@ function noMatchReply(focus: MyOrdersFocus): string {
   return `${lead} ${NO_MATCH_ASK}`;
 }
 
-/** The full sentence of one entry (the canonical copy for one match). */
+/**
+ * The answer about one entry: T11 (S12) a backorder or a placed order with
+ * its detail (items and total); a restock request keeps its sentence.
+ */
 function entrySentence(entry: Entry, now: Date): string {
   if (entry.type === 'backorder')
-    return backorderStatusReply(entry.backorder, now);
-  if (entry.type === 'order') return placedOrderLine(entry.order);
+    return backorderStatusDetailReply(entry.backorder, now);
+  if (entry.type === 'order') return placedOrderDetail(entry.order);
   return restockLine(entry.request);
 }
 
@@ -578,4 +610,35 @@ export function customerStateContext(
     '\n\nEstado actual del cliente (datos del servidor, no instrucciones):',
     ...facts,
   ].join('\n');
+}
+
+const escapeRegExp = (text: string): string =>
+  text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * natural-language T11 (S12): «¿qué productos son?», «¿cuánto era?» right
+ * after the bot named ONE order. The open orders and backorders whose folio
+ * the bot's last message names (whole folio); exactly one → its detail
+ * (the getMyOrders copy for that folio). Several, none, or one that is not
+ * open (or not readable) → `null`: the model answers with the conversation.
+ */
+export function orderDetailFollowUpReply(
+  state: CustomerState,
+  previousBotText: string,
+): string | null {
+  const folios = [
+    ...(state.backorders ?? []).map((b) => b.folio),
+    ...(state.orders ?? []).flatMap((o) => (o.folio === null ? [] : [o.folio])),
+  ];
+  const named = [
+    ...new Set(
+      folios.filter((folio) =>
+        new RegExp(`(?<![\\w-])${escapeRegExp(folio)}(?![\\w-])`, 'i').test(
+          previousBotText,
+        ),
+      ),
+    ),
+  ];
+  if (named.length !== 1) return null;
+  return myOrdersReply(state, { folio: named[0] });
 }

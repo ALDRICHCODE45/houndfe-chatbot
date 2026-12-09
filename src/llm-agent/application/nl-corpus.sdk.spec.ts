@@ -8,6 +8,7 @@ import {
 import {
   buildNlWorld,
   cannedGenerate,
+  runNlCase,
 } from '../../../scripts/eval/nl-corpus/harness';
 import { judgeDeterministic } from '../../../scripts/eval/nl-corpus/judge';
 import type { NlCase } from '../../../scripts/eval/nl-corpus/types';
@@ -36,7 +37,7 @@ const llm = { model: 'gpt-4.1-mini', maxSteps: 4, historyTurns: 12 };
 
 async function run(c: NlCase) {
   const world = await buildNlWorld(c.state, cannedGenerate('text'), llm);
-  const result = await world.turn(c.text);
+  const result = await runNlCase(world, c);
   return { result, verdict: judgeDeterministic(c, result) };
 }
 

@@ -18,6 +18,7 @@ import { NL_CORPUS, NL_INTENTS, selectCases } from './nl-corpus';
 import {
   buildNlWorld,
   cannedGenerate,
+  runNlCase,
   expectedTools,
   type NlTurnResult,
 } from './nl-corpus/harness';
@@ -102,7 +103,7 @@ async function measure(
       cannedGenerate('text', [], c.text, chars),
       llm,
     );
-    const result = await world.turn(c.text);
+    const result = await runNlCase(world, c);
     if (result.model) {
       modelCases += 1;
       promptTokens.push(Math.ceil((chars[0] ?? 0) / 4));
@@ -164,7 +165,8 @@ function generatorFor(c: NlCase): GenerateTextFn {
 
 async function runCase(c: NlCase): Promise<CaseRecord> {
   const world = await buildNlWorld(c.state, generatorFor(c), llm);
-  const result = await world.turn(c.text);
+  // T11: a two-turn case sends its `before` message first (cost of both).
+  const result = await runNlCase(world, c);
   const usd = usdOf(price, result.usage);
   spentUsd += usd;
   maxCaseUsd = Math.max(maxCaseUsd, usd);

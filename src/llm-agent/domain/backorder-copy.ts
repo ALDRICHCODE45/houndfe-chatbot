@@ -304,6 +304,57 @@ export function backorderStatusReply(
   return waitingLine(backorder, now);
 }
 
+/**
+ * natural-language T11 (S12): the status of ONE backorder with its detail —
+ * the status sentence (bold folio), the item block of the scheduled copy
+ * (`backorderItemLines`: «• <producto>», «   3 × $89.00 = *$267.00*») and,
+ * while it waits, the arrival notice. Used where the customer asks about
+ * that one order (the status route, getMyOrders with one match, a detail
+ * follow-up); the sentence-only `backorderStatusReply` stays for replays.
+ */
+export function backorderStatusDetailReply(
+  backorder: Pick<
+    BackorderBot,
+    | 'folio'
+    | 'status'
+    | 'estimatedAt'
+    | 'reservedUntil'
+    | 'quantity'
+    | 'productName'
+    | 'variantName'
+    | 'referencePriceCents'
+    | 'finalPriceCents'
+  >,
+  now: Date,
+): string {
+  const folio = bold(backorder.folio);
+  const items = backorderItemLines({
+    label: label(backorder),
+    quantity: backorder.quantity,
+    unitPriceCents: backorder.finalPriceCents ?? backorder.referencePriceCents,
+  });
+  if (backorder.status === 'RESERVED') {
+    const when = reservedWhen(backorder, now);
+    return [
+      when === null
+        ? `¡Ya llegó su pedido ${folio}! Estamos confirmando con el equipo hasta cuándo se lo tenemos apartado.`
+        : `¡Ya llegó su pedido ${folio}! Se lo tenemos apartado hasta ${endSentence(when)}`,
+      ...items,
+    ].join('\n');
+  }
+  const date =
+    Date.parse(backorder.estimatedAt) > now.getTime()
+      ? backorderDate(backorder.estimatedAt, now)
+      : null;
+  return [
+    date === null
+      ? `Su pedido ${folio} sigue en espera; estamos confirmando la fecha con el equipo.`
+      : `Su pedido ${folio} sigue en espera; llega aprox. el ${date}.`,
+    ...items,
+    'Le aviso en cuanto llegue.',
+  ].join('\n');
+}
+
 /** S8 status of several active backorders, one line each (folio named). */
 export function backorderStatusListReply(
   backorders: readonly Pick<

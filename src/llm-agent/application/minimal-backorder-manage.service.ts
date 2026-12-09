@@ -16,8 +16,8 @@ import {
   backorderCancelPrompt,
   backorderCancelQuestion,
   backorderNotCancellableReply,
+  backorderStatusDetailReply,
   backorderStatusListReply,
-  backorderStatusReply,
   isActiveBackorder,
 } from '../domain/backorder-copy';
 import {
@@ -286,7 +286,8 @@ export class MinimalBackorderManageService {
     const now = new Date(this.clock());
     return this.reply(
       active.length === 1
-        ? backorderStatusReply(active[0], now)
+        ? // natural-language T11 (S12): one order → its items too.
+          backorderStatusDetailReply(active[0], now)
         : backorderStatusListReply(active, now),
     );
   }
