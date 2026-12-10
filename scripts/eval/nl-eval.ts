@@ -150,6 +150,8 @@ function generatorFor(c: NlCase): GenerateTextFn {
       c.text,
       undefined,
       c.oracleInput === undefined ? {} : { getMyOrders: c.oracleInput },
+      // T14: the `before` turn's own oracle call (e.g. the owed list).
+      c.beforeOracle,
     );
   const wrapped = (input: Parameters<GenerateTextFn>[0]) => {
     // Checked before every call: a run never crosses the cap by much.

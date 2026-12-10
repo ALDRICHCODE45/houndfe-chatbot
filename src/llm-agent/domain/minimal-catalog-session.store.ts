@@ -71,8 +71,12 @@ export type MinimalCatalogTurn = {
    */
   complementPrices?: Record<string, ComplementPrice>;
   reorderOffer?: ReorderOfferContext;
-  /** The payment offer THIS turn made (never inherited, like `reorderOffer`). */
-  paymentOffer?: { saleId: string };
+  /**
+   * The payment offer THIS turn made (never inherited, like `reorderOffer`).
+   * natural-language T14 (S18): `yes` = the method a bare «sí» picks (the
+   * «¿Quiere que se lo deje así?» question about paying in store).
+   */
+  paymentOffer?: { saleId: string; yes?: 'in_store' };
   /**
    * S13d: the ONE agotado product THIS turn's options message offered to ask
    * the team about (never inherited, so only the reply right after it can

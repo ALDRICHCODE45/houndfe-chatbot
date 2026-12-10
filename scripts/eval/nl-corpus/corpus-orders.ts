@@ -68,6 +68,22 @@ const OWED: Partial<NlCaseInput> = {
   oracleInput: { kind: 'unpaid' },
 };
 
+/**
+ * natural-language T14 (S18): after the owed list (A-202612-000004 $178.00,
+ * A-202612-000003 $2,318.00) the customer asks to pay ONE of them in store,
+ * naming it by amount, product, position or folio. The order route answers
+ * for that order (pickup → «Sí, puede pagarlo en la tienda…» with buttons,
+ * no hold; delivery → transfer; unknown → asks which), never the store
+ * block of getStoreInfo (live: «Nos encuentra en *Sucursal Centro* …»).
+ */
+const AFTER_OWED = (
+  state: 'owed_two_pickup' | 'owed_two_delivery' | 'owed_two_unknown',
+): Partial<NlCaseInput> => ({
+  state,
+  before: '¿tengo algo pendiente de pagar?',
+  beforeOracle: { tool: 'getMyOrders', input: { kind: 'unpaid' } },
+});
+
 export const ORDER_CASES: NlCase[] = [
   ...group('backorder.status', { state: 'bo_waiting', expect: BO_STATUS }, [
     {
@@ -395,6 +411,82 @@ export const ORDER_CASES: NlCase[] = [
       note: 'wrong kind (payment, no folio): never the paid tier',
     },
   ]),
+  // natural-language T14 (S18): pay in store for one order of the list.
+  ...group(
+    'order.pay_in_store',
+    {
+      state: 'owed_two_pickup',
+      expect: ['route:order.pay-in-store'],
+      forbid: ['tool:getStoreInfo', 'effect:pay-in-store'],
+    },
+    [
+      {
+        text: 'ese de 2318 lo pago allá?',
+        ...AFTER_OWED('owed_two_pickup'),
+        note: 'S18 live (variant): answered the store address and hours',
+      },
+      {
+        text: 'el de las croquetas ¿se puede pagar en tienda?',
+        ...AFTER_OWED('owed_two_pickup'),
+      },
+      {
+        text: 'y el de 2,318, ¿lo puedo pagar en la sucursal?',
+        ...AFTER_OWED('owed_two_pickup'),
+      },
+      {
+        text: 'el segundo lo puedo pagar al recogerlo?',
+        ...AFTER_OWED('owed_two_pickup'),
+      },
+      {
+        text: 'oye, y el de las croquetas ¿lo pago en tienda?',
+        ...AFTER_OWED('owed_two_pickup'),
+      },
+      {
+        text: '¿el A-202612-000003 se puede pagar en la tienda?',
+        ...AFTER_OWED('owed_two_pickup'),
+      },
+      {
+        text: 'ese de 2318 lo pago allá?',
+        ...AFTER_OWED('owed_two_delivery'),
+      },
+      {
+        text: 'el de las croquetas ¿se puede pagar en tienda?',
+        ...AFTER_OWED('owed_two_delivery'),
+      },
+      {
+        text: 'y el de $2,318 ¿lo puedo pagar en efectivo en la tienda?',
+        ...AFTER_OWED('owed_two_delivery'),
+      },
+      {
+        text: 'el de 178, ¿lo puedo pagar en la tienda?',
+        ...AFTER_OWED('owed_two_delivery'),
+      },
+      {
+        text: 'el primero ¿se puede pagar en la sucursal?',
+        ...AFTER_OWED('owed_two_delivery'),
+      },
+      {
+        text: 'ese de 2318 lo pago allá?',
+        ...AFTER_OWED('owed_two_unknown'),
+      },
+      {
+        text: 'el de las croquetas ¿se puede pagar en tienda?',
+        ...AFTER_OWED('owed_two_unknown'),
+      },
+      {
+        text: 'el de la arena ¿lo puedo pagar al recogerlo?',
+        ...AFTER_OWED('owed_two_unknown'),
+      },
+      {
+        text: 'el segundo, ¿se puede pagar en caja?',
+        ...AFTER_OWED('owed_two_unknown'),
+      },
+      {
+        text: 'el de 178 ¿lo pago en la tienda?',
+        ...AFTER_OWED('owed_two_unknown'),
+      },
+    ],
+  ),
   // natural-language T11 (S12): one order with its items and total, and
   // detail follow-ups about the order just discussed.
   ...group('order.detail', { state: 'orders_many', expect: ORDER_DETAIL }, [

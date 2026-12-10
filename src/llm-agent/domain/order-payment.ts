@@ -1,0 +1,301 @@
+import type { OrderHistoryResponse } from '../../chatbot-api/domain/dtos/sales.dto';
+import { orderMatchesProductWords } from './customer-state';
+import { customerOwnText } from './customer-style';
+import { bold, money } from './whatsapp-format';
+
+/**
+ * natural-language T14 (S17, S18): paying ONE placed order. Pure, no I/O.
+ *
+ * - How the order is received (`orderFulfilment`): the backend order history
+ *   carries the shipping address of a delivery sale (a pickup sale never
+ *   has one), and this chat's placed order records its store pickup. Any
+ *   other order without an address is `unknown` — the history does not say
+ *   pickup or delivery, so the bot never guesses.
+ * - Which order a question refers to (`referencedOrder`): «y el otro», «ese
+ *   de 2318», «el de las croquetas», «el segundo», a folio — resolved only
+ *   against the orders the bot's last messages named.
+ * - The copy (usted base; tú via the customer-style pairs).
+ */
+
+export type OrderFulfilment = 'pickup' | 'delivery' | 'unknown';
+
+/** This chat's last placed order, as far as fulfilment goes. */
+export interface PlacedOrderRef {
+  readonly saleId: string;
+  readonly pickup?: unknown;
+}
+
+export function orderFulfilment(
+  order:
+    | Pick<OrderHistoryResponse, 'saleId' | 'shippingAddress'>
+    | null
+    | undefined,
+  placed: PlacedOrderRef | null | undefined,
+): OrderFulfilment {
+  if (
+    order !== null &&
+    order !== undefined &&
+    placed !== null &&
+    placed !== undefined &&
+    placed.saleId === order.saleId &&
+    placed.pickup !== undefined
+  )
+    return 'pickup';
+  if (order?.shippingAddress != null) return 'delivery';
+  return 'unknown';
+}
+
+/** Paid in full (the live payment state; the debt on older backends). */
+export function orderPaid(
+  order: Pick<OrderHistoryResponse, 'paymentState' | 'debtCents'>,
+): boolean {
+  return order.paymentState === undefined
+    ? order.debtCents === 0
+    : order.paymentState === 'PAID';
+}
+
+/** What is still owed on an order (the debt; the total when none is set). */
+export function owedCents(
+  order: Pick<OrderHistoryResponse, 'debtCents' | 'totalCents'>,
+): number {
+  return order.debtCents > 0 ? order.debtCents : order.totalCents;
+}
+
+/** Lower case, no accents, punctuation kept (amounts need «2,318»). */
+const fold = (text: string): string =>
+  customerOwnText(text).normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+
+const PAY = /\b(?:pag\w*|liquid\w*|abon\w*|cubr\w*)\b/;
+const IN_STORE =
+  /\b(?:tienda|sucursal|alla|caja|recog\w*|cuando (?:lo |la )?(?:pase|vaya)|al ir por)\b/;
+/** Wording that asks («¿puedo…?», «¿se puede…?») rather than chooses. */
+const ASKS =
+  /\b(?:puedo|puede|puedes|pueden|podria|podre|podemos|se puede|es posible|seria posible|aceptan|acepta)\b/;
+
+/** S18: paying in store is named («lo pago allá», «¿se puede pagar en tienda?»). */
+export function isOrderPayInStoreQuestion(text: string): boolean {
+  const own = fold(text);
+  return PAY.test(own) && IN_STORE.test(own);
+}
+
+/** S18: a statement that chooses («el otro lo pago en tienda»), not a question. */
+export function isPayInStoreStatement(text: string): boolean {
+  return !/[?¿]/.test(text) && !ASKS.test(fold(text));
+}
+
+const ORDER_REF =
+  /\b(?:pedidos?|orden|compra|folio|el otro|la otra|ese|esa|este|esta|el de|la de|el primero|el segundo|pagarlo|pagarla|lo pag\w*|la pag\w*|lo liquid\w*)\b/;
+const FOLIO_IN_TEXT = /\b[a-z]{1,3}-\d[\d-]*\d\b/;
+const STORE_INFO_ASK =
+  /\b(?:hora|horas|horario|horarios|abren|abre|cierran|cierra|abiert\w*|donde|direccion|ubicacion|ubican|ubicados|mapa)\b/;
+
+/**
+ * T14 guard (S18): the message is about paying an order and does not ask
+ * where the store is or its hours, so getStoreInfo's generic store block
+ * must not answer it («y el otro, ¿lo puedo pagar en la tienda?»).
+ * «¿A qué hora puedo pasar a pagar mi pedido?» still gets the store info.
+ */
+export function refersToOrderPayment(text: string): boolean {
+  const own = fold(text);
+  return (
+    PAY.test(own) &&
+    (ORDER_REF.test(own) || FOLIO_IN_TEXT.test(own)) &&
+    !STORE_INFO_ASK.test(own)
+  );
+}
+
+const TRANSFER_ASK =
+  /\b(?:transfer\w*|clabe|cuenta|banco|bancari\w*|deposit\w*|spei|datos)\b/;
+
+/** S17: the customer asks for the transfer itself (CLABE, cuenta, datos…). */
+export function asksTransferDetails(text: string): boolean {
+  return TRANSFER_ASK.test(fold(text));
+}
+
+// ------------------------------------------------------------ references
+
+type OrderReference =
+  | { kind: 'folio'; folio: string }
+  | { kind: 'other' }
+  | { kind: 'amount'; cents: number }
+  | { kind: 'product'; words: string }
+  | { kind: 'position'; index: number }
+  | { kind: 'this' };
+
+const LEADING_ARTICLE = /^(?:(?:l[ao]s?|mis?|tus?|sus?|unos?|unas?)\s+)+/;
+/** Where the product words of «el de las croquetas ¿se puede…» end. */
+const PRODUCT_END =
+  /[¿?¡!,.;:]|\s(?:se|lo|la|le|les|me|te|puedo|puede|puedes|pueden|podria|pago|pagar|pagarlo|pagarla|como|si|ya|tambien|en|o|y|que|cuando|al)\b/;
+const AMOUNT = /^\$?\s*(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?\b/;
+const POSITIONS: Record<string, number> = {
+  primer: 0,
+  primero: 0,
+  primera: 0,
+  segundo: 1,
+  segunda: 1,
+  tercer: 2,
+  tercero: 2,
+  tercera: 2,
+};
+
+function parseReference(text: string): OrderReference | null {
+  const own = fold(text);
+  const folio = FOLIO_IN_TEXT.exec(own);
+  if (folio !== null) return { kind: 'folio', folio: folio[0] };
+  if (/\b(?:el|la) otr[oa]\b/.test(own)) return { kind: 'other' };
+  const de = /\b(?:el|la|ese|esa|este|esta|aquel|aquella)\s+de\s+(.+)$/.exec(
+    own,
+  );
+  if (de !== null) {
+    const rest = de[1].trim();
+    const amount = AMOUNT.exec(rest);
+    if (amount !== null) {
+      const pesos = Number(amount[1].replace(/,/g, ''));
+      const cents = Number((amount[2] ?? '').padEnd(2, '0'));
+      return { kind: 'amount', cents: pesos * 100 + cents };
+    }
+    const words = rest.replace(LEADING_ARTICLE, '');
+    const end = PRODUCT_END.exec(words);
+    const product = (end === null ? words : words.slice(0, end.index)).trim();
+    if (product !== '') return { kind: 'product', words: product };
+  }
+  const position = /\b(?:el|la)\s+(primer[oa]?|segund[oa]|tercer[oa]?)\b/.exec(
+    own,
+  );
+  if (position !== null)
+    return { kind: 'position', index: POSITIONS[position[1]] };
+  if (/\b(?:ese|esa|este|esta|eso|esto)\b/.test(own)) return { kind: 'this' };
+  return null;
+}
+
+const escapeRegExp = (text: string): string =>
+  text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** The orders a bot message names, in the order it names them. */
+function namedIn(
+  text: string,
+  orders: readonly OrderHistoryResponse[],
+): OrderHistoryResponse[] {
+  return orders
+    .flatMap((order) => {
+      if (order.folio === null) return [];
+      const at = text.search(
+        new RegExp(`(?<![\\w-])${escapeRegExp(order.folio)}(?![\\w-])`, 'i'),
+      );
+      return at < 0 ? [] : [{ order, at }];
+    })
+    .sort((a, b) => a.at - b.at)
+    .map(({ order }) => order);
+}
+
+/** Bot messages looked at (newest first): the list and what followed it. */
+const RECENT_BOT_MESSAGES = 3;
+
+const single = <T>(items: readonly T[]): T | null =>
+  items.length === 1 ? items[0] : null;
+
+/**
+ * S18: the ONE open order the customer's words refer to, resolved against
+ * the orders the bot's last messages (`botTexts`, newest first) named:
+ * «el otro» = the other order of the list once one of it was discussed;
+ * «ese/este» = the one order of the last message; «el de 2318» = total or
+ * debt; «el de las croquetas» = item names; «el segundo» = position in the
+ * list; a folio = that open order. Ambiguous or nothing named → `null`.
+ */
+export function referencedOrder(
+  text: string,
+  orders: readonly OrderHistoryResponse[],
+  botTexts: readonly string[],
+): OrderHistoryResponse | null {
+  const ref = parseReference(text);
+  if (ref === null) return null;
+  if (ref.kind === 'folio')
+    return single(
+      orders.filter(
+        (order) =>
+          order.folio !== null && order.folio.toLowerCase() === ref.folio,
+      ),
+    );
+  const recent = botTexts.slice(0, RECENT_BOT_MESSAGES);
+  const newest = recent.length === 0 ? [] : namedIn(recent[0], orders);
+  const list = recent
+    .map((message) => namedIn(message, orders))
+    .find((named) => named.length >= 2);
+  const shown = [
+    ...new Set(recent.flatMap((message) => namedIn(message, orders))),
+  ];
+  switch (ref.kind) {
+    case 'other': {
+      const discussed = single(newest);
+      if (discussed === null || list === undefined) return null;
+      return single(list.filter((order) => order !== discussed));
+    }
+    case 'this':
+      return single(newest);
+    case 'position':
+      return list?.[ref.index] ?? null;
+    case 'amount':
+      return single(
+        shown.filter(
+          (order) =>
+            order.totalCents === ref.cents || order.debtCents === ref.cents,
+        ),
+      );
+    case 'product':
+      return single(
+        shown.filter((order) => orderMatchesProductWords(order, ref.words)),
+      );
+  }
+}
+
+// ------------------------------------------------------------------ copy
+
+const folioPart = (folio: string | null): string =>
+  folio === null ? '' : ` ${bold(folio)}`;
+
+/** S17: the only method of a delivery order, said before the details. */
+export function deliveryPaymentLead(
+  folio: string | null,
+  cents: number,
+): string {
+  return `Su pedido${folioPart(folio)} es con envío a domicilio, así que el pago es por transferencia (${money(cents)}):`;
+}
+
+/** S17: an unpaid pickup order asks how to pay (with the method buttons). */
+export function pickupPaymentChoiceReply(
+  folio: string | null,
+  cents: number,
+): string {
+  return `Su pedido${folioPart(folio)} (${money(cents)}) es para recoger en tienda: puede pagarlo por transferencia o en la tienda al recogerlo. ¿Cómo desea pagar?`;
+}
+
+/** S18: pickup + unpaid → yes, and ask before setting the hold. */
+export const PAY_IN_STORE_CONFIRM_ASK =
+  'Sí, puede pagarlo en la tienda al recogerlo. ¿Quiere que se lo deje así?';
+/** S18: the body of the buttons when the reply is too long for them. */
+export const PAY_IN_STORE_CONFIRM_PROMPT = '¿Quiere que se lo deje así?';
+
+/** S18: a delivery order cannot be paid in store; the transfer follows. */
+export function deliveryPayInStoreLead(
+  folio: string | null,
+  cents: number,
+): string {
+  const named = folio === null ? 'Ese pedido' : `Ese pedido (${bold(folio)})`;
+  return `${named} es con envío a domicilio, así que se paga por transferencia (${money(cents)}):`;
+}
+
+/** S18: pickup or delivery cannot be told: say so and ask, never guess. */
+export function unknownFulfilmentPayInStoreReply(
+  folio: string | null,
+  cents: number,
+): string {
+  return (
+    `No alcanzo a ver si su pedido${folioPart(folio)} (${money(cents)}) es para recoger en tienda o con envío a domicilio. ` +
+    'Si es para recoger, puede pagarlo en la tienda al recogerlo; si es con envío, se paga por transferencia. ¿Cuál es su caso?'
+  );
+}
+
+/** S18: the order asked about is already paid. */
+export function orderAlreadyPaidReply(folio: string | null): string {
+  return `Su pedido${folioPart(folio)} ya está pagado.`;
+}

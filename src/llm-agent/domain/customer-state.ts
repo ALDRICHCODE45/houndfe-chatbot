@@ -370,6 +370,24 @@ function focusWords(text: string): string {
     : flat;
 }
 
+/**
+ * natural-language T14 (S18): the customer's product words («las
+ * croquetas», «peces») name an item of this order (the getMyOrders product
+ * focus matching: accents, plurals and filler words ignored).
+ */
+export function orderMatchesProductWords(
+  order: OrderHistoryResponse,
+  words: string,
+): boolean {
+  const wanted = wordForms(words, true);
+  return (
+    wanted.size > 0 &&
+    entryNames({ type: 'order', order }).some((name) =>
+      [...wordForms(name, false)].some((form) => wanted.has(form)),
+    )
+  );
+}
+
 const present = (text: string | null | undefined): text is string =>
   typeof text === 'string' && text.trim() !== '';
 
@@ -415,6 +433,16 @@ const isOwedQuestion = (focus: MyOrdersFocus): boolean =>
   focus.kind === 'unpaid' && !present(focus.folio) && !present(focus.product);
 
 export const NOTHING_OWED_REPLY = 'No tiene pagos pendientes.';
+
+/**
+ * natural-language T14 (S16): the next step after what is owed (the bot
+ * never leaves the customer «en blanco»). Only when something can be paid
+ * now (unpaid or partially paid; a receipt in review waits for review).
+ */
+export const OWED_NEXT_STEP_MANY =
+  '¿Quiere pagar alguno? Le paso los datos para transferencia.';
+export const OWED_NEXT_STEP_ONE =
+  '¿Quiere pagarlo? Le paso los datos para transferencia.';
 
 const isFocused = (focus: MyOrdersFocus): boolean =>
   present(focus.folio) ||
@@ -510,6 +538,8 @@ function summary(
   entries: readonly Entry[],
   now: Date,
   bullet: (entry: Entry, now: Date) => string = entryBullet,
+  /** T14 (S16): the question that closes the list (replaces the hint). */
+  closing?: string,
 ): string {
   const shown = entries.slice(0, SUMMARY_MAX).map((e) => bullet(e, now));
   const more = entries.length - shown.length;
@@ -517,7 +547,15 @@ function summary(
     lead,
     '',
     ...shown,
-    ...(more > 0 ? ['', `Y ${more} más. ${SUMMARY_HINT}`] : []),
+    ...(more > 0
+      ? [
+          '',
+          closing === undefined
+            ? `Y ${more} más. ${SUMMARY_HINT}`
+            : `Y ${more} más.`,
+        ]
+      : []),
+    ...(closing === undefined ? [] : ['', closing]),
   ].join('\n');
 }
 
@@ -554,9 +592,16 @@ export function myOrdersReply(
   const matched = focused ? applyFocus(entries, focus) : entries;
   if (matched.length === 0)
     return unknown ? MY_ORDERS_FAILED_REPLY : noMatchReply(focus);
+  // T14 (S16): what is owed closes with the offer to pay, when something
+  // can be paid now.
+  const payable =
+    isOwedQuestion(focus) &&
+    matched.some((e) => e.type === 'order' && unpaid(e.order));
   const body =
     matched.length === 1
-      ? entrySentence(matched[0], now)
+      ? payable
+        ? `${entrySentence(matched[0], now)}\n\n${OWED_NEXT_STEP_ONE}`
+        : entrySentence(matched[0], now)
       : isOwedQuestion(focus)
         ? summary(
             `Tiene ${matched.length} pedidos pendientes de pago:`,
@@ -566,6 +611,7 @@ export function myOrdersReply(
               entry.type === 'order'
                 ? owedBullet(entry.order)
                 : entryBullet(entry, at),
+            payable ? OWED_NEXT_STEP_MANY : undefined,
           )
         : summary(
             !focused

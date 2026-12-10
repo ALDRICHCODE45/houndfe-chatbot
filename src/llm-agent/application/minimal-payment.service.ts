@@ -15,9 +15,15 @@ import {
   type AskTeamOutcome,
 } from '../../human-requests/application/human-request-create.service';
 import {
+  payInStoreConfirmButtons,
   paymentMethodButtons,
   type CustomerReplyInteractive,
 } from '../domain/customer-reply';
+import {
+  PAY_IN_STORE_CONFIRM_ASK,
+  PAY_IN_STORE_CONFIRM_PROMPT,
+  pickupPaymentChoiceReply,
+} from '../domain/order-payment';
 import { isPayRemainderRequest } from '../domain/minimal-order-requests';
 import {
   PAY_IN_STORE_FAILED_REPLY,
@@ -85,6 +91,13 @@ export function minimalPaymentResumeText(folio: string | null): string {
   const order = folio === null ? 'Su pedido' : `Su pedido ${folio}`;
   return `${order} sigue pendiente de pago. ${MINIMAL_PAYMENT_BUTTONS_PROMPT}`;
 }
+/**
+ * natural-language T14 (S18): the bank details could not be read for an
+ * order that is not this chat's placed order (no team request exists for
+ * it, so nothing is promised).
+ */
+export const MINIMAL_PAYMENT_DETAILS_RETRY_REPLY =
+  'No pude obtener los datos de pago en este momento. Intente de nuevo en unos minutos.';
 export const MINIMAL_PAYMENT_UNAVAILABLE_REPLY =
   'No pude obtener los datos en este momento; ya le avisé al equipo y se los comparto en cuanto estén.';
 
@@ -310,6 +323,93 @@ export class MinimalPaymentService {
   }
 
   /**
+   * natural-language T14 (S17): «¿cómo le pago?» for an unpaid PICKUP order
+   * asks how to pay first — «Su pedido … es para recoger en tienda: puede
+   * pagarlo por transferencia o en la tienda al recogerlo. ¿Cómo desea
+   * pagar?» with the payment-step buttons, bound to the sale. `null` when
+   * «Pagar en tienda» is not shown (not pickup, paid, receipt in review, no
+   * placed order): the transfer details answer as before.
+   */
+  async paymentMethodChoice(
+    senderId: string,
+  ): Promise<MinimalPlacedOrderStatus | null> {
+    const sale = (await this.read(senderId))?.cart.placedSale;
+    if (sale === undefined || !(await this.showsPayInStore(senderId, sale)))
+      return null;
+    return {
+      reply: pickupPaymentChoiceReply(sale.folio, sale.totalCents),
+      interactive: paymentMethodButtons(
+        sale.saleId,
+        MINIMAL_PAYMENT_BUTTONS_PROMPT,
+        paymentMethodsFor({ payInStore: true }),
+      ),
+      paymentOffer: { saleId: sale.saleId },
+    };
+  }
+
+  /**
+   * natural-language T14 (S18): «¿lo puedo pagar en la tienda?» about the
+   * sender's unpaid pickup order `saleId`: yes, and ask before the hold —
+   * «Sí, puede pagarlo en la tienda al recogerlo. ¿Quiere que se lo deje
+   * así?» with [Sí, pagar en tienda] [Transferencia] (the payment-step ids,
+   * so a tap or a yes runs the [Pagar en tienda] path). Nothing is set
+   * here. `null` when «Pagar en tienda» is not shown for that sale.
+   */
+  async payInStoreAsk(
+    senderId: string,
+    saleId: string,
+  ): Promise<MinimalPlacedOrderStatus | null> {
+    const sale = (await this.read(senderId))?.cart.placedSale;
+    if (
+      sale === undefined ||
+      sale.saleId !== saleId ||
+      !(await this.showsPayInStore(senderId, sale))
+    )
+      return null;
+    return {
+      reply: PAY_IN_STORE_CONFIRM_ASK,
+      interactive: payInStoreConfirmButtons(
+        sale.saleId,
+        PAY_IN_STORE_CONFIRM_PROMPT,
+      ),
+      paymentOffer: { saleId: sale.saleId },
+    };
+  }
+
+  /**
+   * natural-language T14 (S18): the transfer details of ONE open order
+   * (`saleId`, which may be an earlier order than this chat's), after
+   * `lead`. This chat's placed order keeps the paymentDetails rules (paid,
+   * receipt in review, team notice on a failed read); another order gets
+   * the details, or a retry line when they cannot be read.
+   */
+  async orderTransferDetails(
+    senderId: string,
+    saleId: string,
+    lead: string,
+    trigger: MinimalPaymentTrigger = {},
+  ): Promise<MinimalPaymentReply> {
+    const sale = (await this.read(senderId))?.cart.placedSale;
+    if (sale?.saleId === saleId) {
+      const own = await this.paymentDetails(senderId, trigger, undefined, {
+        lead,
+      });
+      if (own !== null) return own;
+    }
+    try {
+      const detail = await this.api.getPaymentDetails();
+      return { reply: `${lead}\n\n${minimalPaymentInstructions(detail)}` };
+    } catch (error) {
+      const status = error instanceof ChatbotApiError ? error.statusCode : null;
+      const code = error instanceof ChatbotApiError ? error.errorCode : null;
+      this.logger.warn(
+        `payment details unavailable (earlier order): status=${status ?? 'none'} code=${code ?? 'none'}`,
+      );
+      return { reply: MINIMAL_PAYMENT_DETAILS_RETRY_REPLY };
+    }
+  }
+
+  /**
    * Retest S3: the in-review reply when the sender's unpaid placed order has
    * a receipt waiting for review; `null` otherwise (no placed order, paid,
    * no receipt in review, or the receipt state could not be read).
@@ -356,6 +456,12 @@ export class MinimalPaymentService {
     senderId: string,
     trigger: MinimalPaymentTrigger = {},
     customerText?: string,
+    /**
+     * natural-language T14 (S17): the line before the details (e.g. why
+     * transfer is the only method of a delivery order); default: the
+     * folio and the total to pay.
+     */
+    options: { lead?: string } = {},
   ): Promise<MinimalPaymentReply | null> {
     const read = await this.read(senderId);
     const sale = read?.cart.placedSale;
@@ -376,7 +482,7 @@ export class MinimalPaymentService {
     if (sale.paymentPending === true)
       await this.setMarker(senderId, sale.saleId, false);
     return {
-      reply: `${paymentLead(sale)}\n\n${minimalPaymentInstructions(detail)}`,
+      reply: `${options.lead ?? paymentLead(sale)}\n\n${minimalPaymentInstructions(detail)}`,
     };
   }
 

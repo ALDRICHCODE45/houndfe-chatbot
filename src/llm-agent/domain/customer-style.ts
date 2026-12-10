@@ -468,6 +468,30 @@ const TU_PHRASES: ReadonlyArray<readonly [string, string]> = [
   ['tiene un pago parcial', 'tienes un pago parcial'],
   // natural-language T13 (S15): the owed list (order history holds ≤ 5).
   ['No tiene pagos pendientes.', 'No tienes pagos pendientes.'],
+  // natural-language T14 (S16-S18): the next step and the payment copy of
+  // one order (pickup / delivery / unknown).
+  [
+    '¿Quiere pagar alguno? Le paso los datos para transferencia.',
+    '¿Quieres pagar alguno? Te paso los datos para transferencia.',
+  ],
+  [
+    '¿Quiere pagarlo? Le paso los datos para transferencia.',
+    '¿Quieres pagarlo? Te paso los datos para transferencia.',
+  ],
+  [
+    'Sí, puede pagarlo en la tienda al recogerlo. ¿Quiere que se lo deje así?',
+    'Sí, puedes pagarlo en la tienda al recogerlo. ¿Quieres que te lo deje así?',
+  ],
+  ['¿Quiere que se lo deje así?', '¿Quieres que te lo deje así?'],
+  [
+    ': puede pagarlo por transferencia o en la tienda al recogerlo.',
+    ': puedes pagarlo por transferencia o en la tienda al recogerlo.',
+  ],
+  [
+    'Si es para recoger, puede pagarlo en la tienda al recogerlo; si es con envío, se paga por transferencia. ¿Cuál es su caso?',
+    'Si es para recoger, puedes pagarlo en la tienda al recogerlo; si es con envío, se paga por transferencia. ¿Cuál es tu caso?',
+  ],
+  ['No alcanzo a ver si su pedido', 'No alcanzo a ver si tu pedido'],
   ...Array.from(
     { length: 19 },
     (_, i) =>

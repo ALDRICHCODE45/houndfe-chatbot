@@ -1,5 +1,6 @@
 import {
   PAYMENT_METHODS,
+  PAY_IN_STORE_METHOD,
   paymentMethodById,
   type PaymentMethod,
 } from './payment-methods';
@@ -520,6 +521,29 @@ export function paymentMethodButtons(
       id: `${PAYMENT_METHOD}:${method.id}:${saleId}`,
       title: method.title,
     })),
+    prompt,
+  };
+}
+
+/**
+ * natural-language T14 (S18): «Sí, pagar en tienda» / «Transferencia» under
+ * «¿Quiere que se lo deje así?» — the SAME payment-method ids as the
+ * payment step, so a tap runs the [Pagar en tienda] / transfer paths.
+ * Titles are the same in usted and tú (≤ 20 chars).
+ */
+export function payInStoreConfirmButtons(
+  saleId: string,
+  prompt: string,
+): CustomerReplyInteractive {
+  return {
+    type: 'buttons',
+    buttons: [
+      {
+        id: `${PAYMENT_METHOD}:${PAY_IN_STORE_METHOD.id}:${saleId}`,
+        title: 'Sí, pagar en tienda',
+      },
+      { id: `${PAYMENT_METHOD}:transfer:${saleId}`, title: 'Transferencia' },
+    ],
     prompt,
   };
 }

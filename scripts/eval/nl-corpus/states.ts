@@ -174,6 +174,8 @@ const unpaidHistory = (now: number, pickup: boolean) =>
     debtCents: 64900,
     payments: [],
     paymentState: 'PENDING',
+    // T14: a pickup sale never carries an address (backend checkout).
+    ...(pickup ? { shippingAddress: null } : {}),
   });
 
 /** T10 (S11): one backend-history sale of the several-orders state. */
@@ -257,6 +259,86 @@ function ordersMany(now: number): NlStateFixture {
         debtCents: 0,
       }),
     ],
+  };
+}
+
+/** T14 (S18): the two owed orders of the live conversation of 2026-12-09. */
+export const OWED_FISH_SALE_ID = 'e0000000-0000-4000-8000-000000000204';
+export const OWED_CROQUETAS_SALE_ID = 'e0000000-0000-4000-8000-000000000203';
+export const OWED_FISH_NAME = '[PRUEBA] Alimento para Peces Tropicales 100 g';
+export const OWED_CROQUETAS_NAME =
+  '[PRUEBA] Croquetas Naturales Sin Grano de Salmón y Camote para Perro';
+function owedTwo(
+  now: number,
+  croquetas: 'pickup' | 'delivery' | 'unknown',
+): NlStateFixture {
+  const unpaid = (total: number): Partial<OrderHistoryResponse> => ({
+    paymentStatus: 'CREDIT',
+    paymentState: 'PENDING',
+    deliveryStatus: 'PENDING',
+    totalCents: total,
+    paidCents: 0,
+    debtCents: total,
+    payments: [],
+  });
+  const fish = historyOrder(now, {
+    saleId: OWED_FISH_SALE_ID,
+    folio: 'A-202612-000004',
+    confirmedAt: new Date(now - 60 * 60_000).toISOString(),
+    ...unpaid(17800),
+    items: [
+      {
+        productId: 'a0000000-0000-4000-8000-000000000904',
+        variantId: null,
+        productName: OWED_FISH_NAME,
+        variantName: null,
+        quantity: 2,
+        unitPriceCents: 8900,
+      },
+    ],
+  });
+  const croquetasOrder = historyOrder(now, {
+    saleId: OWED_CROQUETAS_SALE_ID,
+    folio: 'A-202612-000003',
+    confirmedAt: new Date(now - 30 * 60 * 60_000).toISOString(),
+    ...unpaid(231800),
+    items: [
+      {
+        productId: 'a0000000-0000-4000-8000-000000000903',
+        variantId: null,
+        productName: OWED_CROQUETAS_NAME,
+        variantName: '10 kg',
+        quantity: 1,
+        unitPriceCents: 189900,
+      },
+      {
+        productId: 'a0000000-0000-4000-8000-000000000909',
+        variantId: null,
+        productName: '[PRUEBA] Arena aglutinante 5 kg',
+        variantName: null,
+        quantity: 1,
+        unitPriceCents: 41900,
+      },
+    ],
+    ...(croquetas === 'delivery' ? {} : { shippingAddress: null }),
+  });
+  return {
+    ...EMPTY,
+    // This chat's last order: the pickup one, or (live) the $178 one.
+    placed:
+      croquetas === 'pickup'
+        ? {
+            saleId: OWED_CROQUETAS_SALE_ID,
+            folio: 'A-202612-000003',
+            totalCents: 231800,
+            pickup: { checkoutKey: CHECKOUT_KEY, location: PICKUP_LOCATION },
+          }
+        : {
+            saleId: OWED_FISH_SALE_ID,
+            folio: 'A-202612-000004',
+            totalCents: 17800,
+          },
+    history: [fish, croquetasOrder],
   };
 }
 
@@ -358,6 +440,12 @@ export function stateFixture(name: NlStateName, now: number): NlStateFixture {
       return { ...EMPTY, cart: true, backorders: [backorder(now)] };
     case 'orders_many':
       return ordersMany(now);
+    case 'owed_two_pickup':
+      return owedTwo(now, 'pickup');
+    case 'owed_two_delivery':
+      return owedTwo(now, 'delivery');
+    case 'owed_two_unknown':
+      return owedTwo(now, 'unknown');
     case 'restock_open':
       return {
         ...EMPTY,

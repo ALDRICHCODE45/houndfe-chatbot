@@ -670,6 +670,9 @@ describe('myOrdersReply: what is owed (T13, S15)', () => {
     '• A-202612-000004 · Arena para gato Cat’s Best 10 kg: $178.00 por pagar.',
     '• A-202611-000004 · Juguete Kong Classic mediano, entre otros: faltan $390.00 de $890.00.',
     '• A-202612-000003 · Croquetas Royal Canin Medium Adult (15 kg): $2,318.00; estamos revisando su comprobante.',
+    // T14 (S16): updated deliberately — the owed list ends with the next step.
+    '',
+    '¿Quiere pagar alguno? Le paso los datos para transferencia.',
   ].join('\n');
   const OWED_TU = [
     'Tienes 3 pedidos pendientes de pago:',
@@ -677,6 +680,8 @@ describe('myOrdersReply: what is owed (T13, S15)', () => {
     '• A-202612-000004 · Arena para gato Cat’s Best 10 kg: $178.00 por pagar.',
     '• A-202611-000004 · Juguete Kong Classic mediano, entre otros: faltan $390.00 de $890.00.',
     '• A-202612-000003 · Croquetas Royal Canin Medium Adult (15 kg): $2,318.00; estamos revisando tu comprobante.',
+    '',
+    '¿Quieres pagar alguno? Te paso los datos para transferencia.',
   ].join('\n');
   const TU_STYLE = detectCustomerStyle([
     'oye, ¿tengo algo pendiente de pagar?',
@@ -733,11 +738,12 @@ describe('myOrdersReply: what is owed (T13, S15)', () => {
         kind: 'unpaid',
       }),
     ).toBe(
-      saleDetail(
+      // T14 (S16): updated deliberately — the detail ends with the next step.
+      `${saleDetail(
         'Su pedido *A-202612-000004*: pendiente de pago; pendiente de entrega.',
         ['Arena para gato Cat’s Best 10 kg'],
         '$178.00',
-      ),
+      )}\n\n¿Quiere pagarlo? Le paso los datos para transferencia.`,
     );
   });
 
@@ -776,6 +782,73 @@ describe('CUSTOMER_STATE_RULE: owed questions (T13, S15)', () => {
   it('payment is only for whether one named order is paid', () => {
     expect(CUSTOMER_STATE_RULE).toMatch(
       /payment: solo si pregunta si un pedido concreto ya quedó pagado/,
+    );
+  });
+});
+
+/**
+ * natural-language T14 (S16): the bot takes the next step like a
+ * salesperson — after what is owed, the offer to pay; nothing when only a
+ * receipt in review is owed (nothing to pay), and never on other answers.
+ */
+describe('myOrdersReply: the next step after what is owed (T14, S16)', () => {
+  const TU_STYLE = detectCustomerStyle(['oye, ¿cuánto debo?']);
+  const inReview = (folio: string, saleId: string) =>
+    order({
+      saleId,
+      folio,
+      paymentState: 'RECEIPT_PENDING',
+      items: [
+        {
+          productId: 'p-r',
+          variantId: null,
+          productName: 'Collar',
+          variantName: null,
+          quantity: 1,
+          unitPriceCents: 26700,
+        },
+      ],
+    });
+
+  it('only receipts in review owed: no offer to pay', () => {
+    const reply = myOrdersReply(
+      state({
+        orders: [inReview('A-1', 's-a'), inReview('A-2', 's-b')],
+      }),
+      { kind: 'unpaid' },
+    );
+    expect(reply).toContain('Tiene 2 pedidos pendientes de pago:');
+    expect(reply).not.toContain('Le paso los datos');
+  });
+
+  it('one order owed in tú: «¿Quieres pagarlo? Te paso los datos para transferencia.»', () => {
+    const reply = myOrdersReply(state({ orders: [LIVE_ORDERS[0]] }), {
+      kind: 'unpaid',
+    });
+    expect(applyCustomerStyle(reply, TU_STYLE)).toMatch(
+      /\n\n¿Quieres pagarlo\? Te paso los datos para transferencia\.$/,
+    );
+  });
+
+  it('more than 3 owed: «Y N más.» then the offer (one question, not two)', () => {
+    const many = [0, 1, 2, 3].map((n) =>
+      order({ saleId: `s-${n}`, folio: `A-00000${n}` }),
+    );
+    const reply = myOrdersReply(state({ orders: many }), { kind: 'unpaid' });
+    expect(
+      reply.endsWith(
+        'Y 1 más.\n\n¿Quiere pagar alguno? Le paso los datos para transferencia.',
+      ),
+    ).toBe(true);
+    expect(reply).not.toContain('¿De cuál quiere saber?');
+  });
+
+  it('existing behavior: a general summary and a WAITING backorder get no offer to pay', () => {
+    expect(
+      myOrdersReply(state({ orders: LIVE_ORDERS, backorders: [backorder()] })),
+    ).not.toContain('Le paso los datos');
+    expect(myOrdersReply(state({ backorders: [backorder()] }))).toBe(
+      CANONICAL_BO,
     );
   });
 });

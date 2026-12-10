@@ -83,6 +83,7 @@ import {
   stateFixture,
 } from './states';
 import type {
+  NlBeforeOracle,
   NlCase,
   NlEffect,
   NlOutcome,
@@ -113,6 +114,8 @@ const AGENT_ROUTES: Record<string, (text: string) => string> = {
     `backorder.${classifyBackorderRequest(text)?.kind ?? 'manage'}`,
   // natural-language T11 (S12): «¿qué productos son?» about the order just named.
   answerOrderDetail: () => 'order.detail',
+  // natural-language T14 (S18): «y el otro, ¿lo puedo pagar en la tienda?».
+  answerOrderPayInStore: () => 'order.pay-in-store',
   answerBackorderConfirm: () => 'backorder.confirm',
   consumeInteractive: () => 'interactive',
   answerPetChoiceText: () => 'pet-choice',
@@ -150,6 +153,8 @@ export interface NlTurnResult {
   error?: string;
   /** T13 (S14): the reply of the case's `before` turn (not judged). */
   beforeReply?: string;
+  /** T14: the reply buttons the turn sent (id and title), if any. */
+  buttons?: { id: string; title: string }[];
 }
 
 /** The outcome tokens of one turn (see `NlOutcome`). */
@@ -320,6 +325,11 @@ export function cannedGenerate(
   promptChars?: number[],
   /** T10: per-tool inputs that replace the default (a case's oracleInput). */
   inputs: Readonly<Record<string, object>> = {},
+  /**
+   * natural-language T14: the tool call of the FIRST model turn (a case's
+   * `before` message, `beforeOracle`); later turns follow `expectedTools`.
+   */
+  before?: NlBeforeOracle,
 ): GenerateTextFn {
   const inputFor = (name: string): object | null => {
     if (inputs[name] !== undefined) return inputs[name];
@@ -347,6 +357,8 @@ export function cannedGenerate(
       return {};
     return null;
   };
+  // T14: the oracle input of a case's `before` turn (its first model call).
+  let pendingBefore = before;
   const model = new MockLanguageModelV4({
     doGenerate: (options) => {
       const chars =
@@ -365,6 +377,23 @@ export function cannedGenerate(
       };
       const last = options.prompt[options.prompt.length - 1];
       const offered = new Set((options.tools ?? []).map((t) => t.name));
+      const beforeCall =
+        mode === 'oracle' && last?.role === 'user' ? pendingBefore : undefined;
+      if (last?.role === 'user') pendingBefore = undefined;
+      if (beforeCall !== undefined && offered.has(beforeCall.tool))
+        return Promise.resolve({
+          content: [
+            {
+              type: 'tool-call' as const,
+              toolCallId: `canned-before-${beforeCall.tool}`,
+              toolName: beforeCall.tool,
+              input: JSON.stringify(beforeCall.input),
+            },
+          ],
+          finishReason: { unified: 'tool-calls' as const, raw: undefined },
+          usage,
+          warnings: [],
+        });
       // T6: prepareRestock needs a productId the oracle cannot invent; it
       // reads the catalog first (like the live model), so the options
       // message's restock offer or the server-side preparation can answer.
@@ -386,6 +415,54 @@ export function cannedGenerate(
               toolCallId: `canned-${name}`,
               toolName: name,
               input: JSON.stringify(inputFor(name)),
+            },
+          ],
+          finishReason: { unified: 'tool-calls' as const, raw: undefined },
+          usage,
+          warnings: [],
+        });
+      return Promise.resolve({
+        content: [{ type: 'text' as const, text: '[canned] Con gusto.' }],
+        finishReason: { unified: 'stop' as const, raw: undefined },
+        usage,
+        warnings: [],
+      });
+    },
+  });
+  const wrapped = (input: Parameters<GenerateTextFn>[0]) =>
+    generateText({ ...input, model });
+  // SAFETY: same input and result as generateText with the canned model.
+  return wrapped as unknown as GenerateTextFn;
+}
+
+/**
+ * natural-language T14 (S18): a canned model that follows a script, one
+ * entry per customer turn that reaches the model (`null`: reply only). Each
+ * scripted call is answered by the application (server-owned replies), so a
+ * multi-turn conversation reads like the live one.
+ */
+export function scriptedGenerate(
+  script: readonly (NlBeforeOracle | null)[],
+): GenerateTextFn {
+  let turn = -1;
+  const usage = {
+    inputTokens: { total: 100, noCache: 100, cacheRead: 0, cacheWrite: 0 },
+    outputTokens: { total: 40, text: 40, reasoning: 0 },
+  };
+  const model = new MockLanguageModelV4({
+    doGenerate: (options) => {
+      const last = options.prompt[options.prompt.length - 1];
+      if (last?.role === 'user') turn += 1;
+      const step = last?.role === 'user' ? (script[turn] ?? null) : null;
+      const offered = new Set((options.tools ?? []).map((t) => t.name));
+      if (step !== null && offered.has(step.tool))
+        return Promise.resolve({
+          content: [
+            {
+              type: 'tool-call' as const,
+              toolCallId: `scripted-${turn}-${step.tool}`,
+              toolName: step.tool,
+              input: JSON.stringify(step.input),
             },
           ],
           finishReason: { unified: 'tool-calls' as const, raw: undefined },
@@ -498,7 +575,8 @@ function instrument(
 }
 
 export interface NlWorld {
-  turn(text: string, index?: number): Promise<NlTurnResult>;
+  /** T14: `tap` is a reply button id the customer tapped (specs only). */
+  turn(text: string, index?: number, tap?: string): Promise<NlTurnResult>;
 }
 
 /**
@@ -823,7 +901,11 @@ export async function buildNlWorld(
       statedQuantity: 2,
     });
 
-  const turn = async (message: string, index = 0): Promise<NlTurnResult> => {
+  const turn = async (
+    message: string,
+    index = 0,
+    tap?: string,
+  ): Promise<NlTurnResult> => {
     route = null;
     inModel = false;
     depth.value = 0;
@@ -838,6 +920,7 @@ export async function buildNlWorld(
     const messageId = `wamid.nl.${index}`;
     const inboundAt = new Date().toISOString();
     let reply = '';
+    let buttons: { id: string; title: string }[] | undefined;
     let error: string | undefined;
     try {
       // 1. Dispatcher (3c): a clear «quiero hablar con una persona».
@@ -874,6 +957,7 @@ export async function buildNlWorld(
             senderId: NL_SENDER,
             text: message,
             profileName: 'Mariana',
+            ...(tap === undefined ? {} : { interactiveReplyId: tap }),
             inboundAt,
             inboundEvent: {
               receivingPhoneNumberId: '123456789012345',
@@ -885,6 +969,11 @@ export async function buildNlWorld(
             '\n\n',
           );
           decision.onSent?.();
+          if (decision.interactive?.type === 'buttons')
+            buttons = decision.interactive.buttons.map(({ id, title }) => ({
+              id,
+              title,
+            }));
           if (!inModel && route === null) route = 'unknown';
           if (inModel) route = null;
         }
@@ -906,6 +995,7 @@ export async function buildNlWorld(
       replyFlags: replyFlagsOf(reply),
       llmCalls: meter.calls,
       usage: { ...meter.usage },
+      ...(buttons === undefined ? {} : { buttons }),
       ...(error === undefined ? {} : { error }),
     };
   };

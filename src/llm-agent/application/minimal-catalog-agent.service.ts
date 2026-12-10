@@ -198,6 +198,20 @@ import {
   type PendingBackorderOffer,
 } from '../domain/customer-state';
 import { orderDetailAsk } from '../domain/order-detail-request';
+import {
+  asksTransferDetails,
+  deliveryPayInStoreLead,
+  deliveryPaymentLead,
+  isOrderPayInStoreQuestion,
+  isPayInStoreStatement,
+  orderAlreadyPaidReply,
+  orderFulfilment,
+  orderPaid,
+  owedCents,
+  referencedOrder,
+  refersToOrderPayment,
+  unknownFulfilmentPayInStoreReply,
+} from '../domain/order-payment';
 import { CostGuardService } from './cost-guard.service';
 import {
   budgetTeamSummary,
@@ -215,7 +229,8 @@ import {
   MINIMAL_PAYMENT_ALREADY_PAID_REPLY,
   MINIMAL_PAYMENT_NEW_ORDER_REPLY,
   MinimalPaymentService,
-  type MinimalPaymentReply,
+  minimalReceiptInReviewReply,
+  type MinimalPlacedOrderStatus,
 } from './minimal-payment.service';
 import {
   CART_DEFAULT_UNIT_NOTE,
@@ -1103,7 +1118,11 @@ const ASK_TEAM_PAYMENTS_TAIL =
 const ASK_TEAM_PAYMENTS_TAIL_WITH_STATE =
   'pedidos ni pagos (cómo pagar, datos de transferencia, CLABE, cuenta o banco); ' +
   'el estado de sus pedidos, apartados y pagos lo responde getMyOrders.';
-type PaymentRun = { attempted: boolean; value: MinimalPaymentReply | null };
+/** T14 (S17): the pickup method question carries its buttons. */
+type PaymentRun = {
+  attempted: boolean;
+  value: MinimalPlacedOrderStatus | null;
+};
 /**
  * T2 H2: one branch read per run. `read` is the client's getBranch (the run
  * exists only when the tool is offered: the single gate is
@@ -1702,6 +1721,22 @@ function lastAssistantText(
 }
 
 /**
+ * natural-language T14 (S18): the bot's last `count` messages (newest
+ * first), e.g. the owed list and the details that followed it.
+ */
+function recentAssistantTexts(
+  turns: readonly MinimalCatalogTurn[],
+  count: number,
+): string[] {
+  const out: string[] = [];
+  for (let i = turns.length - 1; i >= 0 && out.length < count; i -= 1) {
+    const text = lastAssistantText([turns[i]]);
+    if (text !== null) out.push(text);
+  }
+  return out;
+}
+
+/**
  * S13: the run's messages with the model's own text dropped and the
  * application's reply as the final assistant message; tool calls and results
  * stay so a later turn still sees the verified identities (productIds).
@@ -1725,7 +1760,7 @@ type TurnRecordExtras = {
   complementPrices?: Record<string, ComplementPrice>;
   interactiveChoice?: InteractiveChoiceContext;
   reorderOffer?: ReorderOfferContext;
-  paymentOffer?: { saleId: string };
+  paymentOffer?: { saleId: string; yes?: 'in_store' };
   catalogRestockOffer?: CatalogRestockOffer & { acceptsYes: boolean };
   petChoice?: PetChoice;
 };
@@ -2172,6 +2207,17 @@ export class MinimalCatalogAgentService
         const answered = await this.answerOrderDetail(input);
         if (answered !== null) return answered;
       }
+      // natural-language T14 (S18): «y el otro, ¿lo puedo pagar en la
+      // tienda?» about ONE order the bot's last messages named answers for
+      // that order (pickup / delivery / unknown), never the store block.
+      if (
+        this.customerState !== undefined &&
+        this.payment !== undefined &&
+        input.interactiveReplyId === undefined
+      ) {
+        const answered = await this.answerOrderPayInStore(input);
+        if (answered !== null) return answered;
+      }
       // Restock backorder S6: a tap of the notice's Confirm button (or of the
       // reschedule question) names its backorder, so it is answered here, with
       // the cart and any pending order untouched until the line is verified.
@@ -2230,7 +2276,13 @@ export class MinimalCatalogAgentService
         ) {
           const shown =
             (await this.payment?.shownMethods(input.senderId)) ?? methods;
-          if (shown.length === 1) chosen = shown[0];
+          // T14 (S18): «sí» to «¿Quiere que se lo deje así?» (pay in store).
+          const yes =
+            offer.yes === undefined
+              ? undefined
+              : shown.find((method) => method.id === offer.yes);
+          if (yes !== undefined) chosen = yes;
+          else if (shown.length === 1) chosen = shown[0];
           else {
             const again = await this.askPaymentMethodAgain(input, offer.saleId);
             if (again !== null) return again;
@@ -3280,7 +3332,7 @@ export class MinimalCatalogAgentService
    */
   private async pendingPaymentOffer(
     senderId: string,
-  ): Promise<{ saleId: string } | null> {
+  ): Promise<{ saleId: string; yes?: 'in_store' } | null> {
     const last = this.sessionStore.read(senderId).at(-1);
     if (last !== undefined) return last.paymentOffer ?? null;
     const durable = this.paymentOffers?.read(senderId) ?? null;
@@ -3580,6 +3632,109 @@ export class MinimalCatalogAgentService
       [],
     );
     return this.decision({ reply });
+  }
+
+  /**
+   * natural-language T14 (S18), live 2026-12-09: after the owed list and the
+   * details of one order, «y el otro, ¿lo puedo pagar en la tienda?» got the
+   * store address and hours. A pay-in-store question that refers to ONE
+   * open order the bot's last messages named («el otro», «ese de 2318»,
+   * «el de las croquetas», «el segundo», a folio) answers for THAT order:
+   *  - paid → it is paid; a receipt in review → the in-review text;
+   *  - this chat's pickup order → «Sí, puede pagarlo en la tienda al
+   *    recogerlo. ¿Quiere que se lo deje así?» with buttons (no hold until
+   *    the customer confirms; a plain statement «el otro lo pago en tienda»
+   *    sets it through the [Pagar en tienda] path);
+   *  - a delivery order (it has a shipping address) → why it is transfer,
+   *    and the transfer details;
+   *  - pickup or delivery unknown (no address, not this chat's order) →
+   *    says so and asks which (never guessed).
+   * Anything else (no reference, ambiguous, unreadable) → `null`.
+   */
+  private async answerOrderPayInStore(input: {
+    senderId: string;
+    text: string;
+    inboundEvent?: unknown;
+    inboundAt?: string;
+  }): Promise<MinimalCatalogAgentDecision | null> {
+    const payment = this.payment;
+    if (payment === undefined || !isOrderPayInStoreQuestion(input.text))
+      return null;
+    const botTexts = recentAssistantTexts(
+      this.sessionStore.read(input.senderId),
+      3,
+    );
+    if (botTexts.length === 0) return null;
+    const orders = (await this.readCustomerState(input.senderId)).orders;
+    if (orders === null) return null;
+    const order = referencedOrder(input.text, orders, botTexts);
+    if (order === null) return null;
+    let answer: MinimalPlacedOrderStatus | null;
+    let yes = false;
+    try {
+      if (orderPaid(order))
+        answer = { reply: orderAlreadyPaidReply(order.folio) };
+      else if (order.paymentState === 'RECEIPT_PENDING')
+        answer = { reply: minimalReceiptInReviewReply(order.folio) };
+      else {
+        const placed = await payment.placedSale(input.senderId);
+        switch (orderFulfilment(order, placed)) {
+          case 'pickup':
+            if (isPayInStoreStatement(input.text))
+              return await this.sendPayInStore(input, order.saleId);
+            answer = await payment.payInStoreAsk(input.senderId, order.saleId);
+            yes = answer !== null;
+            break;
+          case 'delivery':
+            answer = await payment.orderTransferDetails(
+              input.senderId,
+              order.saleId,
+              deliveryPayInStoreLead(order.folio, owedCents(order)),
+              this.paymentTrigger(input),
+            );
+            break;
+          case 'unknown':
+            answer = {
+              reply: unknownFulfilmentPayInStoreReply(
+                order.folio,
+                owedCents(order),
+              ),
+            };
+            break;
+        }
+      }
+    } catch (error) {
+      this.logger.warn(
+        `order pay in store failed: ${error instanceof Error ? error.name : 'unknown'}`,
+      );
+      return null;
+    }
+    if (answer === null) return null;
+    traceLog(this.logger, 'minimal_catalog order_pay_in_store answered');
+    this.order?.dismiss(input.senderId);
+    const style = this.customerStyle(input.senderId, input.text);
+    const reply = applyCustomerStyle(answer.reply, style);
+    const offer = answer.paymentOffer;
+    this.recordTurn(
+      input.senderId,
+      [
+        { role: 'user', content: input.text },
+        { role: 'assistant', content: reply },
+      ],
+      [],
+      undefined,
+      undefined,
+      offer === undefined
+        ? {}
+        : { paymentOffer: yes ? { ...offer, yes: 'in_store' } : offer },
+    );
+    return {
+      kind: 'handled',
+      reply,
+      ...(answer.interactive === undefined
+        ? {}
+        : { interactive: styleInteractivePrompt(answer.interactive, style) }),
+    };
   }
 
   private async answerBackorderRequest(input: {
@@ -4741,13 +4896,27 @@ export class MinimalCatalogAgentService
           traceId,
           checkoutRun === null ? null : input.senderId,
         ),
-        ...this.paymentTools(input, paymentRun, traceId),
+        ...this.paymentTools(input, paymentRun, traceId, {
+          // T14 (S17): a delivery order says why transfer is its method.
+          deliveryLead:
+            placed !== null &&
+            orderFulfilment(
+              stateRun?.state.orders?.find(
+                (order) => order.saleId === placed.saleId,
+              ),
+              placed,
+            ) === 'delivery'
+              ? deliveryPaymentLead(placed.folio, placed.totalCents)
+              : null,
+          previousAssistant,
+        }),
         ...this.storeInfoTools(
           storeInfoRun,
           // T2-fix J3: the which-pet / memory question keeps the request
           // and re-runs it after the answer: the store part waits for it.
           () => petChoiceRun?.value != null || memoryRun.value !== null,
           traceId,
+          input.text,
         ),
         ...this.complementTools(
           complementRun,
@@ -4945,7 +5114,18 @@ export class MinimalCatalogAgentService
       // The server-owned bank details (or the unavailable notice); model text
       // never carries them.
       return finish({
-        decision: { reply: styled(paymentReply.reply) },
+        decision: {
+          reply: styled(paymentReply.reply),
+          // T14 (S17): the pickup method question's buttons.
+          ...(paymentReply.interactive === undefined
+            ? {}
+            : {
+                interactive: styleInteractivePrompt(
+                  paymentReply.interactive,
+                  style,
+                ),
+              }),
+        },
         record:
           paymentReply.paymentOffer === undefined
             ? {}
@@ -6514,9 +6694,22 @@ export class MinimalCatalogAgentService
     },
     run: PaymentRun | null,
     traceId: string,
+    /**
+     * natural-language T14 (S17): `deliveryLead` replaces the details lead
+     * of a delivery order (why transfer is its only method);
+     * `previousAssistant` is the bot's last message (an offer of «los datos
+     * para transferencia» makes a bare yes a transfer ask).
+     */
+    context: {
+      deliveryLead?: string | null;
+      previousAssistant?: string | null;
+    } = {},
   ): ToolSet {
     const payment = this.payment;
     if (payment === undefined || run === null) return {};
+    const transferOffered = /paso los datos para (?:la )?transferencia/i.test(
+      context.previousAssistant ?? '',
+    );
     return {
       getPaymentDetails: tool({
         description:
@@ -6527,10 +6720,28 @@ export class MinimalCatalogAgentService
         execute: async () => {
           if (run.attempted) return toolError('payment_details_settled');
           run.attempted = true;
+          // T14 (S17): an unpaid pickup order asks how to pay first, unless
+          // the customer asks for the transfer itself.
+          const choice =
+            asksTransferDetails(input.text) || transferOffered
+              ? null
+              : await payment.paymentMethodChoice(input.senderId);
+          if (choice !== null) {
+            run.value = choice;
+            traceLog(
+              this.logger,
+              `minimal_catalog tool getPaymentDetails result=method_question trace=${traceId}`,
+            );
+            return {
+              ok: true as const,
+              presentedByApplication: true as const,
+            };
+          }
           const result = await payment.paymentDetails(
             input.senderId,
             this.paymentTrigger(input),
             input.text,
+            context.deliveryLead == null ? {} : { lead: context.deliveryLead },
           );
           if (result === null) return toolError('no_placed_order');
           run.value = result;
@@ -6606,6 +6817,8 @@ export class MinimalCatalogAgentService
     run: StoreInfoRun | null,
     deferred: () => boolean,
     traceId: string,
+    /** T14 (S18): the customer's message (the order-payment guard). */
+    customerText = '',
   ): ToolSet {
     if (run === null) return {};
     return {
@@ -6617,6 +6830,20 @@ export class MinimalCatalogAgentService
           'si abren un día o si puede pasar a recoger. La aplicación responde al cliente.',
         inputSchema: z.strictObject({}),
         execute: async () => {
+          // natural-language T14 (S18): «y el otro, ¿lo puedo pagar en la
+          // tienda?» is about paying an order: the generic store block never
+          // answers it (refused, nothing read; the model answers or calls
+          // the order / pay-in-store tool). Hours or location still read.
+          if (refersToOrderPayment(customerText)) {
+            traceLog(
+              this.logger,
+              `minimal_catalog tool getStoreInfo result=guarded code=order_payment_question trace=${traceId}`,
+            );
+            return {
+              ...toolError('order_payment_question_answer_about_the_order'),
+              guarded: true as const,
+            };
+          }
           if (run.attempted) return toolError('store_info_settled');
           run.attempted = true;
           if (deferred()) {

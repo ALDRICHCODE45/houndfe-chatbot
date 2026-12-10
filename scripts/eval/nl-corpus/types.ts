@@ -47,7 +47,24 @@ export type NlStateName =
    * backend history (unpaid, receipt in review, on its way, partial, to
    * deliver). A focused question must answer only the matching order(s).
    */
-  | 'orders_many';
+  | 'orders_many'
+  /**
+   * natural-language T14 (S18), live 2026-12-09: two unpaid orders —
+   * A-202612-000004 ($178.00, fish food, home delivery) and A-202612-000003
+   * ($2,318.00, croquetas and more). `_pickup`: A-202612-000003 is this
+   * chat's store-pickup order; `_delivery`: it has a shipping address;
+   * `_unknown`: no address and not this chat's order (pickup or delivery
+   * cannot be told).
+   */
+  | 'owed_two_pickup'
+  | 'owed_two_delivery'
+  | 'owed_two_unknown';
+
+/** T14: the tool call of a case's `before` turn in the oracle dry run. */
+export interface NlBeforeOracle {
+  tool: string;
+  input: Readonly<Record<string, unknown>>;
+}
 
 /**
  * What answered, as one token:
@@ -125,6 +142,8 @@ export const NL_INTENTS = [
   'appointment.cancel',
   'store.hours',
   'pay_in_store',
+  // natural-language T14 (S18): paying in store for ONE order of a list.
+  'order.pay_in_store',
   'payment.reported',
   'restock.request',
   'forget_data',
@@ -181,6 +200,11 @@ export interface NlCase {
    * conversation (not judged), so the case is the follow-up turn.
    */
   before?: string;
+  /**
+   * natural-language T14: the oracle's tool call for the `before` message
+   * (e.g. getMyOrders kind unpaid, so the follow-up sees the owed list).
+   */
+  beforeOracle?: NlBeforeOracle;
   /**
    * T11 (S12): the product whose item line («• <producto>» and its
    * «N × $X = *$Y*» line) the reply must carry; otherwise flagged
