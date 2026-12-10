@@ -547,29 +547,27 @@ describe('sale feed items (pay in store S2)', () => {
       },
     });
 
-    // T19e: the three sale.cancel_* types are typed now (parser specs in
-    // sale-cancel-notice.service.spec.ts); refund.settled stays unknown (T3).
-    it.each(['refund.settled'] as const)(
-      '%s parses as unknown (never a rejected page)',
-      async (type) => {
-        const { client, feedPages } = setup();
-        const raw = cancelWire('1', type);
-        feedPages.push({ items: [raw], nextCursor: '000000000001' });
-        await expect(client.readFeed({ after: 'c' })).resolves.toEqual({
-          kind: 'ok',
-          nextCursor: '000000000001',
-          items: [
-            {
-              type: 'unknown',
-              rawType: type,
-              cursor: raw.cursor,
-              deliveryId: '1',
-              raw,
-            },
-          ],
-        });
-      },
-    );
+    // T19e: the three sale.cancel_* types are typed now; T19f: refund.settled
+    // too (parser specs in sale-cancel-notice.service.spec.ts).
+    it('refund.settled parses as a typed sale item (never a rejected page)', async () => {
+      const { client, feedPages } = setup();
+      const raw = cancelWire('1', 'refund.settled');
+      feedPages.push({ items: [raw], nextCursor: '000000000001' });
+      await expect(client.readFeed({ after: 'c' })).resolves.toMatchObject({
+        kind: 'ok',
+        nextCursor: '000000000001',
+        items: [
+          {
+            type: 'refund.settled',
+            deliveryId: '1',
+            saleId: SALE,
+            // This shared fixture nests the destination in `refund`; the
+            // contract's top-level one is read (notice spec).
+            payload: { amountCents: 89800, clabeLast4: null },
+          },
+        ],
+      });
+    });
 
     it.each(CANCEL_TYPES)(
       '%s: ACK STALE once (UNKNOWN_TYPE), nothing sent, cursor advances, a redelivery is not ACKed again, no phone in logs',

@@ -702,6 +702,25 @@ const TU_PHRASES: ReadonlyArray<readonly [string, string]> = [
     'Tiene varias solicitudes de cancelación',
     'Tienes varias solicitudes de cancelación',
   ],
+  // natural-language T19f (S23): the refund account (CLABE + holder).
+  [
+    'necesito una cuenta: mándeme la CLABE',
+    'necesito una cuenta: mándame la CLABE',
+  ],
+  ['Ahora mándeme la CLABE', 'Ahora mándame la CLABE'],
+  ['Revísela y mándemela otra vez.', 'Revísala y mándamela otra vez.'],
+  [
+    'Revise los 18 dígitos y mándemela otra vez.',
+    'Revisa los 18 dígitos y mándamela otra vez.',
+  ],
+  ['Va, mándeme otra vez la CLABE', 'Va, mándame otra vez la CLABE'],
+  ['la cuenta que me mandó.', 'la cuenta que me mandaste.'],
+  [
+    'Si quiere cancelar un pedido pagado, dígame cuál y ahí le pido la cuenta.',
+    'Si quieres cancelar un pedido pagado, dime cuál y ahí te pido la cuenta.',
+  ],
+  ['La cuenta para su reembolso', 'La cuenta para tu reembolso'],
+  ['el equipo ya le reembolsó', 'el equipo ya te reembolsó'],
   // Audit T4: re-select and address-required questions (no command).
   ['o prefiere darme una nueva?', 'o prefieres darme una nueva?'],
   [

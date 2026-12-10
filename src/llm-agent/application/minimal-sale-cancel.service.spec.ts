@@ -69,6 +69,8 @@ function world(
   history: OrderHistoryResponse[] = [order()],
   options: { transcript?: boolean } = {},
 ) {
+  // T19f: the refund-account wipe timers (run by the test).
+  const timers: Array<{ fn: () => void; ms: number; cancelled: boolean }> = [];
   let now = T0;
   let attempts = 0;
   let wamids = 0;
@@ -99,6 +101,13 @@ function world(
       return `attempt${attempts}`;
     },
     ...(options.transcript === false ? {} : { lastOutboundId }),
+    schedule: (fn: () => void, ms: number) => {
+      const timer = { fn, ms, cancelled: false };
+      timers.push(timer);
+      return () => {
+        timer.cancelled = true;
+      };
+    },
   });
   /** Another message the bot sent to the sender (feed notice, reply…). */
   const sendOther = (): string => {
@@ -144,8 +153,22 @@ function world(
     advance: (ms: number) => {
       now += ms;
     },
+    timers,
+    /** Advance the clock and fire the live timers that are due. */
+    elapse: (ms: number) => {
+      now += ms;
+      for (const timer of [...timers])
+        if (!timer.cancelled && timer.ms <= ms) {
+          timer.cancelled = true;
+          timer.fn();
+        }
+    },
   };
 }
+
+/** T19f: the DTO of the n-th cancel POST. */
+const sentDto = (w: { api: { cancelSale: jest.Mock } }, n: number): unknown =>
+  (w.api.cancelSale.mock.calls as unknown[][])[n][1];
 
 const replyOf = (turn: unknown): string =>
   typeof turn === 'object' && turn !== null && 'reply' in turn
@@ -475,7 +498,7 @@ describe('MinimalSaleCancelService (T19b)', () => {
     [409, 'SHIPMENT_ACTIVE', 'ya tiene guía de envío', 1],
     [
       422,
-      'REFUND_DESTINATION_REQUIRED',
+      'STORE_CREDIT_NOT_AVAILABLE',
       'el equipo tiene que revisar el reembolso',
       1,
     ],
@@ -1059,5 +1082,366 @@ describe('cancel phase 2: approval, deductions, withdraw (T19e)', () => {
     expect(w.service.hasPendingQuestion(SENDER)).toBe(true);
     await withdraw(w, 'ya no quiero cancelar el A-2', 'A-2');
     expect(w.service.hasPendingQuestion(SENDER)).toBe(false);
+  });
+});
+
+describe('refund account capture (T19f)', () => {
+  let logs: string[];
+  beforeEach(() => {
+    logs = [];
+    const capture = (message: unknown) => {
+      logs.push(String(message));
+    };
+    jest.spyOn(Logger.prototype, 'warn').mockImplementation(capture);
+    jest.spyOn(Logger.prototype, 'log').mockImplementation(capture);
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  /** Synthetic CLABEs (bank 012, zeros + 1234): valid / wrong check digit. */
+  const CLABE = '012180000000001234';
+  const BAD_CHECK = '012180000000001235';
+  const PAID = {
+    paidCents: 45900,
+    debtCents: 0,
+    paymentState: 'PAID' as const,
+  };
+  const destinationRequired = () =>
+    new ChatbotApiError(
+      'x',
+      422,
+      { error: 'REFUND_DESTINATION_REQUIRED' },
+      'REFUND_DESTINATION_REQUIRED',
+    );
+  const masked = {
+    type: 'BANK_TRANSFER',
+    holderName: 'Juan Pérez',
+    bankName: 'BBVA MEXICO',
+    clabeLast4: '1234',
+  };
+  const ASK =
+    'Para el reembolso necesito una cuenta: mándeme la CLABE (18 dígitos) y el nombre del titular.';
+  const CONFIRM =
+    'La cuenta para su reembolso es la CLABE con terminación 1234, a nombre de Juan Pérez. ¿Es correcta?';
+  const KEY = saleCancelIdempotencyKey({
+    saleId: SALE,
+    reason: 'CUSTOMER_REQUEST',
+    senderId: SENDER,
+    attemptId: 'attempt1',
+  });
+
+  /** The reply as the customer sees it (holder slot filled). */
+  const shown = (turn: unknown): string => {
+    const t = turn as { reply?: string; slots?: Record<string, string> };
+    let text = replyOf(turn);
+    for (const [slot, value] of Object.entries(t?.slots ?? {}))
+      text = text.split(slot).join(value);
+    return text;
+  };
+
+  /** A paid order; the first POST (no destination) gets 422. */
+  async function toAccountQuestion() {
+    const w = world([order(PAID)]);
+    w.api.cancelSale.mockRejectedValueOnce(destinationRequired());
+    await w.ask('cancela mi pedido');
+    const asked = await w.say('sí');
+    return { w, asked };
+  }
+
+  it('422 REFUND_DESTINATION_REQUIRED asks for the account (no team request, nothing cancelled)', async () => {
+    const { w, asked } = await toAccountQuestion();
+    expect(replyOf(asked)).toBe(ASK);
+    expect(asked).not.toHaveProperty('canceledSaleId');
+    expect(w.team).not.toHaveBeenCalled();
+    expect(w.service.hasPendingQuestion(SENDER)).toBe(true);
+    expect(w.service.hasRefundStep(SENDER)).toBe(true);
+  });
+
+  it('CLABE + holder in one message → masked read-back with [Sí, es correcta] [Corregir]; the yes POSTs BANK_TRANSFER with the same attempt key', async () => {
+    const { w } = await toAccountQuestion();
+    const confirm = await w.say(`${CLABE} Juan Pérez`);
+    expect(shown(confirm)).toBe(CONFIRM);
+    expect(replyOf(confirm)).not.toContain(CLABE);
+    expect(confirm).toMatchObject({
+      interactive: {
+        type: 'buttons',
+        buttons: [
+          {
+            id: `sale_cancel:account_ok:${SALE}:attempt1`,
+            title: 'Sí, es correcta',
+          },
+          { id: `sale_cancel:account_fix:${SALE}:attempt1`, title: 'Corregir' },
+        ],
+      },
+    });
+    w.api.cancelSale.mockResolvedValueOnce(
+      canceled({
+        refundedCents: 45900,
+        refund: {
+          refundId: 'r',
+          paidCents: 45900,
+          deductions: [],
+          netCents: 45900,
+          refundPendingCents: 45900,
+          destination: masked,
+        },
+      }),
+    );
+    const done = await w.say('Sí', `sale_cancel:account_ok:${SALE}:attempt1`);
+    expect(replyOf(done)).toBe(
+      'Listo, cancelé su pedido *A-202612-000046*. El equipo le reembolsa $459.00 a la cuenta terminación 1234; le aviso cuando quede.',
+    );
+    expect(done).toMatchObject({ canceledSaleId: SALE });
+    expect(w.api.cancelSale).toHaveBeenCalledTimes(2);
+    expect(w.api.cancelSale).toHaveBeenLastCalledWith(SALE, {
+      reason: 'CUSTOMER_REQUEST',
+      cashierUserId: CASHIER,
+      customer: { phoneCountryCode: '52', phone: '5512349901' },
+      idempotencyKey: KEY,
+      refundDestination: {
+        type: 'BANK_TRANSFER',
+        clabe: CLABE,
+        holderName: 'Juan Pérez',
+      },
+    });
+    // Cleared after the POST: a second tap has nothing to send.
+    expect(w.service.hasRefundStep(SENDER)).toBe(false);
+  });
+
+  it.each([
+    [
+      'spaces + «a nombre de»',
+      ['0121 8000 0000 0012 34, a nombre de Juan Pérez'],
+    ],
+    ['dashes', ['012-180-00000000123-4 Juan Pérez']],
+    ['CLABE then holder', [CLABE, 'Juan Pérez']],
+    ['holder then CLABE', ['a nombre de Juan Pérez', `mi clabe es ${CLABE}`]],
+  ])('two-message / format variant: %s', async (_label, messages) => {
+    const { w } = await toAccountQuestion();
+    let last: unknown = null;
+    const replies: string[] = [];
+    for (const text of messages) {
+      last = await w.say(text);
+      replies.push(shown(last));
+    }
+    if (messages.length === 2)
+      expect(replies[0]).toBe(
+        messages[0] === CLABE
+          ? 'Gracias. ¿A nombre de quién está la cuenta?'
+          : 'Gracias. Ahora mándeme la CLABE (18 dígitos).',
+      );
+    expect(shown(last)).toBe(CONFIRM);
+  });
+
+  it('a typed «sí» to the read-back POSTs (while it is the last message sent)', async () => {
+    const { w } = await toAccountQuestion();
+    await w.say(`${CLABE} Juan Pérez`);
+    await w.say('sí');
+    expect(w.api.cancelSale).toHaveBeenCalledTimes(2);
+    expect(sentDto(w, 1)).toMatchObject({
+      refundDestination: { clabe: CLABE, holderName: 'Juan Pérez' },
+    });
+  });
+
+  it('read-back → another outbound → typed «sí» sends nothing and drops the account', async () => {
+    const { w } = await toAccountQuestion();
+    await w.say(`${CLABE} Juan Pérez`);
+    w.sendOther();
+    await expect(w.say('sí')).resolves.toBeNull();
+    expect(w.api.cancelSale).toHaveBeenCalledTimes(1);
+    expect(w.service.hasRefundStep(SENDER)).toBe(false);
+  });
+
+  it('a wrong check digit is caught locally (never POSTed); a wrong length too', async () => {
+    const { w } = await toAccountQuestion();
+    expect(replyOf(await w.say(`${BAD_CHECK} Juan Pérez`))).toBe(
+      'Esa CLABE no es válida. Revise los 18 dígitos y mándemela otra vez.',
+    );
+    expect(replyOf(await w.say('4152 3131 2345 6789'))).toBe(
+      'La CLABE tiene 18 dígitos (no es el número de tarjeta ni de cuenta). Revísela y mándemela otra vez.',
+    );
+    expect(w.api.cancelSale).toHaveBeenCalledTimes(1);
+    // The holder given with the bad CLABE is kept: the CLABE alone completes it.
+    expect(shown(await w.say(CLABE))).toBe(CONFIRM);
+  });
+
+  it('422 CLABE_INVALID from the backend asks for the account again', async () => {
+    const { w } = await toAccountQuestion();
+    await w.say(`${CLABE} Juan Pérez`);
+    w.api.cancelSale.mockRejectedValueOnce(
+      new ChatbotApiError(
+        'x',
+        422,
+        { error: 'CLABE_INVALID' },
+        'CLABE_INVALID',
+      ),
+    );
+    const again = await w.say('Sí', `sale_cancel:account_ok:${SALE}:attempt1`);
+    expect(replyOf(again)).toBe(
+      'Esa CLABE no es válida. Revise los 18 dígitos y mándemela otra vez.',
+    );
+    expect(w.service.hasRefundStep(SENDER)).toBe(true);
+    expect(w.team).not.toHaveBeenCalled();
+  });
+
+  it('[Corregir] / «no» asks again; the old account is forgotten', async () => {
+    const { w } = await toAccountQuestion();
+    await w.say(`${CLABE} Juan Pérez`);
+    expect(
+      replyOf(
+        await w.say('Corregir', `sale_cancel:account_fix:${SALE}:attempt1`),
+      ),
+    ).toBe(
+      'Va, mándeme otra vez la CLABE (18 dígitos) y el nombre del titular.',
+    );
+    // Only a holder now: the CLABE must come again.
+    expect(replyOf(await w.say('Ana Gómez Ruiz'))).toBe(
+      'Gracias. Ahora mándeme la CLABE (18 dígitos).',
+    );
+    await w.say(CLABE);
+    expect(replyOf(await w.say('no'))).toBe(
+      'Va, mándeme otra vez la CLABE (18 dígitos) y el nombre del titular.',
+    );
+    expect(w.api.cancelSale).toHaveBeenCalledTimes(1);
+  });
+
+  it('«déjeme buscarla» keeps the question; «mejor no» keeps the order; «no tengo clabe» goes to the team', async () => {
+    const a = await toAccountQuestion();
+    expect(replyOf(await a.w.say('déjeme buscarla'))).toBe(
+      'Claro, aquí espero la CLABE (18 dígitos) y el nombre del titular.',
+    );
+    expect(a.w.service.hasRefundStep(SENDER)).toBe(true);
+    expect(replyOf(await a.w.say('mejor no'))).toBe(
+      'Perfecto, no lo cancelo. Su pedido *A-202612-000046* sigue en curso.',
+    );
+    expect(a.w.service.hasRefundStep(SENDER)).toBe(false);
+    const b = await toAccountQuestion();
+    expect(replyOf(await b.w.say('no tengo clabe'))).toContain(
+      'el equipo tiene que revisar el reembolso',
+    );
+    expect(b.w.team).toHaveBeenCalledTimes(1);
+    expect(b.w.api.cancelSale).toHaveBeenCalledTimes(1);
+  });
+
+  it('an unrelated message is not ours (the step is spent, nothing sent)', async () => {
+    const { w } = await toAccountQuestion();
+    await w.say(CLABE);
+    await expect(w.say('¿a qué hora abren?')).resolves.toBeNull();
+    expect(w.service.hasRefundStep(SENDER)).toBe(false);
+    expect(w.api.cancelSale).toHaveBeenCalledTimes(1);
+  });
+
+  it('TTL: the account is wiped by its timer (memory only); a late [Sí, es correcta] sends nothing and asks again', async () => {
+    const { w } = await toAccountQuestion();
+    await w.say(`${CLABE} Juan Pérez`);
+    expect(w.timers.length).toBeGreaterThan(0);
+    w.elapse(10 * 60 * 1000);
+    expect(w.service.hasRefundStep(SENDER)).toBe(false);
+    // The service holds no copy of the CLABE anywhere after the wipe.
+    expect(
+      JSON.stringify([
+        ...(w.service as unknown as { pending: Map<string, unknown> }).pending,
+      ]),
+    ).not.toContain(CLABE);
+    const late = await w.say('Sí', `sale_cancel:account_ok:${SALE}:attempt1`);
+    expect(replyOf(late)).toBe(
+      `Por seguridad ya no tengo la cuenta que me mandó. ${ASK}`,
+    );
+    expect(w.api.cancelSale).toHaveBeenCalledTimes(1);
+  });
+
+  it('dismiss (another flow asked) drops the account', async () => {
+    const { w } = await toAccountQuestion();
+    await w.say(`${CLABE} Juan Pérez`);
+    w.service.dismiss(SENDER);
+    expect(
+      JSON.stringify([
+        ...(w.service as unknown as { pending: Map<string, unknown> }).pending,
+      ]),
+    ).not.toContain(CLABE);
+    await expect(w.say('sí')).resolves.toBeNull();
+    expect(w.api.cancelSale).toHaveBeenCalledTimes(1);
+  });
+
+  it('202 PENDING_APPROVAL with the destination: the masked account in the reply', async () => {
+    const { w } = await toAccountQuestion();
+    await w.say(`${CLABE} Juan Pérez`);
+    w.api.cancelSale.mockResolvedValueOnce({
+      outcome: 'PENDING_APPROVAL',
+      saleId: SALE,
+      folio: 'A-202612-000046',
+      requestId: 'req-1',
+      requestFolio: 'S-000241',
+      requestedAt: null,
+      refundPreview: {
+        paidCents: 45900,
+        expectedDeductions: [],
+        expectedNetCents: 45900,
+        destination: masked,
+      },
+    });
+    expect(replyOf(await w.say('sí'))).toBe(
+      'Su solicitud de cancelación del pedido *A-202612-000046* quedó en revisión con el equipo (folio S-000241); le aviso por aquí. Si la aprueban, le reembolsamos $459.00 a la cuenta terminación 1234.',
+    );
+  });
+
+  it('CASHIER_NOT_FOUND retry keeps the destination', async () => {
+    const { w } = await toAccountQuestion();
+    await w.say(`${CLABE} Juan Pérez`);
+    w.api.cancelSale
+      .mockRejectedValueOnce(
+        new ChatbotApiError(
+          'x',
+          422,
+          { error: 'CASHIER_NOT_FOUND' },
+          'CASHIER_NOT_FOUND',
+        ),
+      )
+      .mockResolvedValueOnce(canceled());
+    await w.say('sí');
+    expect(sentDto(w, 2)).toEqual({
+      reason: 'CUSTOMER_REQUEST',
+      customer: { phoneCountryCode: '52', phone: '5512349901' },
+      idempotencyKey: KEY,
+      refundDestination: {
+        type: 'BANK_TRANSFER',
+        clabe: CLABE,
+        holderName: 'Juan Pérez',
+      },
+    });
+  });
+
+  it('the CLABE never appears in a log line or a reply', async () => {
+    const { w } = await toAccountQuestion();
+    const turns = [
+      await w.say(`${BAD_CHECK} Juan Pérez`),
+      await w.say(`${CLABE} Juan Pérez`),
+    ];
+    w.api.cancelSale.mockRejectedValueOnce(
+      new ChatbotApiError(
+        'x',
+        422,
+        { error: 'CLABE_INVALID' },
+        'CLABE_INVALID',
+      ),
+    );
+    turns.push(await w.say('sí'));
+    turns.push(await w.say(`${CLABE} Juan Pérez`));
+    turns.push(await w.say('sí'));
+    const everything = [...logs, ...turns.map((t) => JSON.stringify(t))].join(
+      '\n',
+    );
+    for (const secret of [CLABE, BAD_CHECK, '0121800000000012'])
+      expect(everything).not.toContain(secret);
+  });
+
+  it('unpaid cancel is unchanged: one POST without refundDestination, no account question', async () => {
+    const w = world();
+    await w.ask('cancela mi pedido');
+    expect(replyOf(await w.say('sí'))).toBe(
+      'Listo, cancelé su pedido *A-202612-000046*.',
+    );
+    expect(w.api.cancelSale).toHaveBeenCalledTimes(1);
+    expect(sentDto(w, 0)).not.toHaveProperty('refundDestination');
+    expect(w.service.hasRefundStep(SENDER)).toBe(false);
   });
 });

@@ -467,6 +467,7 @@ describe('sale.cancel_approved / _rejected / _still_pending: parser (T19e)', () 
         refundPendingCents: 89800,
         deductions: [],
         customerReason: null,
+        clabeLast4: null,
       },
     });
     expect(
@@ -737,5 +738,188 @@ describe('cancel decision notices (T19e)', () => {
       localState: 'STALE',
       decision: 'UNKNOWN_TYPE',
     });
+  });
+});
+
+const MASKED = {
+  type: 'BANK_TRANSFER',
+  holderName: 'Juan Pérez López',
+  bankName: 'BBVA MEXICO',
+  clabeLast4: '1234',
+};
+
+const settledWire = (
+  deliveryId: string,
+  payloadPatch: Record<string, unknown> = {},
+  patch: Record<string, unknown> = {},
+) => ({
+  cursor: `00000000${deliveryId.padStart(4, '0')}`,
+  deliveryId,
+  type: 'refund.settled',
+  requestId: null,
+  saleId: SALE,
+  conversationRef: REF,
+  notBefore: null,
+  expiresAt: null,
+  payload: {
+    saleId: SALE,
+    folio: FOLIO,
+    branchName: 'Centro',
+    customerFirstName: 'Rosa',
+    phoneCountryCode: '52',
+    phone: '5550001111',
+    conversationRef: REF,
+    refundId: 'cmw1',
+    amountCents: 79900,
+    method: 'BANK_TRANSFER',
+    reference: 'SPEI 0012345678',
+    settledAt: '2026-12-11T16:30:00.000Z',
+    destination: MASKED,
+    settlements: [
+      {
+        amountCents: 79900,
+        method: 'BANK_TRANSFER',
+        reference: 'SPEI 0012345678',
+        settledAt: '2026-12-11T16:30:00.000Z',
+      },
+    ],
+    ...payloadPatch,
+  },
+  ...patch,
+});
+
+describe('refund.settled (T19f; contract §7.5)', () => {
+  const logged: string[] = [];
+  beforeEach(() => {
+    logged.length = 0;
+    for (const method of ['log', 'warn', 'error', 'debug', 'verbose'] as const)
+      jest
+        .spyOn(Logger.prototype, method)
+        .mockImplementation((message: unknown) => {
+          logged.push(String(message));
+        });
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  it('parses as a typed sale item: amount and the masked account only (no holder, no phone kept)', () => {
+    expect(parseFeedItem(settledWire('1'))).toEqual({
+      type: 'refund.settled',
+      cursor: '000000000001',
+      deliveryId: '1',
+      requestId: null,
+      saleId: SALE,
+      conversationRef: REF,
+      notBefore: null,
+      expiresAt: null,
+      payload: {
+        saleId: SALE,
+        folio: FOLIO,
+        refundId: 'cmw1',
+        amountCents: 79900,
+        clabeLast4: '1234',
+      },
+    });
+  });
+
+  it('a null or non-bank destination has no account; a malformed item is unknown (STALE)', () => {
+    expect(
+      parseFeedItem(settledWire('1', { destination: null })),
+    ).toMatchObject({ payload: { clabeLast4: null } });
+    expect(
+      parseFeedItem(
+        settledWire('2', { destination: { type: 'STORE_CREDIT' } }),
+      ),
+    ).toMatchObject({ payload: { clabeLast4: null } });
+    expect(
+      parseFeedItem(settledWire('3', { amountCents: 'mucho' })),
+    ).toMatchObject({ type: 'unknown', rawType: 'refund.settled' });
+    expect(parseFeedItem(settledWire('4', {}, { saleId: 7 }))).toMatchObject({
+      type: 'unknown',
+    });
+  });
+
+  it('«Listo, el equipo ya le reembolsó $X de su pedido *A-…* a la cuenta terminación 1234.», recorded, ACK PROVIDER_ACCEPTED once', async () => {
+    const h = decisionHarness();
+    await h.service.accept(parsed(settledWire('1')));
+    const text =
+      'Listo, el equipo ya le reembolsó $799.00 de su pedido *A-2612-000031* a la cuenta terminación 1234.';
+    expect(h.texts).toEqual([{ to: SENDER, text }]);
+    expect(h.recorded).toEqual([[SENDER, text]]);
+    expect(h.acks.map((a) => [a.deliveryId, a.body.outcome])).toEqual([
+      ['1', 'PROVIDER_ACCEPTED'],
+    ]);
+    await h.service.accept(parsed(settledWire('1')));
+    expect(h.texts).toHaveLength(1);
+    expect(h.acks).toHaveLength(1);
+    for (const line of logged) {
+      expect(line).not.toContain(SENDER);
+      expect(line).not.toContain('5550001111');
+      expect(line).not.toContain('Juan Pérez');
+    }
+  });
+
+  it('tú pair; without an account (staff cancel without destination) only the amount', async () => {
+    const h = decisionHarness();
+    h.state.style = TU;
+    await h.service.accept(parsed(settledWire('1')));
+    h.state.style = null;
+    await h.service.accept(parsed(settledWire('2', { destination: null })));
+    expect(h.texts.map((m) => m.text)).toEqual([
+      'Listo, el equipo ya te reembolsó $799.00 de tu pedido *A-2612-000031* a la cuenta terminación 1234.',
+      'Listo, el equipo ya le reembolsó $799.00 de su pedido *A-2612-000031*.',
+    ]);
+  });
+
+  it('closed window / HUMAN chat / no conversation: STALE, never deferred', async () => {
+    const h = decisionHarness();
+    h.state.window = false;
+    await h.service.accept(parsed(settledWire('1')));
+    h.state.window = true;
+    h.state.human = true;
+    await h.service.accept(parsed(settledWire('2')));
+    h.state.human = false;
+    await h.service.accept(
+      parsed(
+        settledWire('3', { conversationRef: null }, { conversationRef: null }),
+      ),
+    );
+    expect(h.texts).toEqual([]);
+    expect(h.acks.map((a) => a.body.outcome)).toEqual([
+      'STALE',
+      'STALE',
+      'STALE',
+    ]);
+  });
+
+  it('without a handler (flag off): STALE (UNKNOWN_TYPE), nothing sent', async () => {
+    const h = harness({ withHandler: false });
+    await h.service.accept(parsed(settledWire('1')));
+    expect(h.texts).toEqual([]);
+    await expect(h.store.getDelivery('1')).resolves.toMatchObject({
+      localState: 'STALE',
+      decision: 'UNKNOWN_TYPE',
+    });
+  });
+});
+
+describe('approved notice with the masked account (T19f)', () => {
+  beforeEach(() => {
+    for (const method of ['log', 'warn'] as const)
+      jest.spyOn(Logger.prototype, method).mockImplementation(() => undefined);
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  it('sale.cancel_approved with a BANK_TRANSFER destination names «la cuenta terminación 1234»', async () => {
+    const h = decisionHarness();
+    await h.service.accept(
+      parsed(
+        decisionWire('1', 'sale.cancel_approved', {
+          refund: { ...refund(89800), destination: MASKED },
+        }),
+      ),
+    );
+    expect(h.texts[0].text).toBe(
+      'El equipo aprobó la cancelación de su pedido *A-2612-000031*. El equipo le reembolsa $898.00 a la cuenta terminación 1234; le aviso cuando quede.',
+    );
   });
 });

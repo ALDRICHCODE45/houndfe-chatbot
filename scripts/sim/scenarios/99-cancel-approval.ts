@@ -7,7 +7,8 @@
  *
  * A FRESH customer places a pickup order and pays it (receipt confirmed by
  * the staff) → the branch goes to ALWAYS_APPROVAL → «cancela mi pedido» →
- * «¿Cancelo…? Le reembolsamos hasta $459.00.» → [Sí, cancelar] → «Su
+ * «¿Cancelo…? Le reembolsamos hasta $459.00.» → [Sí, cancelar] → T19f the
+ * refund account (synthetic CLABE, masked read-back, [Sí, es correcta]) → «Su
  * solicitud de cancelación del pedido *A-…* quedó en revisión con el equipo
  * (folio S-…); le aviso por aquí. Si la aprueban, le reembolsamos $…» → the
  * status says it is in review → a second «cancela mi pedido» says «ya está
@@ -66,7 +67,7 @@ export default defineScenario({
     {
       expect: {
         regex:
-          '/El equipo aprobó la cancelación de (su|tu) pedido \\*A-\\d{6}-\\d{6}\\*\\. El equipo (le|te) reembolsa \\$[\\d,]+\\.\\d{2}(?: \\(se descontó[^)]*\\))?; (le|te) aviso cuando quede\\./',
+          '/El equipo aprobó la cancelación de (su|tu) pedido \\*A-\\d{6}-\\d{6}\\*\\. El equipo (le|te) reembolsa \\$[\\d,]+\\.\\d{2}(?: \\(se descontó[^)]*\\))? a la cuenta terminación 1234; (le|te) aviso cuando quede\\./',
       },
     },
     {

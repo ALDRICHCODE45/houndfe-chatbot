@@ -51,8 +51,20 @@ const percentText = (percent: number): string =>
 export function saleRefundLine(
   cents: number,
   deductions: readonly RefundDeduction[] = [],
+  clabeLast4: string | null = null,
 ): string {
-  return `El equipo le reembolsa ${money(cents)}${deductionNote(deductions, 'applied')}; le aviso cuando quede.`;
+  return `El equipo le reembolsa ${money(cents)}${deductionNote(deductions, 'applied')}${accountPart(clabeLast4)}; le aviso cuando quede.`;
+}
+
+/**
+ * T19f (contract §4.3): the masked refund account — « a la cuenta
+ * terminación 1234» — or `''` without one. Only the last four digits are
+ * ever shown (the backend's `clabeLast4`, or the captured CLABE's).
+ */
+export function accountPart(clabeLast4: string | null | undefined): string {
+  return typeof clabeLast4 === 'string' && /^\d{4}$/.test(clabeLast4)
+    ? ` a la cuenta terminación ${clabeLast4}`
+    : '';
 }
 
 /**
@@ -83,10 +95,11 @@ export function saleCanceledReply(
   folio: string | null,
   refundPendingCents: number,
   deductions: readonly RefundDeduction[] = [],
+  clabeLast4: string | null = null,
 ): string {
   const done = `Listo, cancelé su pedido${folioPart(folio)}.`;
   return refundPendingCents > 0
-    ? `${done} ${saleRefundLine(refundPendingCents, deductions)}`
+    ? `${done} ${saleRefundLine(refundPendingCents, deductions, clabeLast4)}`
     : done;
 }
 
@@ -105,6 +118,8 @@ export function saleCancelPendingReply(input: {
   requestFolio: string | null;
   expectedNetCents: number | null;
   deductions: readonly RefundDeduction[];
+  /** T19f: the masked refund account (last four digits). */
+  clabeLast4?: string | null;
 }): string {
   const request =
     input.requestFolio === null || input.requestFolio.trim() === ''
@@ -112,7 +127,7 @@ export function saleCancelPendingReply(input: {
       : ` (folio ${input.requestFolio})`;
   const lead = `Su solicitud de cancelación del pedido${folioPart(input.folio)} quedó en revisión con el equipo${request}; le aviso por aquí.`;
   return input.expectedNetCents !== null && input.expectedNetCents > 0
-    ? `${lead} Si la aprueban, le reembolsamos ${money(input.expectedNetCents)}${deductionNote(input.deductions, 'expected')}.`
+    ? `${lead} Si la aprueban, le reembolsamos ${money(input.expectedNetCents)}${deductionNote(input.deductions, 'expected')}${accountPart(input.clabeLast4)}.`
     : lead;
 }
 
@@ -121,11 +136,75 @@ export function saleCancelApprovedNotice(
   folio: string | null,
   refundPendingCents: number | null,
   deductions: readonly RefundDeduction[],
+  clabeLast4: string | null = null,
 ): string {
   const lead = `El equipo aprobó la cancelación de su pedido${folioPart(folio)}.`;
   return refundPendingCents !== null && refundPendingCents > 0
-    ? `${lead} ${saleRefundLine(refundPendingCents, deductions)}`
+    ? `${lead} ${saleRefundLine(refundPendingCents, deductions, clabeLast4)}`
     : lead;
+}
+
+// ------------------------------------------------ T19f: refund account
+
+/**
+ * natural-language T19f (S23; contract §4.3, T3): the refund account of a
+ * paid cancel, captured deterministically (never by the model). Today the
+ * only destination is BANK_TRANSFER (CLABE + holder); STORE_CREDIT plugs in
+ * as a choice step before this question once the backend offers it (T4).
+ */
+export const REFUND_ACCOUNT_ASK =
+  'Para el reembolso necesito una cuenta: mándeme la CLABE (18 dígitos) y el nombre del titular.';
+/** A valid CLABE arrived without the holder. */
+export const REFUND_HOLDER_ASK = 'Gracias. ¿A nombre de quién está la cuenta?';
+/** The holder arrived without the CLABE. */
+export const REFUND_CLABE_ASK = 'Gracias. Ahora mándeme la CLABE (18 dígitos).';
+/** A number that is not 18 digits (card, account, typo). */
+export const REFUND_CLABE_BAD_LENGTH =
+  'La CLABE tiene 18 dígitos (no es el número de tarjeta ni de cuenta). Revísela y mándemela otra vez.';
+/** 18 digits with a wrong check digit (local), or 422 CLABE_INVALID. */
+export const REFUND_CLABE_BAD_CHECK =
+  'Esa CLABE no es válida. Revise los 18 dígitos y mándemela otra vez.';
+/** «déjeme buscarla», «un momento»: the question stays open. */
+export const REFUND_ACCOUNT_WAIT =
+  'Claro, aquí espero la CLABE (18 dígitos) y el nombre del titular.';
+/** [Corregir] / «no» to the confirmation: the account is asked again. */
+export const REFUND_ACCOUNT_FIX =
+  'Va, mándeme otra vez la CLABE (18 dígitos) y el nombre del titular.';
+/** [Sí, es correcta] after the account was dropped (expiry, restart). */
+export const REFUND_ACCOUNT_EXPIRED = `Por seguridad ya no tengo la cuenta que me mandó. ${REFUND_ACCOUNT_ASK}`;
+/** An account-like number with no account question open: not kept. */
+export const REFUND_ACCOUNT_NOT_KEPT =
+  'Por seguridad no guardé ese número de cuenta. Si quiere cancelar un pedido pagado, dígame cuál y ahí le pido la cuenta.';
+
+/** The masked account read back: «terminación 1234, a nombre de X». */
+export function refundAccountConfirm(
+  clabeLast4: string,
+  holderName: string,
+): string {
+  return `La cuenta para su reembolso es la CLABE con terminación ${clabeLast4}, a nombre de ${holderName}. ¿Es correcta?`;
+}
+
+/** Short body of the [Sí, es correcta] [Corregir] buttons. */
+export function refundAccountPrompt(clabeLast4: string): string {
+  return `¿La cuenta terminación ${clabeLast4} es correcta?`;
+}
+
+/**
+ * T19f feed `refund.settled` (contract §7.5, T3): the team paid the whole
+ * refund — «Listo, el equipo ya le reembolsó $X de su pedido *A-…* a la
+ * cuenta terminación 1234.» (no account part when the destination is
+ * unknown or not a bank account).
+ */
+export function refundSettledNotice(
+  folio: string | null,
+  amountCents: number,
+  clabeLast4: string | null,
+): string {
+  const order =
+    folio === null || folio.trim() === ''
+      ? 'de su pedido'
+      : `de su pedido ${bold(folio)}`;
+  return `Listo, el equipo ya le reembolsó ${money(amountCents)} ${order}${accountPart(clabeLast4)}.`;
 }
 
 /**

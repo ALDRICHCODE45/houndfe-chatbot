@@ -36,6 +36,8 @@ import {
   newestOutboundId,
 } from './minimal-sale-cancel.service';
 import { InMemoryLastOutboundRegistry } from '../../whatsapp/infrastructure/in-memory-last-outbound.registry';
+import { Logger } from '@nestjs/common';
+import { ChatbotApiError } from '../../chatbot-api/domain/errors';
 
 /**
  * natural-language T19b (S23) through the real customer turn: with
@@ -384,6 +386,7 @@ function setup(
     transcript,
     lastOutboundId,
     confirmHandle,
+    sessionStore,
   };
 }
 
@@ -933,5 +936,191 @@ describe('withdrawMyCancelRequest guard (T19e)', () => {
     ]);
     expect(h.seen).toHaveLength(1);
     expect(h.api.cancelHumanRequest).not.toHaveBeenCalled();
+  });
+});
+
+describe('refund account through the customer turn (T19f)', () => {
+  /** Synthetic CLABE (bank 012, zeros + 1234) with a valid check digit. */
+  const CLABE = '012180000000001234';
+  let logs: string[];
+  beforeEach(() => {
+    logs = [];
+    const capture = (...args: unknown[]) => {
+      logs.push(args.map((a) => String(a)).join(' '));
+    };
+    for (const level of ['log', 'warn', 'error', 'debug', 'verbose'] as const)
+      jest.spyOn(Logger.prototype, level).mockImplementation(capture);
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  const PAID = {
+    paidCents: 45900,
+    debtCents: 0,
+    paymentState: 'PAID' as const,
+  };
+  async function toAccountQuestion(options: { flag?: boolean } = {}) {
+    const h = setup({ history: [placedOrder(PAID)], ...options });
+    h.api.cancelSale.mockImplementationOnce(() =>
+      Promise.reject(
+        new ChatbotApiError(
+          'x',
+          422,
+          { error: 'REFUND_DESTINATION_REQUIRED' },
+          'REFUND_DESTINATION_REQUIRED',
+        ),
+      ),
+    );
+    const asked = await h.turn('cancela mi pedido A-202612-000046');
+    const accountAsk = await h.turn(
+      'SÍ',
+      [say('Inventado')],
+      buttons(asked)[0].id,
+    );
+    return { h, accountAsk };
+  }
+
+  const everythingOf = (h: ReturnType<typeof setup>): string =>
+    JSON.stringify({
+      model: h.seen,
+      session: h.sessionStore.read(SENDER),
+      logs,
+    });
+
+  it('paid: yes → account question; CLABE + holder → masked read-back; the tap cancels with BANK_TRANSFER; the CLABE never reaches the model, the session or a log', async () => {
+    const { h, accountAsk } = await toAccountQuestion();
+    expect(reply(accountAsk)).toBe(
+      'Para el reembolso necesito una cuenta: mándeme la CLABE (18 dígitos) y el nombre del titular.',
+    );
+    const readBack = await h.turn(
+      `mi clabe es ${CLABE} a nombre de Juan Pérez`,
+    );
+    expect(reply(readBack)).toBe(
+      'La cuenta para su reembolso es la CLABE con terminación 1234, a nombre de Juan Pérez. ¿Es correcta?',
+    );
+    expect(buttons(readBack).map((b) => b.title)).toEqual([
+      'Sí, es correcta',
+      'Corregir',
+    ]);
+    (h.api.cancelSale as jest.Mock).mockImplementationOnce(() =>
+      Promise.resolve({
+        outcome: 'CANCELED',
+        saleId: SALE,
+        folio: 'A-202612-000046',
+        status: 'CANCELED',
+        canceledAt: '2026-12-10T18:00:05.000Z',
+        canceledVia: 'BOT',
+        refundedCents: 45900,
+        restockedItems: [],
+        refund: {
+          refundId: 'r',
+          paidCents: 45900,
+          deductions: [],
+          netCents: 45900,
+          refundPendingCents: 45900,
+          destination: {
+            type: 'BANK_TRANSFER',
+            holderName: 'Juan Pérez',
+            bankName: 'BBVA MEXICO',
+            clabeLast4: '1234',
+          },
+        },
+      }),
+    );
+    const done = await h.turn(
+      'SÍ',
+      [say('Inventado')],
+      buttons(readBack)[0].id,
+    );
+    expect(reply(done)).toBe(
+      'Listo, cancelé su pedido *A-202612-000046*. El equipo le reembolsa $459.00 a la cuenta terminación 1234; le aviso cuando quede.',
+    );
+    expect(h.api.cancelSale).toHaveBeenLastCalledWith(
+      SALE,
+      expect.objectContaining({
+        refundDestination: {
+          type: 'BANK_TRANSFER',
+          clabe: CLABE,
+          holderName: 'Juan Pérez',
+        },
+      }),
+    );
+    expect(h.seen).toHaveLength(0);
+    const session = JSON.stringify(h.sessionStore.read(SENDER));
+    expect(session).toContain('[CLABE capturada]');
+    expect(everythingOf(h)).not.toContain(CLABE);
+  });
+
+  it('tú customer: the account copy in tú', async () => {
+    const h = setup({ history: [placedOrder(PAID)] });
+    h.api.cancelSale.mockImplementationOnce(() =>
+      Promise.reject(
+        new ChatbotApiError(
+          'x',
+          422,
+          { error: 'REFUND_DESTINATION_REQUIRED' },
+          'REFUND_DESTINATION_REQUIRED',
+        ),
+      ),
+    );
+    await h.turn('oye, cancela mi pedido porfa');
+    expect(reply(await h.turn('sí'))).toBe(
+      'Para el reembolso necesito una cuenta: mándame la CLABE (18 dígitos) y el nombre del titular.',
+    );
+    expect(reply(await h.turn(`${CLABE} Juan Pérez`))).toBe(
+      'La cuenta para tu reembolso es la CLABE con terminación 1234, a nombre de Juan Pérez. ¿Es correcta?',
+    );
+  });
+
+  it('a later model turn never sees the CLABE (the earlier message is a placeholder)', async () => {
+    const { h } = await toAccountQuestion();
+    await h.turn(`${CLABE} Juan Pérez`);
+    await h.turn('¿a qué hora abren mañana?', [say('Abrimos a las 9.')]);
+    expect(h.seen).toHaveLength(1);
+    expect(JSON.stringify(h.seen)).toContain('[CLABE capturada]');
+    expect(everythingOf(h)).not.toContain(CLABE);
+    expect(h.api.cancelSale).toHaveBeenCalledTimes(1);
+  });
+
+  it('an account number with no account question open: not kept, not sent to the model', async () => {
+    const h = setup();
+    const decision = await h.turn(`te paso mi clabe ${CLABE} Juan Pérez`, [
+      say('Inventado'),
+    ]);
+    expect(reply(decision)).toBe(
+      'Por seguridad no guardé ese número de cuenta. Si quiere cancelar un pedido pagado, dígame cuál y ahí le pido la cuenta.',
+    );
+    expect(h.seen).toHaveLength(0);
+    expect(everythingOf(h)).not.toContain(CLABE);
+    expect(h.api.cancelSale).not.toHaveBeenCalled();
+  });
+
+  it('a long number that is not a refund account (payment reference): the turn routes on, the model sees «[número omitido]» only', async () => {
+    const h = setup();
+    const REF = '0012 3456 7890 1234 567';
+    await h.turn(`ya pagué, referencia ${REF}`, [
+      say('Gracias, lo revisamos.'),
+    ]);
+    expect(h.seen).toHaveLength(1);
+    const model = JSON.stringify(h.seen);
+    expect(model).toContain('ya pagué, referencia [número omitido]');
+    expect(model.replace(/\D/g, '')).not.toContain('00123456789012');
+    expect(JSON.stringify(h.sessionStore.read(SENDER))).not.toContain(REF);
+  });
+
+  it('flag off: an account number reaches the model as before (no capture, no redaction)', async () => {
+    const h = setup({ flag: false });
+    await h.turn(`te paso mi clabe ${CLABE}`, [say('Gracias.')]);
+    expect(h.seen).toHaveLength(1);
+    expect(JSON.stringify(h.sessionStore.read(SENDER))).not.toContain(
+      '[CLABE capturada]',
+    );
+  });
+
+  it('unpaid order through the turn is unchanged (no account question)', async () => {
+    const h = setup();
+    const asked = await h.turn('cancela mi pedido A-202612-000046');
+    const done = await h.turn('SÍ', [say('Inventado')], buttons(asked)[0].id);
+    expect(reply(done)).toBe('Listo, cancelé su pedido *A-202612-000046*.');
+    expect(h.api.cancelSale).toHaveBeenCalledTimes(1);
   });
 });

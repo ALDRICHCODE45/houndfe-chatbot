@@ -7,10 +7,12 @@ import type {
 import type { CancelHumanRequestResult } from '../../chatbot-api/domain/dtos/human-requests.dto';
 import {
   isCancelPendingApproval,
+  maskedClabeLast4,
   readRefundDeductions,
   type CancelSaleInput,
   type CancelSaleResponse,
   type OrderHistoryResponse,
+  type RefundDestinationInput,
 } from '../../chatbot-api/domain/dtos/sales.dto';
 import { ChatbotApiError } from '../../chatbot-api/domain/errors';
 import {
@@ -22,13 +24,25 @@ import { parseMexicanWhatsAppPhone } from '../../sale-flow/domain/mexican-whatsa
 import { classifyConfirmationReply } from '../domain/confirmation-reply';
 import {
   parseInteractiveReplyId,
+  refundAccountButtons,
   saleCancelButtons,
   saleCancelPick,
   type CustomerReplyInteractive,
 } from '../domain/customer-reply';
+import { clabeLast4, readRefundAccount } from '../domain/refund-account';
 import { hasCancellationInReview, isOpenOrder } from '../domain/customer-state';
 import { referencedOrder } from '../domain/order-payment';
 import {
+  REFUND_ACCOUNT_ASK,
+  REFUND_ACCOUNT_EXPIRED,
+  REFUND_ACCOUNT_FIX,
+  REFUND_ACCOUNT_WAIT,
+  REFUND_CLABE_ASK,
+  REFUND_CLABE_BAD_CHECK,
+  REFUND_CLABE_BAD_LENGTH,
+  REFUND_HOLDER_ASK,
+  refundAccountConfirm,
+  refundAccountPrompt,
   SALE_CANCEL_FAILED_REPLY,
   SALE_CANCEL_HISTORY_FAILED_REPLY,
   SALE_CANCEL_NOT_FOUND_REPLY,
@@ -83,6 +97,11 @@ export interface MinimalSaleCancelDeps {
   /** Test seams. */
   readonly clock?: () => number;
   readonly newAttemptId?: () => string;
+  /**
+   * T19f: runs `fn` after `ms` (the refund account's wipe at its expiry);
+   * returns a cancel. Default: an unref'd `setTimeout`.
+   */
+  readonly schedule?: (fn: () => void, ms: number) => () => void;
 }
 
 export type MinimalSaleCancelTurn =
@@ -97,12 +116,32 @@ export type MinimalSaleCancelTurn =
        *  with the provider ids Meta accepted for it. Until then (and without
        *  ids) a typed reply cannot answer it. */
       readonly onSent?: (providerMessageIds?: readonly string[]) => void;
+      /** T19f: customer-typed values (the holder's name) the caller puts
+       *  into `reply` AFTER styling it (never restyled): slot → value. */
+      readonly slots?: Readonly<Record<string, string>>;
     }
   /** A tapped button that no longer answers anything. */
   | { readonly kind: 'stale' };
 
 /** How long the question (or the pick) waits for its answer. */
 export const SALE_CANCEL_PENDING_TTL_MS = 5 * 60 * 1000;
+/**
+ * T19f: how long the refund-account step (and the CLABE it holds, in this
+ * process's memory only) lives after the bot's last message about it. The
+ * customer may need a few minutes to find the CLABE.
+ */
+export const SALE_CANCEL_REFUND_TTL_MS = 10 * 60 * 1000;
+/** T19f: where the holder's name goes in a reply (filled after styling). */
+export const HOLDER_SLOT = '\u0000HOLDER\u0000';
+/**
+ * T19f (contract §4.3): the refund destinations the bot can offer. Today
+ * only BANK_TRANSFER (STORE_CREDIT is 422 until backend T4), so the choice
+ * step is skipped and the account question is asked directly; with T4 a
+ * choice step goes before it when this lists more than one.
+ */
+const REFUND_DESTINATIONS: ReadonlyArray<RefundDestinationInput['type']> = [
+  'BANK_TRANSFER',
+];
 const PICK_MAX = 10;
 const REASON = 'CUSTOMER_REQUEST' as const;
 /** The team request's question when the customer's words are a bare tap. */
@@ -124,7 +163,38 @@ type Pending =
       readonly reply: string;
       readonly expiresAt: number;
       readonly sentIds?: readonly string[];
+    }
+  /**
+   * T19f: the refund account of a paid cancel the backend refused without
+   * one (422 REFUND_DESTINATION_REQUIRED). `ask`: waiting for the CLABE and
+   * the holder (either may already be here); `confirm`: both read back
+   * masked, waiting for [Sí, es correcta]. The CLABE lives ONLY here (this
+   * process's memory), never logged, wiped at `expiresAt` by a timer and
+   * whenever the step ends (POST, dismiss, another flow).
+   */
+  | {
+      readonly kind: 'refund';
+      readonly stage: 'ask' | 'confirm';
+      readonly saleId: string;
+      readonly folio: string | null;
+      readonly attempt: string;
+      readonly clabe: string | null;
+      readonly holderName: string | null;
+      readonly expiresAt: number;
+      readonly sentIds?: readonly string[];
     };
+
+type CancelTarget = {
+  readonly saleId: string;
+  readonly attempt: string;
+  readonly folio: string | null;
+};
+
+/** «déjeme buscarla», «un momento», «ahorita se la mando». */
+const ACCOUNT_WAIT =
+  /\b(?:esp[e]r(?:e|a|ame|eme)|un\s+(?:momento|segundo)|ahorita|d[e]j(?:e|a)me\s+(?:buscar\w*|ver\w*|checar\w*|revisar\w*)|la\s+busco|(?:ya|ahora|ahorita)\s+(?:se\s+|te\s+)?la\s+(?:mando|paso|envio))\b/;
+/** «no tengo clabe», «no tengo cuenta (de banco)». */
+const NO_ACCOUNT = /\bno\s+tengo\s+(?:clabe|cuenta|tarjeta)\b/;
 
 /** «cancela», «cancélalo», «sí, cancélalo»: a yes to the question (never a
  *  question itself: «¿cancelar?» is not a yes — T19c). */
@@ -169,20 +239,35 @@ export class MinimalSaleCancelService {
   private readonly clock: () => number;
   private readonly newAttemptId: () => string;
   private readonly pending = new Map<string, Pending>();
+  /** T19f: the wipe timer of each sender's refund step. */
+  private readonly wipes = new Map<string, () => void>();
+  private readonly schedule: (fn: () => void, ms: number) => () => void;
 
   constructor(private readonly deps: MinimalSaleCancelDeps) {
     this.clock = deps.clock ?? (() => Date.now());
     this.newAttemptId =
       deps.newAttemptId ?? (() => randomUUID().replace(/-/g, '').slice(0, 16));
+    this.schedule =
+      deps.schedule ??
+      ((fn, ms) => {
+        const timer = setTimeout(fn, ms);
+        timer.unref?.();
+        return () => clearTimeout(timer);
+      });
   }
 
   hasPendingQuestion(senderId: string): boolean {
     return this.livePending(senderId) !== null;
   }
 
+  /** T19f: the refund-account step is open (its replies are ours first). */
+  hasRefundStep(senderId: string): boolean {
+    return this.livePending(senderId)?.kind === 'refund';
+  }
+
   /** Forget the question (another flow asked something newer). */
   dismiss(senderId: string): void {
-    this.pending.delete(senderId);
+    this.drop(senderId);
   }
 
   /**
@@ -201,8 +286,14 @@ export class MinimalSaleCancelService {
     if (input.interactiveReplyId !== undefined) {
       const intent = parseInteractiveReplyId(input.interactiveReplyId);
       // Another button is another message: it spends the question.
-      this.pending.delete(senderId);
+      this.drop(senderId);
       if (intent?.kind !== 'sale_cancel') return null;
+      if (intent.action === 'account_ok' || intent.action === 'account_fix')
+        return this.answerAccountTap(senderId, phone, pending, {
+          action: intent.action,
+          saleId: intent.reference,
+          attempt: intent.attempt ?? '',
+        });
       if (intent.action === 'no')
         return this.reply(
           saleCancelKeptReply(
@@ -244,6 +335,9 @@ export class MinimalSaleCancelService {
       });
     }
     if (pending === null) return null;
+    // T19f: the refund account (CLABE + holder), read without the model.
+    if (pending.kind === 'refund')
+      return this.answerAccount(senderId, phone, pending, input.text);
     // Spent before any await, so a double yes cancels once.
     this.pending.delete(senderId);
     // T19d (B2): a typed reply answers the question only while it is still
@@ -288,7 +382,7 @@ export class MinimalSaleCancelService {
     const phone = parseMexicanWhatsAppPhone(senderId);
     if (phone === null) return 'none';
     // A new request replaces any older question.
-    this.pending.delete(senderId);
+    this.drop(senderId);
     const history = await this.history(phone);
     if (history === null) return this.reply(SALE_CANCEL_HISTORY_FAILED_REPLY);
     const named = input.folio ?? saleFolioIn(input.text);
@@ -330,7 +424,7 @@ export class MinimalSaleCancelService {
     if (history === null) return 'none';
     const inReview = history.filter(hasCancellationInReview);
     if (inReview.length === 0) return 'none';
-    this.pending.delete(senderId);
+    this.drop(senderId);
     const named = input.folio ?? saleFolioIn(input.text);
     const chosen =
       named !== null
@@ -409,6 +503,213 @@ export class MinimalSaleCancelService {
     };
   }
 
+  /** Forget the sender's question; a refund step's CLABE goes with it. */
+  private drop(senderId: string): void {
+    this.pending.delete(senderId);
+    this.wipes.get(senderId)?.();
+    this.wipes.delete(senderId);
+  }
+
+  /** T19f: open (or refresh) the refund step; its wipe timer restarts. */
+  private setRefund(
+    senderId: string,
+    step: Omit<Extract<Pending, { kind: 'refund' }>, 'kind' | 'expiresAt'>,
+  ): Extract<Pending, { kind: 'refund' }> {
+    this.drop(senderId);
+    const pending: Extract<Pending, { kind: 'refund' }> = {
+      kind: 'refund',
+      ...step,
+      expiresAt: this.clock() + SALE_CANCEL_REFUND_TTL_MS,
+    };
+    this.pending.set(senderId, pending);
+    this.wipes.set(
+      senderId,
+      this.schedule(() => {
+        if (this.pending.get(senderId) === pending)
+          this.pending.delete(senderId);
+        this.wipes.delete(senderId);
+      }, SALE_CANCEL_REFUND_TTL_MS),
+    );
+    return pending;
+  }
+
+  /**
+   * T19f: ask for the refund account (CLABE + holder). With one destination
+   * (today) the choice step is skipped; `lead` is the account question or
+   * its variant (fix, expired, invalid CLABE).
+   */
+  private askAccount(
+    senderId: string,
+    target: CancelTarget,
+    lead: string = REFUND_ACCOUNT_ASK,
+  ): MinimalSaleCancelTurn {
+    if (REFUND_DESTINATIONS.length !== 1)
+      this.logger.warn('sale cancel refund: destination choice not built yet');
+    const asked = this.setRefund(senderId, {
+      stage: 'ask',
+      saleId: target.saleId,
+      folio: target.folio,
+      attempt: target.attempt,
+      clabe: null,
+      holderName: null,
+    });
+    return { kind: 'reply', reply: lead, onSent: this.armFor(senderId, asked) };
+  }
+
+  /** T19f: a typed message while the refund step is open. */
+  private async answerAccount(
+    senderId: string,
+    phone: Phone,
+    pending: Extract<Pending, { kind: 'refund' }>,
+    text: string,
+  ): Promise<MinimalSaleCancelTurn | null> {
+    const read = readRefundAccount(text);
+    const folded = fold(text);
+    if (read.clabe === null && read.holderName === null) {
+      if (pending.stage === 'confirm') {
+        const verdict = classifyConfirmationReply(text);
+        if (verdict === 'decline') {
+          this.logger.log('sale cancel refund: account rejected, asked again');
+          return this.askAccount(senderId, pending, REFUND_ACCOUNT_FIX);
+        }
+        this.drop(senderId);
+        if (verdict !== 'accept') return null;
+        // T19d (B2): a typed yes only while the read-back is the last
+        // message sent; anything after it asked something else.
+        if (!(await this.stillLastOutbound(senderId, pending))) return null;
+        return this.cancel(senderId, phone, pending, {
+          type: 'BANK_TRANSFER',
+          clabe: pending.clabe!,
+          holderName: pending.holderName!,
+        });
+      }
+      if (NO_ACCOUNT.test(folded)) {
+        this.drop(senderId);
+        return this.toTeam(
+          senderId,
+          CANCEL_ASK,
+          pending.folio,
+          'REFUND_REVIEW',
+        );
+      }
+      const verdict = /cancel/.test(folded)
+        ? null
+        : classifyConfirmationReply(text);
+      if (verdict === 'decline') {
+        this.drop(senderId);
+        this.logger.log('sale cancel refund: customer kept the order');
+        return this.reply(saleCancelKeptReply(pending.folio));
+      }
+      if (verdict === 'accept' || ACCOUNT_WAIT.test(folded)) {
+        const waiting = this.setRefund(senderId, { ...pending, stage: 'ask' });
+        return {
+          kind: 'reply',
+          reply: REFUND_ACCOUNT_WAIT,
+          onSent: this.armFor(senderId, waiting),
+        };
+      }
+      this.drop(senderId);
+      this.logger.log('sale cancel refund: unrelated message, step spent');
+      return null;
+    }
+    const holderName = read.holderName ?? pending.holderName;
+    if (read.clabe !== null && read.clabe.kind !== 'valid') {
+      this.logger.log(`sale cancel refund: clabe ${read.clabe.kind}`);
+      const again = this.setRefund(senderId, {
+        ...pending,
+        stage: 'ask',
+        clabe: null,
+        holderName,
+      });
+      return {
+        kind: 'reply',
+        reply:
+          read.clabe.kind === 'bad_length'
+            ? REFUND_CLABE_BAD_LENGTH
+            : REFUND_CLABE_BAD_CHECK,
+        onSent: this.armFor(senderId, again),
+      };
+    }
+    const clabe = read.clabe?.digits ?? pending.clabe;
+    const complete = clabe !== null && holderName !== null;
+    const next = this.setRefund(senderId, {
+      ...pending,
+      stage: complete ? 'confirm' : 'ask',
+      clabe,
+      holderName,
+    });
+    const onSent = this.armFor(senderId, next);
+    if (!complete)
+      return {
+        kind: 'reply',
+        reply: clabe === null ? REFUND_CLABE_ASK : REFUND_HOLDER_ASK,
+        onSent,
+      };
+    this.logger.log('sale cancel refund: account read back (masked)');
+    const last4 = clabeLast4(clabe);
+    return {
+      kind: 'reply',
+      reply: refundAccountConfirm(last4, HOLDER_SLOT),
+      interactive: refundAccountButtons(
+        next.saleId,
+        next.attempt,
+        refundAccountPrompt(last4),
+      ),
+      onSent,
+      slots: { [HOLDER_SLOT]: holderName },
+    };
+  }
+
+  /** T19f: [Sí, es correcta] / [Corregir] under the read-back. */
+  private async answerAccountTap(
+    senderId: string,
+    phone: Phone,
+    pending: Pending | null,
+    tap: {
+      action: 'account_ok' | 'account_fix';
+      saleId: string;
+      attempt: string;
+    },
+  ): Promise<MinimalSaleCancelTurn> {
+    const live =
+      pending?.kind === 'refund' &&
+      pending.saleId === tap.saleId &&
+      pending.attempt === tap.attempt
+        ? pending
+        : null;
+    let target: CancelTarget = {
+      saleId: tap.saleId,
+      attempt: tap.attempt,
+      folio: live?.folio ?? null,
+    };
+    if (tap.action === 'account_fix')
+      return this.askAccount(senderId, target, REFUND_ACCOUNT_FIX);
+    if (
+      live !== null &&
+      live.stage === 'confirm' &&
+      live.clabe !== null &&
+      live.holderName !== null
+    )
+      return this.cancel(senderId, phone, live, {
+        type: 'BANK_TRANSFER',
+        clabe: live.clabe,
+        holderName: live.holderName,
+      });
+    // The account is gone (expired, restart, another flow): nothing is sent.
+    // The order may have changed meanwhile; re-read it before asking again.
+    const history = await this.history(phone);
+    if (history !== null) {
+      const current = history.find((o) => o.saleId === tap.saleId);
+      if (current === undefined)
+        return this.reply(saleAlreadyCanceledReply(null));
+      const explained = this.explain(senderId, CANCEL_ASK, current);
+      if (explained !== null) return explained;
+      target = { ...target, folio: current.folio };
+    }
+    this.logger.log('sale cancel refund: account expired, asked again');
+    return this.askAccount(senderId, target, REFUND_ACCOUNT_EXPIRED);
+  }
+
   /** `onSent` of the question `asked`: binds it to the ids Meta accepted,
    *  only while it is still the sender's open question. */
   private armFor(
@@ -466,7 +767,7 @@ export class MinimalSaleCancelService {
     const pending = this.pending.get(senderId);
     if (pending === undefined) return null;
     if (this.clock() >= pending.expiresAt) {
-      this.pending.delete(senderId);
+      this.drop(senderId);
       return null;
     }
     return pending;
@@ -604,19 +905,27 @@ export class MinimalSaleCancelService {
   private async cancel(
     senderId: string,
     phone: Phone,
-    target: { saleId: string; attempt: string; folio: string | null },
+    target: CancelTarget,
+    /** T19f: the refund account (paid cancel after 422). Local only:
+     *  never logged, gone when this returns. */
+    destination?: RefundDestinationInput,
   ): Promise<MinimalSaleCancelTurn> {
+    // T19f: the step (and its CLABE) ends with this attempt.
+    this.drop(senderId);
     const idempotencyKey = saleCancelIdempotencyKey({
       saleId: target.saleId,
       reason: REASON,
       senderId,
       attemptId: target.attempt,
     });
+    const withDestination =
+      destination === undefined ? {} : { refundDestination: destination };
     const dto: CancelSaleInput = {
       reason: REASON,
       cashierUserId: this.deps.cashierUserId,
       customer: phone,
       idempotencyKey,
+      ...withDestination,
     };
     let response: CancelSaleResponse;
     try {
@@ -624,7 +933,7 @@ export class MinimalSaleCancelService {
     } catch (error) {
       if (codeOf(error) !== 'CASHIER_NOT_FOUND') {
         this.logFailure('cancel', error);
-        return this.failure(senderId, target.folio, error);
+        return this.failure(senderId, target, error, destination !== undefined);
       }
       // T19c (contract §4.9): the configured cashier is not an active
       // member of the branch → the same attempt without it (the backend
@@ -635,12 +944,21 @@ export class MinimalSaleCancelService {
           reason: REASON,
           customer: phone,
           idempotencyKey,
+          ...withDestination,
         });
       } catch (retryError) {
         this.logFailure('cancel', retryError);
-        return this.failure(senderId, target.folio, retryError);
+        return this.failure(
+          senderId,
+          target,
+          retryError,
+          destination !== undefined,
+        );
       }
     }
+    // T19f: the masked account (the backend's last four, else ours).
+    const sentLast4 =
+      destination === undefined ? null : clabeLast4(destination.clabe);
     if (isCancelPendingApproval(response)) {
       this.logger.log('sale cancel: PENDING_APPROVAL');
       // T19e (contract §4.7): the request folio and the expected net after
@@ -653,6 +971,7 @@ export class MinimalSaleCancelService {
           requestFolio: response.requestFolio,
           expectedNetCents: isCount(net) ? net : null,
           deductions: readRefundDeductions(preview?.expectedDeductions),
+          clabeLast4: maskedClabeLast4(preview?.destination) ?? sentLast4,
         }),
       );
     }
@@ -679,6 +998,7 @@ export class MinimalSaleCancelService {
             folio,
             pendingCents,
             readRefundDeductions(refund?.deductions),
+            maskedClabeLast4(refund?.destination) ?? sentLast4,
           ),
       canceledSaleId: target.saleId,
     };
@@ -699,10 +1019,12 @@ export class MinimalSaleCancelService {
 
   private failure(
     senderId: string,
-    folio: string | null,
+    target: CancelTarget,
     error: unknown,
+    sentDestination: boolean,
   ): Promise<MinimalSaleCancelTurn> | MinimalSaleCancelTurn {
     const text = CANCEL_ASK;
+    const { folio } = target;
     switch (codeOf(error)) {
       case 'SALE_NOT_FOUND':
         return this.reply(SALE_CANCEL_NOT_FOUND_REPLY);
@@ -712,8 +1034,15 @@ export class MinimalSaleCancelService {
         return this.toTeam(senderId, text, folio, 'SHIPPED');
       case 'SHIPMENT_ACTIVE':
         return this.toTeam(senderId, text, folio, 'SHIPMENT_ACTIVE');
+      // T19f (contract §4.4-7, T3): a paid cancel needs the refund account:
+      // the same attempt (its key was released by the 422) asks for it.
       case 'REFUND_DESTINATION_REQUIRED':
+        if (sentDestination)
+          return this.toTeam(senderId, text, folio, 'REFUND_REVIEW');
+        this.logger.log('sale cancel refund: account required, asked');
+        return this.askAccount(senderId, target);
       case 'CLABE_INVALID':
+        return this.askAccount(senderId, target, REFUND_CLABE_BAD_CHECK);
       case 'STORE_CREDIT_NOT_AVAILABLE':
         return this.toTeam(senderId, text, folio, 'REFUND_REVIEW');
       default:

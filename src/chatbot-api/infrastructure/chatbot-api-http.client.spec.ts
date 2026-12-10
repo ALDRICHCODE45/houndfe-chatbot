@@ -1258,6 +1258,57 @@ describe('ChatbotApiHttpClient', () => {
       expect(httpService.request).not.toHaveBeenCalled();
     });
 
+    // T19f (contract §4.3, T3): the refund account of a paid cancel.
+    const destination = {
+      type: 'BANK_TRANSFER' as const,
+      clabe: '012180000000001234',
+      holderName: 'Juan Pérez',
+    };
+
+    it('T19f: flag true sends refundDestination BANK_TRANSFER {clabe, holderName}', async () => {
+      httpService.request.mockReturnValue(of(axiosResponse(legacyBody)));
+      await withFlag(true).cancelSale(SALE, {
+        ...v2Input,
+        refundDestination: destination,
+      });
+      expect(sentConfig().data).toEqual({
+        phoneCountryCode: '52',
+        phone: '5512349901',
+        reason: 'CUSTOMER_REQUEST',
+        cashierUserId: CASHIER,
+        refundDestination: destination,
+      });
+    });
+
+    it('T19f: flag off never sends refundDestination (today’s body exactly)', async () => {
+      httpService.request.mockReturnValue(of(axiosResponse(legacyBody)));
+      await withFlag(false).cancelSale(SALE, {
+        ...v2Input,
+        refundDestination: destination,
+      });
+      expect(sentConfig().data).toEqual({
+        reason: 'CUSTOMER_REQUEST',
+        cashierUserId: CASHIER,
+      });
+    });
+
+    it('T19f: a malformed CLABE is refused before HTTP and the error never carries it', async () => {
+      let caught: unknown;
+      try {
+        await withFlag(true).cancelSale(SALE, {
+          ...v2Input,
+          refundDestination: { ...destination, clabe: '01218000000000123X' },
+        });
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeDefined();
+      expect(httpService.request).not.toHaveBeenCalled();
+      expect(String((caught as Error).message)).not.toContain(
+        '01218000000000123',
+      );
+    });
+
     it('flag true without the customer phone: no HTTP, ChatbotApiError CANCEL_CUSTOMER_PHONE_REQUIRED', async () => {
       const noPhone = {
         reason: v2Input.reason,

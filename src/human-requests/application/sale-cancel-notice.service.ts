@@ -2,11 +2,13 @@ import { Logger } from '@nestjs/common';
 import type { ChatbotApiClient } from '../../chatbot-api/domain/chatbot-api.client';
 import { parseMexicanWhatsAppPhone } from '../../sale-flow/domain/mexican-whatsapp-phone';
 import type {
+  RefundSettledItem,
   SaleCancelDecisionItem,
   SaleCanceledByStaffItem,
 } from '../../chatbot-api/domain/dtos/human-requests.dto';
 import type { CustomerStyle } from '../../customer-profile/domain/notice-style';
 import {
+  refundSettledNotice,
   saleCancelApprovedNotice,
   saleCancelRejectedNotice,
   saleCancelStillPendingNotice,
@@ -39,7 +41,9 @@ export interface SaleCancelNoticePorts {
 
 export type SaleCancelFeedItem =
   | SaleCanceledByStaffItem
-  | SaleCancelDecisionItem;
+  | SaleCancelDecisionItem
+  /** T19f: the team paid the refund in full. */
+  | RefundSettledItem;
 
 export interface SaleCancelHandler {
   plan(row: DeliveryRow, item: SaleCancelFeedItem): Promise<LivePlan>;
@@ -128,6 +132,7 @@ export class SaleCancelNoticeService implements SaleCancelHandler {
             item.payload.folio,
             item.payload.refundPendingCents,
             item.payload.deductions,
+            item.payload.clabeLast4,
           ),
           style,
         );
@@ -147,6 +152,15 @@ export class SaleCancelNoticeService implements SaleCancelHandler {
       case 'sale.cancel_still_pending':
         return styleFixedCopy(
           saleCancelStillPendingNotice(item.payload.folio),
+          style,
+        );
+      case 'refund.settled':
+        return styleFixedCopy(
+          refundSettledNotice(
+            item.payload.folio,
+            item.payload.amountCents,
+            item.payload.clabeLast4,
+          ),
           style,
         );
     }

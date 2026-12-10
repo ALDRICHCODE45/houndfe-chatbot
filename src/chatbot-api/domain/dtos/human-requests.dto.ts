@@ -1,7 +1,11 @@
 import type { DeliveryZoneIntakeInput } from './human-decisions-delivery-zone.dto';
 import type { ExpirationIntakeInput } from './human-decisions-expiration.dto';
 import type { RestockIntakeInput } from './human-decisions.dto';
-import { readRefundDeductions, type RefundDeduction } from './sales.dto';
+import {
+  maskedClabeLast4,
+  readRefundDeductions,
+  type RefundDeduction,
+} from './sales.dto';
 import {
   normalizeShippingChargeDecision,
   normalizeShippingChargeIntake,
@@ -752,6 +756,9 @@ export interface SaleCancelDecisionPayload {
   /** rejected: the team's text for the customer (staff wording, shown
    *  verbatim); `null` otherwise. */
   customerReason: string | null;
+  /** T19f approved: `refund.destination.clabeLast4` (BANK_TRANSFER only);
+   *  `null` otherwise. The holder and the bank are not kept. */
+  clabeLast4: string | null;
 }
 
 export type SaleCancelDecisionItem = SaleFeedItemEnvelope & {
@@ -768,6 +775,36 @@ const isSaleCancelDecisionType = (
 export const isSaleCancelDecisionItem = (
   item: FeedItem,
 ): item is SaleCancelDecisionItem => isSaleCancelDecisionType(item.type);
+
+/**
+ * natural-language T19f (backend sale-cancel contract v2 §7.5, T3): the team
+ * paid a bot sale's refund in full (once per refund). Same envelope as the
+ * other sale items; never deferred. Only what the notice needs is kept: the
+ * amount and the masked account's last four digits (no holder, no bank, no
+ * reference, no phone).
+ */
+export const REFUND_SETTLED_TYPE = 'refund.settled';
+
+export interface RefundSettledPayload {
+  saleId: string;
+  folio: string | null;
+  refundId: string | null;
+  /** Total refunded (`netCents` final). */
+  amountCents: number;
+  /** `destination.clabeLast4` when the final destination is a bank
+   *  account; `null` otherwise (none, store credit). */
+  clabeLast4: string | null;
+}
+
+export type RefundSettledItem = SaleFeedItemEnvelope & {
+  type: 'refund.settled';
+  payload: RefundSettledPayload;
+};
+
+/** True for the typed refund.settled items (T19f). */
+export const isRefundSettledItem = (
+  item: FeedItem,
+): item is RefundSettledItem => item.type === REFUND_SETTLED_TYPE;
 
 /** Restock backorder (backend T2, docs/contracts/restock-backorder-bot-contract.md,
  *  "Feed envelope"): every feed type of the `backorder.` family. Items carry
@@ -837,6 +874,7 @@ export type FeedItem =
   | SalePaymentReminderItem
   | SaleCanceledByStaffItem
   | SaleCancelDecisionItem
+  | RefundSettledItem
   | BackorderFeedItem
   | UnknownFeedItem;
 
@@ -1506,6 +1544,17 @@ export function parseFeedItem(item: unknown): FeedItem | null {
   if (isSaleCancelDecisionType(item.type))
     return (
       parseSaleCancelDecisionItem(item, item.cursor, item.deliveryId) ?? {
+        type: 'unknown',
+        rawType: item.type,
+        cursor: item.cursor,
+        deliveryId: item.deliveryId,
+        raw: item,
+      }
+    );
+  // T19f: a malformed refund.settled is ACKed STALE as unknown too.
+  if (item.type === REFUND_SETTLED_TYPE)
+    return (
+      parseRefundSettledItem(item, item.cursor, item.deliveryId) ?? {
         type: 'unknown',
         rawType: item.type,
         cursor: item.cursor,
@@ -2225,6 +2274,55 @@ function parseSaleCancelDecisionItem(
           : null,
       deductions: readRefundDeductions(refund?.deductions),
       customerReason: text(payload.customerReason),
+      clabeLast4: maskedClabeLast4(refund?.destination),
+    },
+  };
+}
+
+/** `refund.settled` (T19f): the sale-item envelope rules; a nullable folio,
+ *  a non-negative integer `amountCents` (required), the destination read
+ *  only for its masked last four. Null (→ unknown) when malformed. */
+function parseRefundSettledItem(
+  item: Record<string, unknown>,
+  cursor: string,
+  deliveryId: string,
+): RefundSettledItem | null {
+  const optional = (value: unknown): value is string | null | undefined =>
+    value === undefined || isNullableString(value);
+  const { payload } = item;
+  if (
+    (item.requestId !== undefined && item.requestId !== null) ||
+    !optional(item.conversationRef) ||
+    !optional(item.notBefore) ||
+    !optional(item.expiresAt) ||
+    !isRecord(payload) ||
+    !optional(payload.conversationRef)
+  )
+    return null;
+  const saleId = item.saleId;
+  if (
+    !isText(saleId) ||
+    (payload.saleId !== undefined && payload.saleId !== saleId) ||
+    !(payload.folio === undefined || isNullableString(payload.folio)) ||
+    !isCount(payload.amountCents)
+  )
+    return null;
+  return {
+    type: 'refund.settled',
+    cursor,
+    deliveryId,
+    requestId: null,
+    saleId,
+    conversationRef:
+      [item.conversationRef, payload.conversationRef].find(isText) ?? null,
+    notBefore: item.notBefore ?? null,
+    expiresAt: item.expiresAt ?? null,
+    payload: {
+      saleId,
+      folio: isText(payload.folio) ? payload.folio : null,
+      refundId: isText(payload.refundId) ? payload.refundId : null,
+      amountCents: payload.amountCents,
+      clabeLast4: maskedClabeLast4(payload.destination),
     },
   };
 }

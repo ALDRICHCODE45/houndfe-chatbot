@@ -987,6 +987,10 @@ export class ChatbotApiHttpClient
           phoneCountryCode: parsed.customer.phoneCountryCode,
           phone: parsed.customer.phone,
           ...legacyBody,
+          // T19f: the refund account of a paid cancel (v2 only).
+          ...(parsed.refundDestination === undefined
+            ? {}
+            : { refundDestination: parsed.refundDestination }),
         },
         ...(parsed.idempotencyKey === undefined
           ? {}

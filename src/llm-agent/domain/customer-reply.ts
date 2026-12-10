@@ -126,7 +126,9 @@ const CART_CLEAR = 'cart_clear';
 const STOCK_PARTIAL = 'stock_partial';
 // natural-language T19b (S23): cancel a placed order. `yes:<saleId>:<attempt>`
 // (the attempt scopes the backend idempotency key), `no:<saleId>`,
-// `pick:<saleId>`.
+// `pick:<saleId>`. T19f: the refund account confirmation
+// `account_ok:<saleId>:<attempt>` / `account_fix:<saleId>:<attempt>` (the
+// account itself is never in an id: it lives only in memory).
 const SALE_CANCEL = 'sale_cancel';
 const SALE_CANCEL_ATTEMPT = /^[A-Za-z0-9]{6,36}$/;
 /** `backend:<id>`, `local:<id>`, `other` («Otra mascota» / «Es otra
@@ -313,7 +315,9 @@ export type InteractiveReplyIntent =
    */
   | {
       kind: 'sale_cancel';
-      action: 'yes' | 'no' | 'pick';
+      /** T19f: `account_ok` / `account_fix` answer «¿Es correcta?» (the
+       *  masked refund account). */
+      action: 'yes' | 'no' | 'pick' | 'account_ok' | 'account_fix';
       reference: string;
       attempt: string | null;
     };
@@ -405,7 +409,11 @@ export function parseInteractiveReplyId(
       const [action, reference, attempt] = parts;
       if (reference === undefined || !BACKORDER_REFERENCE.test(reference))
         return null;
-      if (action === 'yes')
+      if (
+        action === 'yes' ||
+        action === 'account_ok' ||
+        action === 'account_fix'
+      )
         return parts.length === 3 && SALE_CANCEL_ATTEMPT.test(attempt)
           ? { kind: 'sale_cancel', action, reference, attempt }
           : null;
@@ -477,7 +485,9 @@ export function interactiveReplyText(id: unknown, title: unknown): string {
         ? INTERACTIVE_BACKORDER_KEEP_TEXT
         : fallback;
     case 'sale_cancel':
-      if (intent.action === 'yes') return INTERACTIVE_CONFIRM_TEXT;
+      if (intent.action === 'yes' || intent.action === 'account_ok')
+        return INTERACTIVE_CONFIRM_TEXT;
+      if (intent.action === 'account_fix') return fallback;
       return intent.action === 'no'
         ? INTERACTIVE_BACKORDER_KEEP_TEXT
         : fallback;
@@ -730,6 +740,32 @@ export function saleCancelButtons(
       {
         id: `${SALE_CANCEL}:no:${saleId}`,
         title: INTERACTIVE_BACKORDER_KEEP_TEXT,
+      },
+    ],
+    prompt,
+  };
+}
+
+/**
+ * natural-language T19f (S23): «Sí, es correcta» / «Corregir» under the
+ * masked refund account, bound to the sale and the attempt (the account is
+ * never in the id). Same titles in usted and tú.
+ */
+export function refundAccountButtons(
+  saleId: string,
+  attempt: string,
+  prompt: string,
+): CustomerReplyInteractive {
+  return {
+    type: 'buttons',
+    buttons: [
+      {
+        id: `${SALE_CANCEL}:account_ok:${saleId}:${attempt}`,
+        title: 'Sí, es correcta',
+      },
+      {
+        id: `${SALE_CANCEL}:account_fix:${saleId}:${attempt}`,
+        title: 'Corregir',
       },
     ],
     prompt,

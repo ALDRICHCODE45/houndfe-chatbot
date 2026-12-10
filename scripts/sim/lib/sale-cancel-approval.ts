@@ -273,9 +273,54 @@ export function placePaidPickupOrder(state: ApprovalState): Step[] {
 export const PAID_QUESTION =
   '/¿Cancelo (su|tu) pedido \\*A-\\d{6}-\\d{6}\\* \\(\\$459\\.00\\)\\? (Le|Te) reembolsamos hasta \\$459\\.00\\./';
 
-/** The 202 reply: request folio + the expected net (a deduction allowed). */
+/** The 202 reply: request folio + the expected net (a deduction allowed)
+ *  + T19f the masked account. */
 export const IN_REVIEW_REPLY =
-  '/(Su|Tu) solicitud de cancelación del pedido \\*A-\\d{6}-\\d{6}\\* quedó en revisión con el equipo \\(folio S-\\d+\\); (le|te) aviso por aquí\\. Si la aprueban, (le|te) reembolsamos \\$[\\d,]+\\.\\d{2}(?: \\(se descuenta[^)]*\\))?\\./';
+  '/(Su|Tu) solicitud de cancelación del pedido \\*A-\\d{6}-\\d{6}\\* quedó en revisión con el equipo \\(folio S-\\d+\\); (le|te) aviso por aquí\\. Si la aprueban, (le|te) reembolsamos \\$[\\d,]+\\.\\d{2}(?: \\(se descuenta[^)]*\\))? a la cuenta terminación 1234\\./';
+
+/**
+ * natural-language T19f: SYNTHETIC test CLABEs (bank 012, account zeros +
+ * 1234; not a real account): a valid check digit, and the same with a wrong
+ * one. Only «terminación 1234» may ever come back from the bot.
+ */
+export const TEST_CLABE = '012180000000001234';
+export const TEST_CLABE_BAD_CHECK = '012180000000001235';
+export const TEST_HOLDER = 'Carla Prueba Sim';
+
+/** «Para el reembolso necesito una cuenta: mándeme la CLABE…». */
+export const ACCOUNT_ASK =
+  '/Para el reembolso necesito una cuenta: (mándeme|mándame) la CLABE \\(18 dígitos\\) y el nombre del titular\\./';
+
+/**
+ * T19f: the refund-account steps after [Sí, cancelar] on a paid order (the
+ * backend T3 answers 422 REFUND_DESTINATION_REQUIRED to the first POST): an
+ * invalid CLABE is refused locally, the valid one is read back masked and
+ * [Sí, es correcta] POSTs it.
+ */
+export function giveRefundAccount(): Step[] {
+  return [
+    { expect: { regex: ACCOUNT_ASK } },
+    { send: TEST_CLABE_BAD_CHECK },
+    {
+      expect: {
+        regex:
+          '/Esa CLABE no es válida\\. (Revise|Revisa) los 18 dígitos y (mándemela|mándamela) otra vez\\./',
+      },
+    },
+    // Spaces between the digit groups, the holder in a second message.
+    { send: 'mi clabe es 0121 8000 0000 0012 34' },
+    { expect: { regex: '/¿A nombre de quién está la cuenta\\?/' } },
+    { send: `a nombre de ${TEST_HOLDER}` },
+    {
+      expect: {
+        regex: `/La cuenta para (su|tu) reembolso es la CLABE con terminación 1234, a nombre de ${TEST_HOLDER}\\. ¿Es correcta\\?/`,
+        not: '/0121800000/',
+        buttons: ['Sí, es correcta', 'Corregir'],
+      },
+    },
+    { tap: 'Sí, es correcta' },
+  ];
+}
 
 /** Ask to cancel, confirm, get the 202 and check the backend request. */
 export function requestCancelInReview(state: ApprovalState): Step[] {
@@ -289,6 +334,8 @@ export function requestCancelInReview(state: ApprovalState): Step[] {
       },
     },
     { tap: 'Sí, cancelar' },
+    // T19f (backend T3): the refund account before the request is created.
+    ...giveRefundAccount(),
     { expect: { regex: IN_REVIEW_REPLY } },
     {
       run: {

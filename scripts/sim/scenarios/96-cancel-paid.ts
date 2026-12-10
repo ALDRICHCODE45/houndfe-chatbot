@@ -9,9 +9,14 @@
  * DB `receipt_media.backend_receipt_id`, read-only) → staff
  * `confirm-receipt <saleId> <receiptId>` → the backend shows it paid →
  * «cancela mi pedido» → «¿Cancelo su pedido *A-…* ($459.00)? Le
- * reembolsamos hasta $459.00.» (T19e: «hasta», the branch may deduct) → [Sí, cancelar] → «Listo, cancelé su pedido
- * *A-…*. El equipo le reembolsa $459.00; le aviso cuando quede.» (the v2
- * refund block's refundPendingCents) → the order left the history.
+ * reembolsamos hasta $459.00.» (T19e: «hasta», the branch may deduct) → [Sí, cancelar] → T19f (backend T3:
+ * 422 REFUND_DESTINATION_REQUIRED) «Para el reembolso necesito una cuenta…»
+ * → a SYNTHETIC CLABE with a wrong check digit is refused locally → the
+ * valid one (spaced) + the holder in a second message → masked read-back
+ * «terminación 1234, a nombre de …» [Sí, es correcta] → «Listo, cancelé su
+ * pedido *A-…*. El equipo le reembolsa $459.00 a la cuenta terminación 1234;
+ * le aviso cuando quede.» → the order left the history → read-only evidence
+ * of where the customer's own CLABE message is stored (chatbot DB).
  *
  * Seed state it changes (each run): one new backend Customer, one confirmed
  * TRANSFER payment and its receipt, one CANCELED sale with a PENDING refund
@@ -26,6 +31,7 @@ import {
   historyOrder,
   placedFolio,
 } from '../lib/sale-cancel';
+import { TEST_CLABE, giveRefundAccount } from '../lib/sale-cancel-approval';
 import { defineScenario, type RunContext } from '../scenario';
 
 const run = promisify(execFile);
@@ -160,10 +166,13 @@ export default defineScenario({
       },
     },
     { tap: 'Sí, cancelar' },
+    // T19f (backend T3): the refund account (synthetic CLABE), masked.
+    ...giveRefundAccount(),
     {
       expect: {
         regex:
-          '/Listo, cancelé (su|tu) pedido \\*A-\\d{6}-\\d{6}\\*\\. El equipo (le|te) reembolsa \\$459\\.00; (le|te) aviso cuando quede\\./',
+          '/Listo, cancelé (su|tu) pedido \\*A-\\d{6}-\\d{6}\\*\\. El equipo (le|te) reembolsa \\$459\\.00 a la cuenta terminación 1234; (le|te) aviso cuando quede\\./',
+        not: '/0121800000/',
       },
     },
     {
@@ -173,6 +182,37 @@ export default defineScenario({
           const row = await historyOrder(waId, folio);
           if (row !== null) throw new Error(`${folio} is still listed`);
           return `${folio} no longer listed (CANCELED, refund pending)`;
+        },
+      },
+    },
+    {
+      run: {
+        label:
+          'T19f evidence (chatbot DB, read-only): where the customer’s own CLABE message is stored',
+        fn: async ({ waId }: RunContext) => {
+          const url = process.env.DATABASE_URL;
+          if (!url) throw new Error('DATABASE_URL is not set');
+          const db = new Client({ connectionString: url });
+          await db.connect();
+          try {
+            // Digits only, so spaced / dashed forms count too.
+            const digits = `regexp_replace(coalesce(text, ''), '\\D', '', 'g') LIKE $2`;
+            const transcript = await db.query<{ n: string }>(
+              `SELECT count(*)::text AS n FROM conversation_messages
+                WHERE sender_id = $1 AND direction = 'IN' AND ${digits}`,
+              [waId, `%${TEST_CLABE.slice(0, 16)}%`],
+            );
+            const outbound = await db.query<{ n: string }>(
+              `SELECT count(*)::text AS n FROM conversation_messages
+                WHERE sender_id = $1 AND direction = 'OUT' AND ${digits}`,
+              [waId, `%${TEST_CLABE.slice(0, 16)}%`],
+            );
+            if (outbound.rows[0].n !== '0')
+              throw new Error('a bot message carried the CLABE');
+            return `inbound transcript rows with the CLABE: ${transcript.rows[0].n} (existing infra: S1 transcript + MESSAGE_MIRROR); bot messages with it: 0`;
+          } finally {
+            await db.end();
+          }
         },
       },
     },

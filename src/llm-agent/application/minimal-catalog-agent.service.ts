@@ -177,8 +177,15 @@ import {
 import { saleCancelV2Enabled } from '../../chatbot-api/domain/sale-cancel-flag';
 import {
   CANCEL_ORDER_RULE,
+  REFUND_ACCOUNT_NOT_KEPT,
   WITHDRAW_CANCEL_RULE,
 } from '../domain/sale-cancel-copy';
+import {
+  CLABE_PLACEHOLDER,
+  containsAccountNumber,
+  looksLikeRefundAccount,
+  redactAccountNumbers,
+} from '../domain/refund-account';
 import { hasCancellationInReview } from '../domain/customer-state';
 import {
   classifySaleCancelWithdraw,
@@ -2170,6 +2177,13 @@ export class MinimalCatalogAgentService
    */
   private readonly saleCancelTurns = new Set<string>();
   /**
+   * natural-language T19f (S23): the current turn's raw text when it
+   * carries an account number (CLABE / card), for the refund-account
+   * capture only. Everything else in the turn (routes, model, session,
+   * profile) sees `CLABE_PLACEHOLDER`. Deleted when the turn ends.
+   */
+  private readonly accountTexts = new Map<string, string>();
+  /**
    * natural-language T21 (S24c): per sender, the available-quantity offer
    * the bot's last message made and when it expires (process-local).
    */
@@ -2303,6 +2317,28 @@ export class MinimalCatalogAgentService
       ...input,
       text: capInboundText(input.text, this.inboundTextMaxChars),
     };
+    // natural-language T19f (S23): a message with an account-like number
+    // (≥ 15 digits: a CLABE, a card) never reaches the model, the session
+    // or the profile. Meant as a refund account (the account question is
+    // open, an 18-digit run, «clabe» / «cuenta» / «reembolso»): the turn
+    // goes on as «[CLABE capturada]» and only the refund-account capture
+    // reads the raw text (`accountTexts`, this turn only). Anything else (a
+    // payment reference): the number becomes «[número omitido]» and the
+    // turn routes on.
+    let accountText: string | undefined;
+    if (
+      this.saleCancelOn &&
+      input.interactiveReplyId === undefined &&
+      containsAccountNumber(input.text)
+    ) {
+      if (
+        this.saleCancel!.hasRefundStep(input.senderId) ||
+        looksLikeRefundAccount(input.text)
+      ) {
+        accountText = input.text;
+        input = { ...input, text: CLABE_PLACEHOLDER };
+      } else input = { ...input, text: redactAccountNumbers(input.text) };
+    }
     if (this.busy.has(input.senderId)) {
       // Any turn after a summary spends its consent, even a rejected one.
       this.interrupted.add(input.senderId);
@@ -2318,6 +2354,8 @@ export class MinimalCatalogAgentService
     this.interrupted.delete(input.senderId);
     this.busy.add(input.senderId);
     this.saleCancelTurns.delete(input.senderId);
+    if (accountText !== undefined)
+      this.accountTexts.set(input.senderId, accountText);
     try {
       // S4: restore the sender's durable gates (pending summaries,
       // references, RESTOCK question) before any route reads them.
@@ -2338,6 +2376,7 @@ export class MinimalCatalogAgentService
       // question (also a failed turn).
       if (!this.saleCancelTurns.delete(input.senderId))
         this.saleCancel?.dismiss(input.senderId);
+      this.accountTexts.delete(input.senderId);
       this.busy.delete(input.senderId);
       this.petsOverBudget.delete(input.senderId);
       this.petArchivedChecks.delete(input.senderId);
@@ -2356,6 +2395,13 @@ export class MinimalCatalogAgentService
     llmAdmitted?: true;
   }): Promise<MinimalCatalogAgentDecision> {
     {
+      // natural-language T19f (S23): the refund account (CLABE + holder)
+      // while its question is open, and any account number, before every
+      // other route and the model.
+      if (this.saleCancelOn && input.interactiveReplyId === undefined) {
+        const answered = await this.answerRefundAccount(input);
+        if (answered !== null) return answered;
+      }
       // natural-language T1 S4(a): a forget-data request asks first; only a
       // clear yes to that question (typed or tapped) deletes.
       if (this.profiles !== undefined) {
@@ -4305,6 +4351,45 @@ export class MinimalCatalogAgentService
   }
 
   /**
+   * natural-language T19f (S23): a typed message while the refund-account
+   * step is open goes to it with the RAW text (the CLABE stays inside the
+   * sale-cancel service); a message with an account number that the step
+   * did not take is answered «no guardé ese número» (never the model).
+   * `null`: neither. Never throws.
+   */
+  private async answerRefundAccount(input: {
+    senderId: string;
+    text: string;
+  }): Promise<MinimalCatalogAgentDecision | null> {
+    const service = this.saleCancel!;
+    const raw = this.accountTexts.get(input.senderId);
+    if (service.hasRefundStep(input.senderId)) {
+      let turn: MinimalSaleCancelTurn | null = null;
+      try {
+        turn = await service.handle({
+          senderId: input.senderId,
+          text: raw ?? input.text,
+        });
+      } catch (error) {
+        this.logger.warn(
+          `sale cancel refund turn failed: ${error instanceof Error ? error.name : 'unknown'}`,
+        );
+        turn = null;
+      }
+      if (turn !== null) {
+        traceLog(this.logger, 'minimal_catalog sale_cancel refund account');
+        return this.presentSaleCancelTurn(input, turn);
+      }
+    }
+    if (raw === undefined) return null;
+    traceLog(this.logger, 'minimal_catalog account number not kept');
+    return this.presentSaleCancelTurn(input, {
+      kind: 'reply',
+      reply: REFUND_ACCOUNT_NOT_KEPT,
+    });
+  }
+
+  /**
    * natural-language T19b (S23): a typed request to cancel a placed order.
    * Generic wording («ya no quiero el pedido») with an active backorder is
    * left to the model (it has both cancel tools and the state). `null`: not
@@ -4399,10 +4484,14 @@ export class MinimalCatalogAgentService
     if (turn.kind === 'reply' && turn.canceledSaleId !== undefined)
       await this.payment?.forgetPlacedSale(input.senderId, turn.canceledSaleId);
     const style = this.customerStyle(input.senderId, input.text);
-    const reply = applyCustomerStyle(
+    // T19f: customer-typed values (the holder) go in after styling.
+    let reply = applyCustomerStyle(
       turn.kind === 'stale' ? STALE_BUTTON_FALLBACK : turn.reply,
       style,
     );
+    if (turn.kind === 'reply' && turn.slots !== undefined)
+      for (const [slot, value] of Object.entries(turn.slots))
+        reply = reply.split(slot).join(value);
     this.recordTurn(
       input.senderId,
       [
