@@ -93,6 +93,15 @@ export interface Scenario {
   /** Customer wa_id; `fresh` = a new random wa_id (no history). */
   customer?: { waId?: string; name?: string; fresh?: boolean };
   steps: Step[];
+  /**
+   * natural-language T19e (TS scenarios only): runs after the steps, also
+   * when a step failed (e.g. restore the branch's cancel mode). Reported as
+   * a `teardown` step; a throw fails the scenario.
+   */
+  teardown?: (context: RunContext) => Promise<unknown>;
+  /** T19e (TS scenarios only): an extra skip reason (`null` = run), checked
+   *  after `requires` (e.g. a feature flag or a staff CLI command). */
+  skipIf?: (env: NodeJS.ProcessEnv) => string | null;
 }
 
 export function defineScenario(scenario: Scenario): Scenario {
@@ -390,6 +399,9 @@ export function parseScenario(input: unknown, source = 'scenario'): Scenario {
   const steps = input.steps.map((s, i) =>
     parseStep(s, `${source}.steps[${i}]`),
   );
+  for (const key of ['teardown', 'skipIf'] as const)
+    if (input[key] !== undefined && typeof input[key] !== 'function')
+      throw new ScenarioError(`${source}.${key}: function expected`);
   return {
     name: input.name,
     ...(input.description === undefined
@@ -398,6 +410,12 @@ export function parseScenario(input: unknown, source = 'scenario'): Scenario {
     ...(requires === undefined ? {} : { requires }),
     ...(customer === undefined ? {} : { customer }),
     steps,
+    ...(input.teardown === undefined
+      ? {}
+      : { teardown: input.teardown as Scenario['teardown'] }),
+    ...(input.skipIf === undefined
+      ? {}
+      : { skipIf: input.skipIf as Scenario['skipIf'] }),
   };
 }
 
@@ -787,11 +805,40 @@ export async function runScenario(
       );
     }
   } finally {
+    // T19e: the teardown runs whatever happened above.
+    if (scenario.teardown !== undefined) {
+      const t0 = Date.now();
+      say('-- teardown');
+      try {
+        const out = await scenario.teardown({
+          waId,
+          events: () => graph.eventsSince(scenarioStartSeq),
+          log: (line) => say(`   ${line}`),
+        });
+        if (typeof out === 'string' && out !== '') say(`   ${out}`);
+        steps.push({
+          index: scenario.steps.length,
+          step: 'teardown',
+          status: 'pass',
+          durationMs: Date.now() - t0,
+        });
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        say(`   ✗ teardown: ${detail}`);
+        steps.push({
+          index: scenario.steps.length,
+          step: 'teardown',
+          status: 'fail',
+          detail,
+          durationMs: Date.now() - t0,
+        });
+      }
+    }
     off();
   }
   const failed =
     steps.some((s) => s.status === 'fail') ||
-    steps.length < scenario.steps.length;
+    steps.filter((s) => s.step !== 'teardown').length < scenario.steps.length;
   return {
     name: scenario.name,
     ...(scenario.description === undefined

@@ -32,7 +32,7 @@ export function resolveScenarioPaths(
     // `00-greeting.ts` answers to `00-greeting` and `greeting`.
     const stem = (p: string) => basename(p).replace(/\.(ts|json)$/, '');
     const hit = all.find(
-      (p) => stem(p) === arg || stem(p).replace(/^\d+-/, '') === arg,
+      (p) => stem(p) === arg || stem(p).replace(/^\d+[a-z]?-/, '') === arg,
     );
     if (!hit) throw new Error(`sim: no scenario named ${arg} in ${dir}`);
     return hit;
@@ -50,5 +50,5 @@ export function skipReason(
   if (requires.includes('openai') && (env.OPENAI_API_KEY ?? '') === '') {
     return 'needs OPENAI_API_KEY';
   }
-  return null;
+  return scenario.skipIf?.(env) ?? null;
 }

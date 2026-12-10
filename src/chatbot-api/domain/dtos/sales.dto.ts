@@ -126,6 +126,51 @@ export const isCancelPendingApproval = (
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/**
+ * natural-language T19e (backend sale-cancel contract v2 §4.6, T2): one
+ * refund deduction — `SHIPPING` (paid shipping), `PERCENT` (`percent`
+ * 0.01–100) or `MANUAL` (staff); another kind is kept as received.
+ */
+export interface RefundDeduction {
+  kind: string;
+  amountCents: number;
+  percent: number | null;
+}
+
+/**
+ * Tolerant read of `refund.deductions` / `refundPreview.expectedDeductions`:
+ * only well-formed entries with a positive integer amount; anything else
+ * (absent, not an array, malformed entries) → `[]`.
+ */
+export function readRefundDeductions(value: unknown): RefundDeduction[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((entry: unknown) => {
+    if (!isRecord(entry)) return [];
+    const { kind, amountCents, percent } = entry;
+    if (
+      typeof kind !== 'string' ||
+      kind === '' ||
+      typeof amountCents !== 'number' ||
+      !Number.isInteger(amountCents) ||
+      amountCents <= 0
+    )
+      return [];
+    return [
+      {
+        kind,
+        amountCents,
+        percent:
+          typeof percent === 'number' &&
+          Number.isFinite(percent) &&
+          percent > 0 &&
+          percent <= 100
+            ? percent
+            : null,
+      },
+    ];
+  });
+}
 const textOrNull = (value: unknown): string | null =>
   typeof value === 'string' && value.length > 0 ? value : null;
 

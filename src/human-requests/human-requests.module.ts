@@ -84,7 +84,10 @@ import { SchedulingStateModule } from '../scheduling/scheduling-state.module';
 import { HumanRequestMaintenanceWorker } from './application/human-request-maintenance.worker';
 import { SalePickupNoticeService } from './application/sale-pickup-notice.service';
 import { SalePaymentReminderService } from './application/sale-payment-reminder.service';
-import { SaleCancelNoticeService } from './application/sale-cancel-notice.service';
+import {
+  SaleCancelNoticeService,
+  cancellationStillPending,
+} from './application/sale-cancel-notice.service';
 import { saleCancelV2Enabled } from '../chatbot-api/domain/sale-cancel-flag';
 import {
   HUMAN_REQUEST_FEED_STORE,
@@ -388,6 +391,16 @@ const CUSTOMER_PORT_TOKENS = [
             ? {
                 saleCancel: new SaleCancelNoticeService({
                   isWindowOpen: ports.isWindowOpen,
+                  // T19e: sale.cancel_still_pending only while the history
+                  // still shows the request open (contract §7.3).
+                  ...(api === undefined
+                    ? {}
+                    : {
+                        cancellationStillPending: (
+                          senderId: string,
+                          saleId: string,
+                        ) => cancellationStillPending(api, senderId, saleId),
+                      }),
                   ...(ports.customerStyle === undefined
                     ? {}
                     : { customerStyle: ports.customerStyle }),

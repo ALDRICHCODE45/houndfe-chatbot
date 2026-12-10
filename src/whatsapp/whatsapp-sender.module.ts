@@ -4,6 +4,8 @@ import { ConfigModule } from '@nestjs/config';
 import { ConversationTranscriptModule } from '../conversation-transcript/conversation-transcript.module';
 import { MetaWhatsappSender } from './infrastructure/meta-whatsapp.sender';
 import { WHATSAPP_SENDER } from './domain/whatsapp-sender.port';
+import { LAST_OUTBOUND_REGISTRY } from './domain/last-outbound.registry';
+import { InMemoryLastOutboundRegistry } from './infrastructure/in-memory-last-outbound.registry';
 
 /**
  * WhatsappSenderModule
@@ -27,9 +29,15 @@ import { WHATSAPP_SENDER } from './domain/whatsapp-sender.port';
   // ConversationTranscriptModule: every accepted send is recorded (S1).
   imports: [ConfigModule, HttpModule, ConversationTranscriptModule],
   providers: [
+    // T19e hardening: one per process (the module is a singleton), written
+    // by the sender, read by the sale-cancel «last outbound» check.
+    {
+      provide: LAST_OUTBOUND_REGISTRY,
+      useValue: new InMemoryLastOutboundRegistry(),
+    },
     MetaWhatsappSender,
     { provide: WHATSAPP_SENDER, useExisting: MetaWhatsappSender },
   ],
-  exports: [WHATSAPP_SENDER],
+  exports: [WHATSAPP_SENDER, LAST_OUTBOUND_REGISTRY],
 })
 export class WhatsappSenderModule {}

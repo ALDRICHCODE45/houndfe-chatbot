@@ -401,3 +401,341 @@ describe('request.cancelled SYSTEM (receipt auto-rejected by a sale cancel, T19b
     ]);
   });
 });
+
+// ------------------------------------------------------------ T19e (S23)
+
+const decisionWire = (
+  deliveryId: string,
+  type:
+    | 'sale.cancel_approved'
+    | 'sale.cancel_rejected'
+    | 'sale.cancel_still_pending',
+  payloadPatch: Record<string, unknown> = {},
+  patch: Record<string, unknown> = {},
+) => ({
+  cursor: `00000000${deliveryId.padStart(4, '0')}`,
+  deliveryId,
+  type,
+  requestId: null,
+  saleId: SALE,
+  conversationRef: REF,
+  notBefore: null,
+  expiresAt: null,
+  payload: {
+    saleId: SALE,
+    folio: FOLIO,
+    branchName: 'Centro',
+    customerFirstName: 'Rosa',
+    phoneCountryCode: '52',
+    phone: '5550001111',
+    conversationRef: REF,
+    requestId: '11111111-1111-4111-8111-111111111111',
+    requestFolio: 'S-000241',
+    ...(type === 'sale.cancel_approved'
+      ? {
+          canceledAt: '2026-12-10T20:15:00.000Z',
+          cancelReason: 'CUSTOMER_REQUEST',
+          refund: refund(89800),
+        }
+      : type === 'sale.cancel_rejected'
+        ? {
+            rejectedAt: '2026-12-10T20:15:00.000Z',
+            customerReason: 'Tu pedido ya está en ruta; te llega hoy.',
+          }
+        : { requestedAt: '2026-12-10T18:02:11.000Z' }),
+    ...payloadPatch,
+  },
+  ...patch,
+});
+
+describe('sale.cancel_approved / _rejected / _still_pending: parser (T19e)', () => {
+  it('each parses as a typed sale item (never a rejected page)', () => {
+    expect(parseFeedItem(decisionWire('1', 'sale.cancel_approved'))).toEqual({
+      type: 'sale.cancel_approved',
+      cursor: '000000000001',
+      deliveryId: '1',
+      requestId: null,
+      saleId: SALE,
+      conversationRef: REF,
+      notBefore: null,
+      expiresAt: null,
+      payload: {
+        saleId: SALE,
+        folio: FOLIO,
+        requestId: '11111111-1111-4111-8111-111111111111',
+        requestFolio: 'S-000241',
+        refundPendingCents: 89800,
+        deductions: [],
+        customerReason: null,
+      },
+    });
+    expect(
+      parseFeedItem(decisionWire('2', 'sale.cancel_rejected')),
+    ).toMatchObject({
+      type: 'sale.cancel_rejected',
+      payload: {
+        customerReason: 'Tu pedido ya está en ruta; te llega hoy.',
+        refundPendingCents: null,
+      },
+    });
+    expect(
+      parseFeedItem(decisionWire('3', 'sale.cancel_still_pending')),
+    ).toMatchObject({ type: 'sale.cancel_still_pending' });
+  });
+
+  it('applied deductions are kept (kind, amount, percent)', () => {
+    const item = parsed(
+      decisionWire('1', 'sale.cancel_approved', {
+        refund: {
+          ...refund(79900),
+          paidCents: 89800,
+          deductions: [{ kind: 'SHIPPING', amountCents: 9900, percent: null }],
+        },
+      }),
+    );
+    expect(item).toMatchObject({
+      payload: {
+        refundPendingCents: 79900,
+        deductions: [{ kind: 'SHIPPING', amountCents: 9900, percent: null }],
+      },
+    });
+  });
+
+  it('a malformed item is unknown (STALE)', () => {
+    expect(
+      parseFeedItem(
+        decisionWire('1', 'sale.cancel_rejected', {}, { saleId: 7 }),
+      ),
+    ).toMatchObject({ type: 'unknown', rawType: 'sale.cancel_rejected' });
+  });
+});
+
+const decisionHarness = (
+  options: { stillPending?: () => Promise<boolean> } = {},
+) => {
+  const store = new InMemoryHumanRequestFeedStore();
+  const acks: Array<{ deliveryId: string; body: DeliveryOutcomeInput }> = [];
+  const texts: Array<{ to: string; text: string }> = [];
+  const recorded: Array<[string, string]> = [];
+  const state = {
+    human: false,
+    window: true,
+    style: null as CustomerStyle | null,
+  };
+  let attempt = 0;
+  const stillPending = jest.fn(
+    options.stillPending ?? (() => Promise.resolve(true)),
+  );
+  const handler = new SaleCancelNoticeService({
+    isWindowOpen: () => Promise.resolve(state.window),
+    customerStyle: () => Promise.resolve(state.style),
+    recordNotice: (senderId, text) => {
+      recorded.push([senderId, text]);
+    },
+    cancellationStillPending: stillPending,
+  });
+  const service = new HumanRequestDeliveryService(
+    {
+      store,
+      client: {
+        recordDeliveryOutcome: (deliveryId, body) => {
+          acks.push({ deliveryId, body });
+          return Promise.resolve<RecordDeliveryOutcomeResult>({
+            kind: 'ok',
+            response: {
+              deliveryId,
+              outcome: body.outcome,
+              attemptId: body.attemptId,
+              ackReceivedAt: null,
+            },
+          });
+        },
+        listPendingDeliveries: () => Promise.resolve({ kind: 'ok', items: [] }),
+      },
+      sender: {
+        sendText: (message) => {
+          texts.push(message);
+          return Promise.resolve({
+            providerMessageId: `wamid.t${texts.length}`,
+          });
+        },
+      },
+      handoff: { isHumanMode: () => Promise.resolve(state.human) },
+      isWindowOpen: () => Promise.resolve(state.window),
+      customerStyle: () => Promise.resolve(state.style),
+      saleCancel: handler,
+    },
+    {
+      clock: () => NOW,
+      random: () => 1,
+      newAttemptId: () => {
+        attempt += 1;
+        return `00000000-0000-4000-8000-${String(attempt).padStart(12, '0')}`;
+      },
+    },
+  );
+  return { store, acks, texts, recorded, state, service, stillPending };
+};
+
+describe('cancel decision notices (T19e)', () => {
+  const logged: string[] = [];
+  beforeEach(() => {
+    logged.length = 0;
+    for (const method of ['log', 'warn', 'error', 'debug', 'verbose'] as const)
+      jest
+        .spyOn(Logger.prototype, method)
+        .mockImplementation((message: unknown) => {
+          logged.push(String(message));
+        });
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  it('approved: «El equipo aprobó la cancelación…» + refund line, recorded, ACK PROVIDER_ACCEPTED once', async () => {
+    const h = decisionHarness();
+    await h.service.accept(parsed(decisionWire('1', 'sale.cancel_approved')));
+    const text =
+      'El equipo aprobó la cancelación de su pedido *A-2612-000031*. El equipo le reembolsa $898.00; le aviso cuando quede.';
+    expect(h.texts).toEqual([{ to: SENDER, text }]);
+    expect(h.recorded).toEqual([[SENDER, text]]);
+    expect(h.acks.map((a) => [a.deliveryId, a.body.outcome])).toEqual([
+      ['1', 'PROVIDER_ACCEPTED'],
+    ]);
+    await h.service.accept(parsed(decisionWire('1', 'sale.cancel_approved')));
+    expect(h.texts).toHaveLength(1);
+    expect(h.acks).toHaveLength(1);
+    for (const line of logged) {
+      expect(line).not.toContain(SENDER);
+      expect(line).not.toContain('5550001111');
+      expect(line).not.toContain('en ruta');
+    }
+  });
+
+  it('approved with a deduction and with nothing paid', async () => {
+    const h = decisionHarness();
+    await h.service.accept(
+      parsed(
+        decisionWire('1', 'sale.cancel_approved', {
+          refund: {
+            ...refund(79900),
+            paidCents: 89800,
+            deductions: [
+              { kind: 'SHIPPING', amountCents: 9900, percent: null },
+            ],
+          },
+        }),
+      ),
+    );
+    await h.service.accept(
+      parsed(decisionWire('2', 'sale.cancel_approved', { refund: null })),
+    );
+    expect(h.texts.map((m) => m.text)).toEqual([
+      'El equipo aprobó la cancelación de su pedido *A-2612-000031*. El equipo le reembolsa $799.00 (se descontó el envío, $99.00); le aviso cuando quede.',
+      'El equipo aprobó la cancelación de su pedido *A-2612-000031*.',
+    ]);
+  });
+
+  it('rejected: the staff reason verbatim (never restyled), the order goes on', async () => {
+    const h = decisionHarness();
+    h.state.style = TU;
+    await h.service.accept(
+      parsed(
+        decisionWire('1', 'sale.cancel_rejected', {
+          customerReason: 'Su pedido ya salió con el repartidor.',
+        }),
+      ),
+    );
+    expect(h.texts[0].text).toBe(
+      'El equipo no aprobó la cancelación de tu pedido *A-2612-000031*: Su pedido ya salió con el repartidor. Tu pedido sigue en curso.',
+    );
+    expect(h.recorded).toHaveLength(1);
+  });
+
+  it('rejected, usted', async () => {
+    const h = decisionHarness();
+    await h.service.accept(parsed(decisionWire('1', 'sale.cancel_rejected')));
+    expect(h.texts[0].text).toBe(
+      'El equipo no aprobó la cancelación de su pedido *A-2612-000031*: Tu pedido ya está en ruta; te llega hoy. Su pedido sigue en curso.',
+    );
+  });
+
+  it('still pending: sent only while the history still shows the request open', async () => {
+    const h = decisionHarness();
+    await h.service.accept(
+      parsed(decisionWire('1', 'sale.cancel_still_pending')),
+    );
+    expect(h.texts.map((m) => m.text)).toEqual([
+      'Su solicitud de cancelación del pedido *A-2612-000031* sigue en revisión; le aviso en cuanto el equipo responda.',
+    ]);
+    expect(h.stillPending).toHaveBeenCalledWith(SENDER, SALE);
+    expect(h.recorded).toHaveLength(1);
+  });
+
+  it('still pending but already decided or withdrawn: STALE (REQUEST_CLOSED), nothing sent', async () => {
+    const h = decisionHarness({ stillPending: () => Promise.resolve(false) });
+    await h.service.accept(
+      parsed(decisionWire('1', 'sale.cancel_still_pending')),
+    );
+    expect(h.texts).toEqual([]);
+    expect(h.acks.map((a) => a.body.outcome)).toEqual(['STALE']);
+    await expect(h.store.getDelivery('1')).resolves.toMatchObject({
+      localState: 'STALE',
+      decision: 'REQUEST_CLOSED',
+    });
+  });
+
+  it('still pending with an unreadable history: STALE, nothing sent (never a wrong «sigue en revisión»)', async () => {
+    const h = decisionHarness({
+      stillPending: () => Promise.reject(new Error('down')),
+    });
+    await h.service.accept(
+      parsed(decisionWire('1', 'sale.cancel_still_pending')),
+    );
+    expect(h.texts).toEqual([]);
+    expect(h.acks.map((a) => a.body.outcome)).toEqual(['STALE']);
+  });
+
+  it('closed window / HUMAN chat / no conversation: STALE, never deferred', async () => {
+    const h = decisionHarness();
+    h.state.window = false;
+    await h.service.accept(parsed(decisionWire('1', 'sale.cancel_approved')));
+    h.state.window = true;
+    h.state.human = true;
+    await h.service.accept(parsed(decisionWire('2', 'sale.cancel_rejected')));
+    h.state.human = false;
+    await h.service.accept(
+      parsed(
+        decisionWire(
+          '3',
+          'sale.cancel_still_pending',
+          { conversationRef: null },
+          { conversationRef: null },
+        ),
+      ),
+    );
+    expect(h.texts).toEqual([]);
+    expect(h.acks.map((a) => a.body.outcome)).toEqual([
+      'STALE',
+      'STALE',
+      'STALE',
+    ]);
+    await expect(h.store.getDelivery('1')).resolves.toMatchObject({
+      decision: 'WINDOW_CLOSED',
+    });
+    await expect(h.store.getDelivery('2')).resolves.toMatchObject({
+      decision: 'HUMAN_SESSION',
+    });
+    await expect(h.store.getDelivery('3')).resolves.toMatchObject({
+      decision: 'NO_CONVERSATION',
+    });
+  });
+
+  it('without a handler (flag off): STALE (UNKNOWN_TYPE), nothing sent', async () => {
+    const h = harness({ withHandler: false });
+    await h.service.accept(parsed(decisionWire('1', 'sale.cancel_approved')));
+    expect(h.texts).toEqual([]);
+    await expect(h.store.getDelivery('1')).resolves.toMatchObject({
+      localState: 'STALE',
+      decision: 'UNKNOWN_TYPE',
+    });
+  });
+});

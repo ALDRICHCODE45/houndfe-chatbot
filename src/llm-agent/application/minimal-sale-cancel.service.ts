@@ -1,14 +1,22 @@
 import { Logger } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
-import type { ChatbotApiClient } from '../../chatbot-api/domain/chatbot-api.client';
+import type {
+  ChatbotApiClient,
+  HumanRequestsClient,
+} from '../../chatbot-api/domain/chatbot-api.client';
+import type { CancelHumanRequestResult } from '../../chatbot-api/domain/dtos/human-requests.dto';
 import {
   isCancelPendingApproval,
+  readRefundDeductions,
   type CancelSaleInput,
   type CancelSaleResponse,
   type OrderHistoryResponse,
 } from '../../chatbot-api/domain/dtos/sales.dto';
 import { ChatbotApiError } from '../../chatbot-api/domain/errors';
-import { saleCancelIdempotencyKey } from '../../chatbot-api/domain/sale-cancel-idempotency';
+import {
+  saleCancelIdempotencyKey,
+  saleCancelWithdrawKey,
+} from '../../chatbot-api/domain/sale-cancel-idempotency';
 import type { ConversationTranscriptStore } from '../../conversation-transcript/domain/transcript.port';
 import { parseMexicanWhatsAppPhone } from '../../sale-flow/domain/mexican-whatsapp-phone';
 import { classifyConfirmationReply } from '../domain/confirmation-reply';
@@ -18,17 +26,22 @@ import {
   saleCancelPick,
   type CustomerReplyInteractive,
 } from '../domain/customer-reply';
-import { isOpenOrder } from '../domain/customer-state';
+import { hasCancellationInReview, isOpenOrder } from '../domain/customer-state';
 import { referencedOrder } from '../domain/order-payment';
 import {
   SALE_CANCEL_FAILED_REPLY,
   SALE_CANCEL_HISTORY_FAILED_REPLY,
   SALE_CANCEL_NOT_FOUND_REPLY,
-  SALE_CANCEL_PENDING_REPLY,
   SALE_CANCEL_PICK_PROMPT,
   SALE_CANCEL_TEAM_FAILED_REPLY,
   SALE_CANCEL_TEAM_REPLY,
+  SALE_CANCEL_WITHDRAW_FAILED_REPLY,
   saleAlreadyCanceledReply,
+  saleCancelAlreadyApprovedReply,
+  saleCancelAlreadyRejectedReply,
+  saleCancelPendingReply,
+  saleCancelWithdrawWhichReply,
+  saleCancelWithdrawnReply,
   saleCancelAlreadyPendingReply,
   saleCancelBlockedLead,
   saleCancelKeptReply,
@@ -43,9 +56,13 @@ import {
 } from '../domain/sale-cancel-copy';
 import { saleFolioIn } from '../domain/sale-cancel-request';
 import { money } from '../domain/whatsapp-format';
+import type { LastOutboundRegistry } from '../../whatsapp/domain/last-outbound.registry';
 
 export interface MinimalSaleCancelDeps {
-  readonly api: Pick<ChatbotApiClient, 'getOrderHistory' | 'cancelSale'>;
+  readonly api: Pick<ChatbotApiClient, 'getOrderHistory' | 'cancelSale'> &
+    /** T19e: the requests cancel route (CUSTOMER_WITHDREW). Absent → a
+     *  withdraw answers the failure copy. */
+    Partial<Pick<HumanRequestsClient, 'cancelHumanRequest'>>;
   /** `CHATBOT_API_CASHIER_USER_ID` (the actor of the cancel). */
   readonly cashierUserId: string;
   /** A team request (askTeam) for an order the bot cannot cancel; `true`
@@ -289,6 +306,94 @@ export class MinimalSaleCancelService {
     if (open.length === 0) return 'none';
     if (open.length === 1) return this.decide(senderId, input.text, open[0]);
     return this.askWhich(senderId, open.slice(0, PICK_MAX));
+  }
+
+  /**
+   * natural-language T19e (S23; contract §6.3): «ya no quiero cancelarlo»
+   * while a cancel request of the customer is in review → the requests
+   * cancel route with `CUSTOMER_WITHDREW` (one key per request, so a
+   * redelivered message replays). `'none'`: nothing in review (or an
+   * unusable sender) — the turn routes on. Spends any open cancel question.
+   */
+  async withdraw(input: {
+    senderId: string;
+    text: string;
+    /** A sale folio the customer wrote, or `null`. */
+    folio: string | null;
+    /** The customer's message id (the route's `triggerWaMessageId`). */
+    triggerWaMessageId: string;
+  }): Promise<MinimalSaleCancelTurn | 'none'> {
+    const { senderId } = input;
+    const phone = parseMexicanWhatsAppPhone(senderId);
+    if (phone === null) return 'none';
+    const history = await this.history(phone);
+    if (history === null) return 'none';
+    const inReview = history.filter(hasCancellationInReview);
+    if (inReview.length === 0) return 'none';
+    this.pending.delete(senderId);
+    const named = input.folio ?? saleFolioIn(input.text);
+    const chosen =
+      named !== null
+        ? inReview.find((o) => o.folio?.toUpperCase() === named)
+        : inReview.length === 1
+          ? inReview[0]
+          : undefined;
+    if (chosen === undefined)
+      return named !== null
+        ? this.reply(SALE_CANCEL_NOT_FOUND_REPLY)
+        : this.reply(
+            saleCancelWithdrawWhichReply(
+              inReview.map((o) => o.folio ?? 'Pedido sin folio'),
+            ),
+          );
+    const requestId = chosen.pendingCancellation?.requestId;
+    const cancelRequest = this.deps.api.cancelHumanRequest;
+    if (requestId === undefined || cancelRequest === undefined) {
+      this.logger.warn(
+        `sale cancel withdraw: ${requestId === undefined ? 'no request id' : 'no route wired'}`,
+      );
+      return this.reply(SALE_CANCEL_WITHDRAW_FAILED_REPLY);
+    }
+    let result: CancelHumanRequestResult;
+    try {
+      result = await cancelRequest.call(
+        this.deps.api,
+        requestId,
+        {
+          reason: 'CUSTOMER_WITHDREW',
+          triggerWaMessageId: input.triggerWaMessageId,
+        },
+        saleCancelWithdrawKey({ requestId, senderId }),
+      );
+    } catch (error) {
+      this.logFailure('withdraw', error);
+      return this.reply(SALE_CANCEL_WITHDRAW_FAILED_REPLY);
+    }
+    this.logger.log(`sale cancel withdraw: ${result.kind}`);
+    switch (result.kind) {
+      case 'ok':
+        return this.reply(saleCancelWithdrawnReply(chosen.folio));
+      case 'ALREADY_RESOLVED':
+        return this.reply(
+          resolutionAction(result.resolution) === 'APPROVE_CANCELLATION'
+            ? saleCancelAlreadyApprovedReply(chosen.folio)
+            : saleCancelAlreadyRejectedReply(chosen.folio),
+        );
+      case 'REQUEST_CLOSED': {
+        // Closed already (withdrawn before, or the sale was cancelled by
+        // the team): the history says which.
+        const now = (await this.history(phone))?.find(
+          (o) => o.saleId === chosen.saleId,
+        );
+        if (now === undefined)
+          return this.reply(saleAlreadyCanceledReply(chosen.folio));
+        return hasCancellationInReview(now)
+          ? this.reply(SALE_CANCEL_WITHDRAW_FAILED_REPLY)
+          : this.reply(saleCancelWithdrawnReply(chosen.folio));
+      }
+      default:
+        return this.reply(SALE_CANCEL_WITHDRAW_FAILED_REPLY);
+    }
   }
 
   // ------------------------------------------------------------ internals
@@ -538,7 +643,18 @@ export class MinimalSaleCancelService {
     }
     if (isCancelPendingApproval(response)) {
       this.logger.log('sale cancel: PENDING_APPROVAL');
-      return this.reply(SALE_CANCEL_PENDING_REPLY);
+      // T19e (contract §4.7): the request folio and the expected net after
+      // the branch's expected deductions; the sale stays active.
+      const preview = response.refundPreview;
+      const net = preview?.expectedNetCents;
+      return this.reply(
+        saleCancelPendingReply({
+          folio: response.folio ?? target.folio,
+          requestFolio: response.requestFolio,
+          expectedNetCents: isCount(net) ? net : null,
+          deductions: readRefundDeductions(preview?.expectedDeductions),
+        }),
+      );
     }
     const folio = textOrNull(response.folio) ?? target.folio;
     const refund = response.refund ?? null;
@@ -559,7 +675,11 @@ export class MinimalSaleCancelService {
       kind: 'reply',
       reply: byOthers
         ? saleAlreadyCanceledReply(folio)
-        : saleCanceledReply(folio, pendingCents),
+        : saleCanceledReply(
+            folio,
+            pendingCents,
+            readRefundDeductions(refund?.deductions),
+          ),
       canceledSaleId: target.saleId,
     };
   }
@@ -610,6 +730,14 @@ export class MinimalSaleCancelService {
   }
 }
 
+/** `resolution.action` of a 409 ALREADY_RESOLVED (kept raw by the client). */
+const resolutionAction = (resolution: unknown): string | null =>
+  typeof resolution === 'object' &&
+  resolution !== null &&
+  typeof (resolution as { action?: unknown }).action === 'string'
+    ? (resolution as { action: string }).action
+    : null;
+
 const codeOf = (error: unknown): string | null =>
   error instanceof ChatbotApiError ? (error.errorCode ?? null) : null;
 const isCount = (value: unknown): value is number =>
@@ -640,3 +768,18 @@ export const newestOutboundId =
       if (rows[i].direction === 'OUT') return rows[i].waMessageId;
     return null;
   };
+
+/**
+ * T19e hardening (re-verify of T19d): `lastOutboundId` that reads the
+ * in-process registry the WhatsApp sender writes right after Meta accepts
+ * (before the transcript write, so a failed write never hides a newer
+ * message), and falls back to the transcript when the registry has nothing
+ * for the sender (after a restart). Rejects only when the fallback does.
+ */
+export const lastOutboundFirst =
+  (
+    registry: Pick<LastOutboundRegistry, 'get'>,
+    fallback: (senderId: string) => Promise<string | null>,
+  ) =>
+  async (senderId: string): Promise<string | null> =>
+    registry.get(senderId) ?? fallback(senderId);

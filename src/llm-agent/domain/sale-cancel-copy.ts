@@ -1,6 +1,7 @@
 import type {
   CancelBlockReason,
   OrderHistoryResponse,
+  RefundDeduction,
 } from '../../chatbot-api/domain/dtos/sales.dto';
 import { bold, money } from './whatsapp-format';
 
@@ -14,22 +15,59 @@ import { bold, money } from './whatsapp-format';
 const folioPart = (folio: string | null): string =>
   folio === null || folio.trim() === '' ? '' : ` ${bold(folio)}`;
 
-/** The refund line (paid orders), after the cancel and in the staff notice. */
-export function saleRefundLine(cents: number): string {
-  return `El equipo le reembolsa ${money(cents)}; le aviso cuando quede.`;
+/**
+ * T19e (contract §4.6/§4.7, T2): why the refund is less than what was paid
+ * — «se descontó el envío, $99.00» (applied) / «se descuenta el 10%,
+ * $89.80» (expected). `''` without deductions.
+ */
+export function deductionNote(
+  deductions: readonly RefundDeduction[],
+  tense: 'applied' | 'expected',
+): string {
+  if (deductions.length === 0) return '';
+  const verb = (plural: boolean): string =>
+    tense === 'applied'
+      ? plural
+        ? 'se descontaron'
+        : 'se descontó'
+      : plural
+        ? 'se descuentan'
+        : 'se descuenta';
+  const parts = deductions.map((d) => {
+    const amount = money(d.amountCents);
+    if (d.kind === 'SHIPPING') return `${verb(false)} el envío, ${amount}`;
+    if (d.kind === 'PERCENT' && d.percent !== null)
+      return `${verb(false)} el ${percentText(d.percent)}, ${amount}`;
+    return `${verb(true)} ${amount}`;
+  });
+  return ` (${parts.join(' y ')})`;
+}
+
+const percentText = (percent: number): string =>
+  `${Number.isInteger(percent) ? String(percent) : percent.toFixed(2).replace(/0$/, '')}%`;
+
+/** The refund line (paid orders), after the cancel and in the staff notice.
+ *  T19e: with the deductions applied, the net and what was deducted. */
+export function saleRefundLine(
+  cents: number,
+  deductions: readonly RefundDeduction[] = [],
+): string {
+  return `El equipo le reembolsa ${money(cents)}${deductionNote(deductions, 'applied')}; le aviso cuando quede.`;
 }
 
 /**
  * The ONE confirmation question: «¿Cancelo su pedido *A-…* ($X)?» and, when
- * something was paid, «Le reembolsamos $Y.» (the history's `paidCents`;
- * the refund destination comes with backend T3).
+ * something was paid, «Le reembolsamos hasta $Y.» (the history's
+ * `paidCents`). T19e: «hasta» because the branch may deduct (paid shipping,
+ * a percentage) and the expected net is only known after the POST
+ * (`refundPreview` of the 202, `refund` of the 200) — never overstated.
  */
 export function saleCancelQuestion(
   order: Pick<OrderHistoryResponse, 'folio' | 'totalCents' | 'paidCents'>,
 ): string {
   const question = `¿Cancelo su pedido${folioPart(order.folio)} (${money(order.totalCents)})?`;
   return order.paidCents > 0
-    ? `${question} Le reembolsamos ${money(order.paidCents)}.`
+    ? `${question} Le reembolsamos hasta ${money(order.paidCents)}.`
     : question;
 }
 
@@ -44,16 +82,96 @@ export function saleCancelPrompt(folio: string | null): string {
 export function saleCanceledReply(
   folio: string | null,
   refundPendingCents: number,
+  deductions: readonly RefundDeduction[] = [],
 ): string {
   const done = `Listo, cancelé su pedido${folioPart(folio)}.`;
   return refundPendingCents > 0
-    ? `${done} ${saleRefundLine(refundPendingCents)}`
+    ? `${done} ${saleRefundLine(refundPendingCents, deductions)}`
     : done;
 }
 
-/** 202 PENDING_APPROVAL (backend T2): the sale stays active. */
+/** 202 PENDING_APPROVAL without a folio (legacy sale-flow tool). */
 export const SALE_CANCEL_PENDING_REPLY =
   'Su solicitud de cancelación quedó en revisión con el equipo; le aviso por aquí.';
+
+/**
+ * T19e: 202 PENDING_APPROVAL — «Su solicitud de cancelación del pedido
+ * *A-…* quedó en revisión con el equipo (folio S-…); le aviso por aquí.»
+ * plus «Si la aprueban, le reembolsamos $net.» when the preview has a net
+ * (after the expected deductions, with why). The sale stays active.
+ */
+export function saleCancelPendingReply(input: {
+  folio: string | null;
+  requestFolio: string | null;
+  expectedNetCents: number | null;
+  deductions: readonly RefundDeduction[];
+}): string {
+  const request =
+    input.requestFolio === null || input.requestFolio.trim() === ''
+      ? ''
+      : ` (folio ${input.requestFolio})`;
+  const lead = `Su solicitud de cancelación del pedido${folioPart(input.folio)} quedó en revisión con el equipo${request}; le aviso por aquí.`;
+  return input.expectedNetCents !== null && input.expectedNetCents > 0
+    ? `${lead} Si la aprueban, le reembolsamos ${money(input.expectedNetCents)}${deductionNote(input.deductions, 'expected')}.`
+    : lead;
+}
+
+/** T19e feed `sale.cancel_approved`: approved (+ the refund line). */
+export function saleCancelApprovedNotice(
+  folio: string | null,
+  refundPendingCents: number | null,
+  deductions: readonly RefundDeduction[],
+): string {
+  const lead = `El equipo aprobó la cancelación de su pedido${folioPart(folio)}.`;
+  return refundPendingCents !== null && refundPendingCents > 0
+    ? `${lead} ${saleRefundLine(refundPendingCents, deductions)}`
+    : lead;
+}
+
+/**
+ * T19e feed `sale.cancel_rejected`: the team's `customerReason` (staff
+ * text: the caller styles the copy around it, never the reason itself).
+ */
+export function saleCancelRejectedNotice(
+  folio: string | null,
+  customerReason: string | null,
+): string {
+  const reason = (customerReason ?? '').trim().replace(/[.\s]+$/u, '');
+  const lead = `El equipo no aprobó la cancelación de su pedido${folioPart(folio)}`;
+  return reason === ''
+    ? `${lead}. Su pedido sigue en curso.`
+    : `${lead}: ${reason}. Su pedido sigue en curso.`;
+}
+
+/** T19e feed `sale.cancel_still_pending` (once per request). */
+export function saleCancelStillPendingNotice(folio: string | null): string {
+  return `Su solicitud de cancelación del pedido${folioPart(folio)} sigue en revisión; le aviso en cuanto el equipo responda.`;
+}
+
+/** T19e: the customer withdrew the cancel request (CUSTOMER_WITHDREW). */
+export function saleCancelWithdrawnReply(folio: string | null): string {
+  return `Listo, retiré su solicitud; su pedido${folioPart(folio)} sigue en curso.`;
+}
+
+export const SALE_CANCEL_WITHDRAW_FAILED_REPLY =
+  'No pude retirar su solicitud en este momento. Intente de nuevo en unos minutos.';
+
+/** Withdraw after the team approved (409 ALREADY_RESOLVED). */
+export function saleCancelAlreadyApprovedReply(folio: string | null): string {
+  return `El equipo ya había aprobado la cancelación de su pedido${folioPart(folio)}, así que ya está cancelado.`;
+}
+
+/** Withdraw after the team rejected (409 ALREADY_RESOLVED). */
+export function saleCancelAlreadyRejectedReply(folio: string | null): string {
+  return `El equipo ya había revisado su solicitud: su pedido${folioPart(folio)} sigue en curso.`;
+}
+
+/** Several cancel requests in review and no folio named. */
+export function saleCancelWithdrawWhichReply(
+  folios: readonly string[],
+): string {
+  return `Tiene varias solicitudes de cancelación en revisión: ${folios.join(', ')}. ¿Cuál retiro?`;
+}
 
 /** A cancel request already open for the order (T2). */
 export function saleCancelAlreadyPendingReply(folio: string | null): string {
@@ -107,7 +225,9 @@ export function saleCancelBlockedLead(
     case 'NOT_CONFIRMED':
       return `${order} no se puede cancelar desde aquí.`;
     case 'REFUND_REVIEW':
-      return `Para cancelar su pedido${folioPart(folio)} necesito que el equipo revise el reembolso.`;
+      // T19e: «el equipo tiene que revisar» (an infinitive): the tú pass
+      // never turns a third-person «revise» into «revisa».
+      return `Para cancelar su pedido${folioPart(folio)}, el equipo tiene que revisar el reembolso.`;
   }
 }
 
@@ -188,5 +308,18 @@ export const CANCEL_ORDER_RULE =
   'sobre cancelar («¿si cancelo me cobran algo?», «¿me devuelven mi ' +
   'dinero?»): respóndala con esta política: puede cancelar desde aquí un ' +
   'pedido sin pagar o pagado que todavía no se envía; si ya lo pagó, el ' +
-  'equipo le reembolsa lo pagado; si ya va en camino o ya se entregó, lo ' +
-  'revisa el equipo.';
+  'equipo le reembolsa lo pagado (la sucursal puede descontar el envío ' +
+  'pagado o un porcentaje) y algunas cancelaciones las aprueba el equipo ' +
+  'antes; si ya va en camino o ya se entregó, lo revisa el equipo. Si el ' +
+  'estado dice «cancelación solicitada, en revisión con el equipo», no la ' +
+  'pida otra vez: ya está en revisión y le avisamos por aquí.';
+
+/**
+ * T19e: prompt rule of withdrawMyCancelRequest (offered only while a
+ * cancellation of the customer is in review).
+ */
+export const WITHDRAW_CANCEL_RULE =
+  ' withdrawMyCancelRequest: si tiene una cancelación en revisión y dice ' +
+  'que ya no quiere cancelar («siempre sí lo quiero», «déjenlo así», «que ' +
+  'no lo cancelen»); folio solo si lo dijo. La aplicación retira la ' +
+  'solicitud y le responde; nunca diga que la retiró sin llamarla.';

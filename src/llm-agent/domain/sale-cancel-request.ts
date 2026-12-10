@@ -93,3 +93,48 @@ export function saleFolioIn(text: unknown): string | null {
   const match = SALE_FOLIO.exec(normalize(text));
   return match === null ? null : `${match[1]}-${match[2]}`.toUpperCase();
 }
+
+/** T19e: what a withdraw of a cancel request names. */
+export interface SaleCancelWithdraw {
+  /** The sale folio the customer wrote (upper case), or `null`. */
+  readonly folio: string | null;
+}
+
+/** «ya no quiero cancelarlo», «no lo cancelen», «ya no lo cancelen». */
+const WITHDRAW_NEGATED_CANCEL =
+  /\b(?:ya\s+)?no\s+(?:\w+\s+){0,2}(?:cancel\w*|anul\w*)\b/;
+/** «déjalo así», «mejor déjelo así», «déjenlo así». */
+const WITHDRAW_KEEP = /\bdej(?:a|e|en)(?:lo|la)\s+asi\b/;
+/** «siempre sí lo quiero», «sí lo quiero siempre». */
+const WITHDRAW_WANTS =
+  /\b(?:siempre\s+si\s+(?:lo|la)\s+quiero|si\s+(?:lo|la)\s+quiero\s+siempre)\b/;
+/** «retira mi solicitud (de cancelación)», «cancela la cancelación». */
+const WITHDRAW_REQUEST =
+  /\b(?:retir\w*\s+(?:la\s+|mi\s+|su\s+)?(?:solicitud|cancelacion)|cancel\w*\s+(?:la\s+|mi\s+)?(?:solicitud\s+de\s+)?cancelacion)\b/;
+
+/**
+ * natural-language T19e (S23): «ya no quiero cancelarlo», «déjalo así»,
+ * «mejor no lo cancelen», «retira mi solicitud de cancelación» — the
+ * customer takes back a cancel request. Pure and conservative; the caller
+ * acts only while a cancellation of the customer is in review, so a «déjalo
+ * así» about anything else routes on. A question («¿no que ya estaba
+ * cancelado?») or backorder wording is never a withdraw.
+ */
+export function classifySaleCancelWithdraw(
+  text: unknown,
+): SaleCancelWithdraw | null {
+  if (typeof text !== 'string' || text.length > MAX_LENGTH) return null;
+  if (/[?¿]/.test(text)) return null;
+  const rest = normalize(text);
+  if (rest === '') return null;
+  if (/\bbo\s*-?\s*\d/.test(rest)) return null;
+  if (classifyBackorderRequest(text)?.explicit === true) return null;
+  if (
+    !WITHDRAW_NEGATED_CANCEL.test(rest) &&
+    !WITHDRAW_KEEP.test(rest) &&
+    !WITHDRAW_WANTS.test(rest) &&
+    !WITHDRAW_REQUEST.test(rest)
+  )
+    return null;
+  return { folio: saleFolioIn(text) };
+}

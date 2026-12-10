@@ -1131,3 +1131,73 @@ describe('a folio without digits is no folio (T17, S20)', () => {
     expect(myOrdersReply(state, { folio: '/' })).not.toContain('No encontré');
   });
 });
+
+describe('a pending cancellation in the state (T19e, S23)', () => {
+  const pending = order({
+    folio: 'A-202612-000046',
+    paidCents: 45900,
+    debtCents: 0,
+    paymentState: 'PAID',
+    cancellable: false,
+    cancelBlockReason: 'CANCEL_PENDING_APPROVAL',
+    pendingCancellation: {
+      requestId: 'req-1',
+      folio: 'S-000241',
+      requestedAt: '2026-12-08T17:30:00.000Z',
+    },
+  });
+
+  it('the snapshot says the order has a cancellation in review (no second request)', () => {
+    const text = customerStateContext(state({ orders: [pending] }), null);
+    expect(text).toContain(
+      '- Pedido A-202612-000046: total $267.00; pago: pagado; entrega: pendiente de entrega; cancelación solicitada, en revisión con el equipo (solicitud S-000241).',
+    );
+  });
+
+  it('cancelBlockReason CANCEL_PENDING_APPROVAL alone also counts', () => {
+    const text = customerStateContext(
+      state({ orders: [{ ...pending, pendingCancellation: null }] }),
+      null,
+    );
+    expect(text).toContain(
+      'cancelación solicitada, en revisión con el equipo.',
+    );
+  });
+
+  it('the status of that order says the cancellation is in review', () => {
+    expect(myOrdersReply(state({ orders: [pending] }))).toContain(
+      'Su solicitud de cancelación de este pedido está en revisión con el equipo; le aviso por aquí.',
+    );
+  });
+
+  it('a summary bullet says it too', () => {
+    const reply = myOrdersReply(
+      state({ orders: [pending, order({ saleId: 's-2', folio: 'A-2' })] }),
+    );
+    expect(reply).toContain(
+      '• A-202612-000046 ($267.00): ya está pagado; pendiente de entrega; cancelación en revisión.',
+    );
+  });
+
+  it('an order without a pending cancellation keeps today’s copy', () => {
+    const plain = order({ folio: 'A-202612-000046' });
+    expect(customerStateContext(state({ orders: [plain] }), null)).toContain(
+      '- Pedido A-202612-000046: total $267.00; pago: pendiente de pago; entrega: pendiente de entrega.',
+    );
+    expect(myOrdersReply(state({ orders: [plain] }))).not.toContain(
+      'cancelación',
+    );
+  });
+
+  it('tú pair of the status line', () => {
+    expect(
+      applyCustomerStyle(myOrdersReply(state({ orders: [pending] })), {
+        register: 'tu',
+        emojis: false,
+        tone: 'casual',
+      }),
+    ).toContain(
+      'Tu solicitud de cancelación de este pedido está en revisión con el equipo; te aviso por aquí.',
+    );
+  });
+});
