@@ -31,7 +31,7 @@ Owner request 2026-12-08 after the live audit (audit-fixes.md L43-L44). The mode
 - T11 [S12] Order status with items and total; follow-up detail questions. Route: gentle-ai-worker. Commit: fd947538
 - T12 [S13] Overdue notice copy per request type. Route: parent inline or worker. Commit: 3a00d7e4
 - T13 [S14, S15] Short focused follow-up answers about the order just shown. Route: gentle-ai-worker (with T12). Commit: 3a00d7e4
-- T14 [S16, S17, S18] Next step after state answers. Route: gentle-ai-worker. Commit: —
+- T14 [S16, S17, S18] Next step after state answers. Route: gentle-ai-worker. Commit: 594293dc
 - T7 [S8] Per-presentation restock and backorder (chatbot + backend contract). Route: backend coordination first, then gentle-ai-worker. Commit: —
 - T8 [S9] Investigation of capability limits that would raise the bot's level. Route: gentle-ai-explore (read-only), then discuss with the owner. Commit: —
 - T5 [S6] Customer link on restock/expiration requests (audit-fixes T20). Route: gentle-ai-worker. Commit: 57e446fb, 319017f3
@@ -63,3 +63,4 @@ Owner request 2026-12-08 after the live audit (audit-fixes.md L43-L44). The mode
 - L23 (2026-12-09): live step 10 PASS after deploy: «Tiene 2 pedidos pendientes de pago: • A-202612-000004 · [PRUEBA] Alimento para Peces Tropicales 100 g: $178.00 por pagar. • A-202612-000003 · [PRUEBA] Croquetas Naturales Sin Grano de Salmón y Camote p…, entre otros: $2,318.00 por pagar.» (owner verified data). No next step → S16/T14.
 - L24 (2026-12-09): live step 11: «¿cómo le pago el de 178?» → transfer details for A-202612-000004 (correct order) → S17.
 - L25 (2026-12-09): live step 12 FAIL → S18 (model used getStoreInfo for «y el otro, ¿lo puedo pagar en la tienda?»).
+- L26 (2026-12-09): T14 594293dc. Order history has no fulfilment field: delivery = shippingAddress set; pickup only for this chat's placed order; else unknown → bot asks. Backend ask (owner decides): expose fulfillmentMode (PICKUP/DELIVERY) in order history so earlier orders answer correctly. Oracle 506/506 (live full run ≈ $5.36 → use EVAL_MAX_USD=7).
