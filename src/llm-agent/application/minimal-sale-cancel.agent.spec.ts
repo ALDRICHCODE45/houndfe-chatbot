@@ -6,6 +6,8 @@ import type {
   BackorderClient,
 } from '../../backorders/domain/backorder';
 import type { ChatbotApiClient } from '../../chatbot-api/domain/chatbot-api.client';
+import { CustomerProfileService } from '../../customer-profile/application/customer-profile.service';
+import { InMemoryCustomerProfileStore } from '../../customer-profile/infrastructure/in-memory-customer-profile.store';
 import type { OrderHistoryResponse } from '../../chatbot-api/domain/dtos/sales.dto';
 import { InMemoryConversationStore } from '../../conversation/infrastructure/in-memory-conversation.store';
 import type { AskTeamOutcome } from '../../human-requests/application/human-request-create.service';
@@ -110,6 +112,8 @@ function setup(
     flag?: boolean;
     history?: OrderHistoryResponse[];
     backorders?: BackorderBot[];
+    /** T19c: the forget-data route (S4a) is on. */
+    profiles?: boolean;
   } = {},
 ) {
   const store = new InMemoryConversationStore();
@@ -202,7 +206,12 @@ function setup(
     undefined,
     undefined,
     undefined,
-    undefined,
+    options.profiles === true
+      ? new CustomerProfileService(
+          new InMemoryCustomerProfileStore(),
+          () => new Date('2026-12-10T18:00:00.000Z'),
+        )
+      : undefined,
     undefined,
     team,
     payment,
@@ -244,6 +253,7 @@ function setup(
       },
     });
   return {
+    agent,
     api,
     store,
     team,
@@ -371,6 +381,95 @@ describe('cancel a placed order through the customer turn (T19b)', () => {
       expect.anything(),
       expect.objectContaining({ cancel: true }),
     );
+  });
+});
+
+describe('the cancel question never outlives the turn that asked it (T19c B1)', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  const ask = async (h: ReturnType<typeof setup>) => {
+    expect(reply(await h.turn('cancela mi pedido A-202612-000046'))).toBe(
+      QUESTION,
+    );
+  };
+
+  it('question → a tap of another flow’s button (answered later) → «sí» never cancels', async () => {
+    const h = setup();
+    await ask(h);
+    await h.turn('Pagar', [say('Inventado')], `order_pay:${SALE}`);
+    await h.turn('sí', [say('¿Sí qué?')]);
+    expect(h.api.cancelSale).not.toHaveBeenCalled();
+  });
+
+  it('question → a tap answered by an earlier route (cart) → «sí» never cancels', async () => {
+    const h = setup();
+    await ask(h);
+    await h.turn('No', [say('Inventado')], 'cart_clear:no');
+    await h.turn('sí', [say('¿Sí qué?')]);
+    expect(h.api.cancelSale).not.toHaveBeenCalled();
+  });
+
+  it('question → the forget-data route answers → «sí» never cancels (nor deletes)', async () => {
+    const h = setup({ profiles: true });
+    await ask(h);
+    const forget = await h.turn('borra mis datos');
+    expect(reply(forget)).toContain('¿Seguro que quiere que borre');
+    expect(reply(await h.turn('no'))).toContain('no borré nada');
+    await h.turn('sí', [say('¿Sí qué?')]);
+    expect(h.api.cancelSale).not.toHaveBeenCalled();
+  });
+
+  it('question → the cart route answers («vacía mi carrito», already empty) → «sí» never cancels', async () => {
+    const h = setup();
+    await ask(h);
+    const before = h.seen.length;
+    await h.turn('vacía mi carrito');
+    expect(h.seen).toHaveLength(before);
+    await h.turn('sí', [say('¿Sí qué?')]);
+    expect(h.api.cancelSale).not.toHaveBeenCalled();
+  });
+
+  it('question → the model answers another question → «sí» never cancels', async () => {
+    const h = setup();
+    await ask(h);
+    await h.turn('¿y a qué hora abren mañana?', [say('Abrimos a las 9.')]);
+    await h.turn('sí', [say('¿Sí qué?')]);
+    expect(h.api.cancelSale).not.toHaveBeenCalled();
+  });
+
+  it('question → a 📍 location pin → «sí» never cancels', async () => {
+    const h = setup();
+    await ask(h);
+    await h.agent.answerLocationPin({
+      senderId: SENDER,
+      latitude: 19.4,
+      longitude: -99.1,
+    });
+    await h.turn('sí', [say('¿Sí qué?')]);
+    expect(h.api.cancelSale).not.toHaveBeenCalled();
+  });
+
+  it('question → «sí» still cancels exactly once', async () => {
+    const h = setup();
+    await ask(h);
+    expect(reply(await h.turn('sí'))).toBe(
+      'Listo, cancelé su pedido *A-202612-000046*.',
+    );
+    await h.turn('sí', [say('¿Sí qué?')]);
+    expect(h.api.cancelSale).toHaveBeenCalledTimes(1);
+  });
+
+  it('a redelivered [Sí, cancelar] tap replays the same key (the second POST replays)', async () => {
+    const h = setup();
+    const asked = await h.turn('cancela mi pedido A-202612-000046');
+    const yes = buttons(asked)[0].id;
+    await h.turn('SÍ', [say('Inventado')], yes);
+    await h.turn('SÍ', [say('Inventado')], yes);
+    const keys = (h.api.cancelSale.mock.calls as unknown[][]).map(
+      (call) => (call[1] as { idempotencyKey: string }).idempotencyKey,
+    );
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).toBe(keys[1]);
   });
 });
 

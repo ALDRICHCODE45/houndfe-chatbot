@@ -2154,6 +2154,14 @@ export class MinimalCatalogAgentService
    */
   private readonly cartClearConfirmations = new Map<string, number>();
   /**
+   * natural-language T19c (S23, verify B1): senders whose current turn was
+   * answered by the sale-cancel flow (`presentSaleCancelTurn`). Any other
+   * answer (another route, another button, the model, a location pin)
+   * spends the «¿Cancelo su pedido *A-…*?» question, so a later «sí» to
+   * something else never cancels.
+   */
+  private readonly saleCancelTurns = new Set<string>();
+  /**
    * natural-language T21 (S24c): per sender, the available-quantity offer
    * the bot's last message made and when it expires (process-local).
    */
@@ -2301,6 +2309,7 @@ export class MinimalCatalogAgentService
     }
     this.interrupted.delete(input.senderId);
     this.busy.add(input.senderId);
+    this.saleCancelTurns.delete(input.senderId);
     try {
       // S4: restore the sender's durable gates (pending summaries,
       // references, RESTOCK question) before any route reads them.
@@ -2317,6 +2326,10 @@ export class MinimalCatalogAgentService
       if (this.interrupted.delete(input.senderId)) {
         this.order?.dismiss(input.senderId);
       }
+      // T19c (B1): a turn the sale-cancel flow did not answer spends its
+      // question (also a failed turn).
+      if (!this.saleCancelTurns.delete(input.senderId))
+        this.saleCancel?.dismiss(input.senderId);
       this.busy.delete(input.senderId);
       this.petsOverBudget.delete(input.senderId);
       this.petArchivedChecks.delete(input.senderId);
@@ -4247,10 +4260,16 @@ export class MinimalCatalogAgentService
   }): Promise<MinimalCatalogAgentDecision | null> {
     const service = this.saleCancel!;
     if (
-      input.interactiveReplyId !== undefined
-        ? parseInteractiveReplyId(input.interactiveReplyId)?.kind !==
-          'sale_cancel'
-        : !service.hasPendingQuestion(input.senderId)
+      input.interactiveReplyId !== undefined &&
+      parseInteractiveReplyId(input.interactiveReplyId)?.kind !== 'sale_cancel'
+    ) {
+      // T19c (B1): another button is another message: it spends the question.
+      service.dismiss(input.senderId);
+      return null;
+    }
+    if (
+      input.interactiveReplyId === undefined &&
+      !service.hasPendingQuestion(input.senderId)
     )
       return null;
     let turn: MinimalSaleCancelTurn | null;
@@ -4316,6 +4335,8 @@ export class MinimalCatalogAgentService
     input: { senderId: string; text: string },
     turn: MinimalSaleCancelTurn,
   ): Promise<MinimalCatalogAgentDecision> {
+    // T19c (B1): this turn is the flow's own; its question (if any) stays.
+    this.saleCancelTurns.add(input.senderId);
     this.order?.dismiss(input.senderId);
     if (turn.kind === 'reply' && turn.canceledSaleId !== undefined)
       await this.payment?.forgetPlacedSale(input.senderId, turn.canceledSaleId);
@@ -9234,6 +9255,8 @@ export class MinimalCatalogAgentService
     longitude?: number;
   }): Promise<string> {
     const { senderId } = input;
+    // T19c (B1): a pin is another message: it spends the cancel question.
+    this.saleCancel?.dismiss(senderId);
     let text = LOCATION_PIN_GENERIC_REPLY;
     try {
       text = await this.locationPinCopy(input);

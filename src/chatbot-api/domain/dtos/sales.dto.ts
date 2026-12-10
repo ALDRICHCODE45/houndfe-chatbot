@@ -22,7 +22,10 @@ export const CancelSaleInputSchema = z.object({
     'DUPLICATE_SALE',
     'OTHER',
   ]),
-  cashierUserId: z.string().min(1),
+  /** T19c: optional for v2 only (contract §4.2: absent → the sale's own
+   *  cashier; the answer to 422 CASHIER_NOT_FOUND is to omit it). Today's
+   *  backend (flag off) requires it: the client refuses to send without. */
+  cashierUserId: z.string().min(1).optional(),
   /** T19a: the customer's phone (backend v2 ownership check). Sent only with
    *  `CHATBOT_API_CANCEL_V2`; required then. */
   customer: z
@@ -48,8 +51,9 @@ export interface CancelSaleInput {
     | 'DUPLICATE_SALE'
     | 'OTHER';
   /** UUID of the cashier / bot identity. Injected from
-   *  `CHATBOT_API_CASHIER_USER_ID`; never model-supplied. */
-  cashierUserId: string;
+   *  `CHATBOT_API_CASHIER_USER_ID`; never model-supplied. T19c: omitted only
+   *  by the v2 retry after 422 CASHIER_NOT_FOUND (required with the flag off). */
+  cashierUserId?: string;
   /** T19a: customer phone derived from the sender wa_id
    *  (`parseMexicanWhatsAppPhone`); the client sends it only with
    *  `CHATBOT_API_CANCEL_V2` on. */

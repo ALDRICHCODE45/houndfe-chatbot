@@ -76,3 +76,13 @@ Only with `CHATBOT_API_CANCEL_V2=true` (off: no route, no tool, no staff notice,
 
 The question is process-local (5 min, no gate kind): a restart loses only the typed yes; the tap still works. `sale.cancel_*` / `refund.settled` stay STALE (T2/T3).
 
+## 8. T19c — verify fixes (L53)
+
+| Fix | Behaviour |
+| --- | --- |
+| B1 stale question | The «¿Cancelo su pedido *A-…*?» question lives only until the next turn. Any turn not answered by the sale-cancel flow (another button, an earlier route such as forget-data or cart, the model, a 📍 pin, a failed turn) dismisses it (per-turn flag set by `presentSaleCancelTurn`; a non-cancel tap also dismisses explicitly). A later «sí» never cancels (sim `98-cancel-stale-question`). |
+| «¿cancelar?» | A bare cancel verb counts as yes only without `?` / `¿`. |
+| Unknown folio | A named sale folio that is not in the customer's history → «No encuentro ese pedido a su nombre. ¿Me dice el folio?» (never «the only open order»). |
+| Replay by others | A `200` with `canceledVia` `POS` or `SYSTEM` → «Su pedido *A-…* ya está cancelado.» (never «Listo, cancelé…»); the placed sale is still forgotten. |
+| `CASHIER_NOT_FOUND` | Contract §4.9 («omitir el campo»): the same attempt (same key) is retried once without `cashierUserId` (backend uses the sale's cashier); logged by code. `cashierUserId` is optional in `CancelSaleInput` for v2 only; with the flag off the client refuses to send without it (`CANCEL_CASHIER_REQUIRED`, no HTTP). |
+| Stale yes tap | A [Sí, cancelar] tap with no live question for that sale re-reads the history first: not cancellable / in review / cancelled → the explanation (team when blocked), no POST. Gone from the history (already cancelled) or unreadable history → the POST (it replays). |

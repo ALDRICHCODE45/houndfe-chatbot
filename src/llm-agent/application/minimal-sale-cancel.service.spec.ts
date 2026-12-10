@@ -479,6 +479,159 @@ describe('MinimalSaleCancelService (T19b)', () => {
     expect(first).toBe(second);
   });
 
+  // ---------------------------------------------------------------- T19c
+
+  it('T19c (a): «¿cancelar?» / «¿cancelo?» while the question is live is not a yes', async () => {
+    const w = world();
+    await w.ask('cancela mi pedido');
+    await expect(w.say('¿cancelar?')).resolves.toBeNull();
+    await w.ask('cancela mi pedido');
+    await expect(w.say('cancela?')).resolves.toBeNull();
+    expect(w.api.cancelSale).not.toHaveBeenCalled();
+  });
+
+  it('T19c (a): a bare «cancélalo» / «cancela» is still a yes', async () => {
+    const w = world();
+    await w.ask('cancela mi pedido');
+    expect(replyOf(await w.say('cancélalo'))).toBe(
+      'Listo, cancelé su pedido *A-202612-000046*.',
+    );
+    await w.ask('cancela mi pedido');
+    expect(replyOf(await w.say('Cancela!'))).toBe(
+      'Listo, cancelé su pedido *A-202612-000046*.',
+    );
+    expect(w.api.cancelSale).toHaveBeenCalledTimes(2);
+  });
+
+  it('T19c (b): a named folio that is not in the history says so (never the only open order)', async () => {
+    const w = world();
+    const turn = await w.ask('cancela el S-000017', 'S-000017');
+    expect(replyOf(turn)).toBe(
+      'No encuentro ese pedido a su nombre. ¿Me dice el folio?',
+    );
+    expect(w.service.hasPendingQuestion(SENDER)).toBe(false);
+    // A typo of the real folio, read from the text.
+    expect(replyOf(await w.ask('cancela el A-202612-000064'))).toBe(
+      'No encuentro ese pedido a su nombre. ¿Me dice el folio?',
+    );
+    expect(w.service.hasPendingQuestion(SENDER)).toBe(false);
+    // The right folio still asks.
+    expect(replyOf(await w.ask('cancela el A-202612-000046'))).toBe(
+      '¿Cancelo su pedido *A-202612-000046* ($459.00)?',
+    );
+  });
+
+  it.each(['POS', 'SYSTEM'])(
+    'T19c (c): a 200 replay with canceledVia %s says it is already cancelled (never «Listo, cancelé»)',
+    async (via) => {
+      const w = world();
+      w.api.cancelSale.mockResolvedValue(canceled({ canceledVia: via }));
+      await w.ask('cancela mi pedido');
+      const turn = await w.say('sí');
+      expect(replyOf(turn)).toBe(
+        'Su pedido *A-202612-000046* ya está cancelado.',
+      );
+      expect(turn).toMatchObject({ canceledSaleId: SALE });
+    },
+  );
+
+  it('T19c (c): canceledVia BOT (or absent) still says «Listo, cancelé»', async () => {
+    const w = world();
+    w.api.cancelSale.mockResolvedValueOnce(canceled({ canceledVia: null }));
+    await w.ask('cancela mi pedido');
+    expect(replyOf(await w.say('sí'))).toBe(
+      'Listo, cancelé su pedido *A-202612-000046*.',
+    );
+  });
+
+  it('T19c (d): 422 CASHIER_NOT_FOUND retries once without cashierUserId, same key', async () => {
+    const w = world();
+    w.api.cancelSale
+      .mockRejectedValueOnce(
+        new ChatbotApiError(
+          'x',
+          422,
+          { error: 'CASHIER_NOT_FOUND' },
+          'CASHIER_NOT_FOUND',
+        ),
+      )
+      .mockResolvedValueOnce(canceled());
+    await w.ask('cancela mi pedido');
+    expect(replyOf(await w.say('sí'))).toBe(
+      'Listo, cancelé su pedido *A-202612-000046*.',
+    );
+    const calls = w.api.cancelSale.mock.calls.map(
+      (call: unknown[]) =>
+        call[1] as { cashierUserId?: string; idempotencyKey: string },
+    );
+    expect(calls).toHaveLength(2);
+    expect(calls[0].cashierUserId).toBe(CASHIER);
+    expect(calls[1]).not.toHaveProperty('cashierUserId');
+    expect(calls[1].idempotencyKey).toBe(calls[0].idempotencyKey);
+  });
+
+  it.each([
+    [
+      'shipped',
+      order({
+        cancellable: false,
+        cancelBlockReason: 'SHIPPED',
+        deliveryStatus: 'SHIPPED',
+      }),
+      'ya va en camino',
+      1,
+    ],
+    [
+      'in review',
+      order({
+        cancellable: false,
+        cancelBlockReason: 'CANCEL_PENDING_APPROVAL',
+        pendingCancellation: {
+          requestId: 'r',
+          folio: 'S-1',
+          requestedAt: null,
+        },
+      }),
+      'ya está en revisión',
+      0,
+    ],
+  ] as const)(
+    'T19c (e): a stale yes tap (no open question) on a %s order explains; no POST',
+    async (_name, current, reply, teamCalls) => {
+      const w = world([current]);
+      const turn = await w.say('SÍ', `sale_cancel:yes:${SALE}:attemptX9`);
+      expect(replyOf(turn)).toContain(reply);
+      expect(w.api.cancelSale).not.toHaveBeenCalled();
+      expect(w.team).toHaveBeenCalledTimes(teamCalls);
+      expect(w.service.hasPendingQuestion(SENDER)).toBe(false);
+    },
+  );
+
+  it('T19c (e): a yes tap whose sale left the history (already cancelled) still POSTs and replays', async () => {
+    const w = world([]);
+    const tap = `sale_cancel:yes:${SALE}:attemptX9`;
+    expect(replyOf(await w.say('SÍ', tap))).toBe(
+      'Listo, cancelé su pedido *A-202612-000046*.',
+    );
+    w.api.getOrderHistory.mockRejectedValue(new Error('down'));
+    expect(replyOf(await w.say('SÍ', tap))).toBe(
+      'Listo, cancelé su pedido *A-202612-000046*.',
+    );
+    expect(w.api.cancelSale).toHaveBeenCalledTimes(2);
+  });
+
+  it('T19c (e): the yes tap of the live question does not re-read the history', async () => {
+    const w = world();
+    const asked = await w.ask('cancela mi pedido');
+    const yes = (
+      asked as unknown as { interactive: { buttons: Array<{ id: string }> } }
+    ).interactive.buttons[0].id;
+    w.api.getOrderHistory.mockClear();
+    await w.say('SÍ', yes);
+    expect(w.api.getOrderHistory).not.toHaveBeenCalled();
+    expect(w.api.cancelSale).toHaveBeenCalledTimes(1);
+  });
+
   it('an unreadable history says so; a non-Mexican sender is not handled', async () => {
     const w = world();
     w.api.getOrderHistory.mockRejectedValue(new Error('down'));

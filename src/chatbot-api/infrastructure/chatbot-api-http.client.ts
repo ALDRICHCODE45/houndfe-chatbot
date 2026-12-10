@@ -937,8 +937,9 @@ export class ChatbotApiHttpClient
    *     `X-Idempotency-Key` (the current backend rejects unknown keys with
    *     400 and derives its own key `sale:cancel:<saleId>`); `customer` and
    *     `idempotencyKey` are ignored.
-   *   - on: `{phoneCountryCode, phone, reason, cashierUserId}` +
-   *     `X-Idempotency-Key` (when given). Without `customer` nothing is sent:
+   *   - on: `{phoneCountryCode, phone, reason, cashierUserId?}` +
+   *     `X-Idempotency-Key` (when given); T19c: `cashierUserId` is omitted
+   *     when absent (only the retry after 422 CASHIER_NOT_FOUND). Without `customer` nothing is sent:
    *     `ChatbotApiError` `CANCEL_CUSTOMER_PHONE_REQUIRED` (status null).
    * The response is read tolerantly whatever the flag says
    * (`parseCancelSaleResponse`): today's 200, v2 200 `CANCELED` (+ `refund`),
@@ -950,16 +951,28 @@ export class ChatbotApiHttpClient
     dto: CancelSaleInput,
   ): Promise<CancelSaleResponse> {
     const parsed = CancelSaleInputSchema.parse(dto);
+    const v2 = this.cancelV2Enabled();
+    // T19c: only v2 may omit the cashier (the backend uses the sale's).
+    if (!v2 && parsed.cashierUserId === undefined) {
+      throw new ChatbotApiError(
+        'Sale cancel requires the cashier user id',
+        null,
+        undefined,
+        'CANCEL_CASHIER_REQUIRED',
+      );
+    }
     const legacyBody = {
       reason: parsed.reason,
-      cashierUserId: parsed.cashierUserId,
+      ...(parsed.cashierUserId === undefined
+        ? {}
+        : { cashierUserId: parsed.cashierUserId }),
     };
     let config: AxiosRequestConfig = {
       method: 'POST',
       url: `/chatbot-api/sales/${encodeURIComponent(saleId)}/cancel`,
       data: legacyBody,
     };
-    if (this.cancelV2Enabled()) {
+    if (v2) {
       if (parsed.customer === undefined) {
         throw new ChatbotApiError(
           'Sale cancel v2 requires the customer phone',

@@ -1234,6 +1234,30 @@ describe('ChatbotApiHttpClient', () => {
       },
     );
 
+    it('T19c: flag true without cashierUserId: the v2 body omits it (contract: the actor defaults to the sale cashier)', async () => {
+      httpService.request.mockReturnValue(of(axiosResponse(legacyBody)));
+      const { cashierUserId: _omit, ...noCashier } = v2Input;
+      void _omit;
+      await withFlag(true).cancelSale(SALE, noCashier);
+      expect(sentConfig().data).toEqual({
+        phoneCountryCode: '52',
+        phone: '5512349901',
+        reason: 'CUSTOMER_REQUEST',
+      });
+    });
+
+    it('T19c: flag off without cashierUserId: no HTTP (today’s backend requires it)', async () => {
+      const { cashierUserId: _omit, ...noCashier } = v2Input;
+      void _omit;
+      await expect(
+        withFlag(false).cancelSale(SALE, noCashier),
+      ).rejects.toMatchObject({
+        errorCode: 'CANCEL_CASHIER_REQUIRED',
+        statusCode: null,
+      });
+      expect(httpService.request).not.toHaveBeenCalled();
+    });
+
     it('flag true without the customer phone: no HTTP, ChatbotApiError CANCEL_CUSTOMER_PHONE_REQUIRED', async () => {
       const noPhone = {
         reason: v2Input.reason,
@@ -3063,11 +3087,14 @@ describe('ChatbotApiHttpClient', () => {
       expect(r.success).toBe(false);
     });
 
-    it('rejects when cashierUserId is missing', () => {
+    // T19c: optional in the schema (the v2 retry after 422 CASHIER_NOT_FOUND
+    // omits it); with the flag off the client still refuses to send without
+    // it («flag off without cashierUserId: no HTTP» above).
+    it('accepts a missing cashierUserId (v2 only; the legacy client refuses)', () => {
       const r = CancelSaleInputSchema.safeParse({
         reason: 'CUSTOMER_REQUEST',
       });
-      expect(r.success).toBe(false);
+      expect(r.success).toBe(true);
     });
 
     it('rejects an empty cashierUserId', () => {

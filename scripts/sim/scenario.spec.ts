@@ -116,6 +116,7 @@ describe('sim example scenarios', () => {
     expect(seeded.map((s) => s.name).sort()).toEqual([
       'backorder-status',
       'cancel-paid',
+      'cancel-stale-question',
       'cancel-unpaid',
       'clear-cart',
       'forget-data-no',
