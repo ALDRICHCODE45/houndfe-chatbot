@@ -1,0 +1,14 @@
+# Pending smokes on real WhatsApp (owner)
+Things the local simulator cannot prove (Meta delivery, templates, real media, production backend data). Each item says what to send and what to expect. The agent adds items as work lands; the owner marks them done.
+
+## Pending
+- [ ] W1. Deploy check after `git push` + Dokploy: send «Hola» → greeting reply arrives (Meta delivery with the current build).
+- [ ] W2. Owed list (T13/T14, prod data): «¿tengo algo pendiente de pagar?» → «Tienes 2 pedidos pendientes de pago:» + only unpaid orders + «¿Quieres pagar alguno? Te paso los datos para transferencia.»
+- [ ] W3. Pay a listed order (T17): right after W2, «¿cómo le pago el primero?» → that order's folio and amount + transfer data.
+- [ ] W4. Pay in store for the other order (T14/T16/T17): «y el otro, ¿lo puedo pagar en la tienda?» → before the backend deploy with fulfillmentMode: «No alcanzo a ver si su pedido … ¿Cuál es su caso?»; after it: the pickup/delivery answer for that order.
+- [ ] W5. Order detail follow-up (T13): «¿cómo va lo de los peces?» then «¿qué productos son de ese pedido?» → full detail first, then «Son 3 × [PRUEBA] Alimento para Peces Tropicales 100 g, $267.00 en total.»
+- [ ] W6. Overdue notice for «hablar con una persona» (T12): ask for a person, do not take the request in the POS before its deadline → «Sigo buscando a alguien del equipo para que te atienda; en cuanto se desocupe, te escribe por aquí.»
+- [ ] W7. Backend deploy with fulfillmentMode (backend main 23b633d2): after deploying, repeat W4.
+
+## Done
+- [x] Steps 1-6, 8-10 of the 2026-12-08/09 live audit (see natural-language.md L13-L23).
