@@ -71,4 +71,10 @@ export interface InboundMirrorOnly {
   readonly mimeType?: string;
   /** Audio only: Meta flags a recorded voice note with `voice: true`. */
   readonly voice?: boolean;
+  /**
+   * natural-language T21 (S24a): location only, when Meta sent numbers in
+   * range. Given to the location reply; never logged nor mirrored.
+   */
+  readonly latitude?: number;
+  readonly longitude?: number;
 }

@@ -51,6 +51,7 @@ import {
 } from '../domain/scheduling-copy';
 import { parseSlotChoice } from '../domain/slot-choice';
 import { formatWhen, slotLabel } from '../domain/slot-time';
+import { isClearNewIntent } from '../domain/slot-question-escape';
 import type { AppointmentIntentService } from './appointment-intent.service';
 import type { SchedulingStateService } from './scheduling-state.service';
 
@@ -241,8 +242,16 @@ export class SchedulingOutOfHoursPolicy implements OutOfHoursPolicy {
         timeZone: offer.timeZone,
         now,
       });
-      if (choice.kind === 'unclear')
+      if (choice.kind === 'unclear') {
+        // natural-language T22 (S25a): a clear new intent wins over the
+        // slot question; the offer is dropped (a later «sí» or number must
+        // not book) and the normal turn answers the message.
+        if (isClearNewIntent(context.text)) {
+          await this.ports.state.clearOffer(senderId);
+          return PASS;
+        }
         return await this.onUnclear(senderId, offer, now);
+      }
       return await this.book(context, offer, choice.startsAt, now);
     } catch (error) {
       this.warn('offer handling failed, normal turn', senderId, error);

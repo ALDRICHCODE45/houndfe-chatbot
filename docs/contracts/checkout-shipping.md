@@ -108,3 +108,7 @@ pickupLocation.address falls back to the free-text sucursal address (only `forma
 ### `pickupLocation.location` (additive, 2026-11-26)
 
 Backend branch contract (`GET /chatbot-api/branch`, backend main ba138ae1) adds the store pin to the pickup response: `location: { latitude, longitude } | null` (null until staff set it via `PUT /tenants/:id/shipping-origin`). Replays of sales created before that change omit the key; the bot treats a missing key as null. Coordinates outside ±90/±180, non-numbers or extra keys fail closed like any other contract drift.
+
+### Customer location pins (natural-language T21 / S24a, 2026-12-10)
+
+The customer delivery address has no coordinate fields: the checkout context address is exactly `{ id, version, label, street, exteriorNumber, interiorNumber, zipCode, neighborhood, municipality, city, state, visualReferences, carrierPhone }` and the checkout DTO refuses extra keys (`checkout.dto.spec.ts`: `{ street, latitude }` fails). A 📍 pin the customer sends while a NEW delivery address is still missing fields is stored as text in `visualReferences` (max 500): `Ubicación compartida por WhatsApp: https://maps.google.com/?q=<lat>,<lng>` (6 decimals; a later pin replaces that part; the customer's own references are kept, joined with « · »). A complete draft or a saved address is never changed by a pin. Real coordinates on the address would need a backend contract change (new optional fields), not requested yet. The pin is still mirrored to the inbox as a `LOCATION` marker.

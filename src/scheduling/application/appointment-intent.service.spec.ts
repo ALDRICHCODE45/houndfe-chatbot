@@ -1072,6 +1072,18 @@ describe('AppointmentIntentService (T4)', () => {
       expect(h.rescheduleRequest).not.toHaveBeenCalled();
     });
 
+    // natural-language T22 (S25a): a clear new intent wins over the
+    // reschedule slot question too.
+    it.each(['borra mis datos', '¿cómo va mi pedido apartado?'])(
+      'a clear new intent «%s» drops the reschedule offer and passes',
+      async (text) => {
+        const h = setup({ offer: rescheduleOffer() });
+        await expect(h.handle(text)).resolves.toEqual({ kind: 'pass' });
+        expect((await h.state.read(SENDER)).offer).toBeNull();
+        expect(h.rescheduleRequest).not.toHaveBeenCalled();
+      },
+    );
+
     it('an expired offer is dropped and the agent answers', async () => {
       const h = setup({
         offer: rescheduleOffer({

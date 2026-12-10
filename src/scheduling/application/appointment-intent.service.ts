@@ -1,3 +1,4 @@
+import { isClearNewIntent } from '../domain/slot-question-escape';
 import { Logger } from '@nestjs/common';
 import { createHash, randomUUID } from 'node:crypto';
 import { conversationRefFor } from '../../backend-outbox/domain/backend-outbox';
@@ -564,7 +565,12 @@ export class AppointmentIntentService {
       now,
     });
     if (choice.kind === 'unclear') {
-      if (offer.unclearCount + 1 >= MAX_UNCLEAR) {
+      // natural-language T22 (S25a): a clear new intent wins over the
+      // reschedule question (offer dropped, the normal turn answers).
+      if (
+        offer.unclearCount + 1 >= MAX_UNCLEAR ||
+        isClearNewIntent(context.text)
+      ) {
         await this.ports.state.clearOffer(senderId);
         return PASS;
       }

@@ -271,12 +271,15 @@ export class WebhookDispatcherService {
       await this.recordInbound(message, rawTypes.get(message.messageId));
 
       // ─── (1c) T2 mirror-only silent types ─────────────────────────
-      // Sticker, video and location (and any ops-phone audio) are recorded
-      // for the inbox only: no claim, no reply, never the agent. The mirror
-      // is idempotent on the wamid, so a redelivery needs no dedup row.
+      // Sticker and video (and any ops-phone audio or location) are
+      // recorded for the inbox only: no claim, no reply, never the agent.
+      // The mirror is idempotent on the wamid, so a redelivery needs no
+      // dedup row. natural-language T21 (S24a): a customer's location pin
+      // goes on like audio (claim, gates) and gets the location reply.
       if (
         message.mirrorOnly !== undefined &&
-        (message.mirrorOnly.type !== 'audio' ||
+        ((message.mirrorOnly.type !== 'audio' &&
+          message.mirrorOnly.type !== 'location') ||
           this.humanHandoff.isOpsSender(message.senderId))
       ) {
         this.logger.debug(
@@ -449,6 +452,22 @@ export class WebhookDispatcherService {
               `markSeen failed for ${fingerprintMessageId(message.messageId)}: ${describeError(error)}`,
             );
           }
+          continue;
+        }
+
+        // ─── natural-language T21 (S24a): a 📍 location pin ────────────
+        // Already mirrored (step 1b). The agent answers without the LLM:
+        // thanks, and the written address (attached as the delivery
+        // reference while a new address is being collected).
+        if (message.mirrorOnly?.type === 'location') {
+          const { latitude, longitude } = message.mirrorOnly;
+          const reply = await this.minimalCatalogAgent.answerLocationPin({
+            senderId: message.senderId,
+            ...(latitude === undefined || longitude === undefined
+              ? {}
+              : { latitude, longitude }),
+          });
+          await this.replyAndMarkSeen(message, reply);
           continue;
         }
 
@@ -1583,7 +1602,21 @@ function normalizeMirrorOnly(
   message: WebhookMessageDto,
   type: InboundMirrorOnly['type'],
 ): InboundMirrorOnly | null {
-  if (type === 'video' || type === 'location') return { type };
+  if (type === 'video') return { type };
+  if (type === 'location') {
+    // natural-language T21 (S24a): the coordinates, only when both are
+    // numbers in range (the DTO already checked they are numbers).
+    const latitude = message.location?.latitude;
+    const longitude = message.location?.longitude;
+    return typeof latitude === 'number' &&
+      typeof longitude === 'number' &&
+      Number.isFinite(latitude) &&
+      Number.isFinite(longitude) &&
+      Math.abs(latitude) <= 90 &&
+      Math.abs(longitude) <= 180
+      ? { type, latitude, longitude }
+      : { type };
+  }
   const payload = type === 'audio' ? message.audio : message.sticker;
   if (
     !payload ||

@@ -82,6 +82,11 @@ import {
   classifyForgetDataConfirmation,
   isForgetDataRequest,
 } from '../domain/forget-data-request';
+import {
+  isAddAvailableAccept,
+  isClearCartRequest,
+  isKeepCartRequest,
+} from '../domain/cart-clear-request';
 import { parseMexicanWhatsAppPhone } from '../../sale-flow/domain/mexican-whatsapp-phone';
 import type { AssistantNoticeRecorder } from './assistant-notice-recorder';
 import type {
@@ -100,6 +105,8 @@ import {
   fulfilmentChoiceButtons,
   isSendableProductImageUrl,
   forgetDataButtons,
+  cartClearButtons,
+  partialStockButtons,
   orderConfirmationButtons,
   ORDER_BUTTONS_PROMPT,
   INTERACTIVE_LIMITS,
@@ -142,6 +149,7 @@ import {
 import {
   MINIMAL_ORDER_CONFIRMATION_TTL_MS,
   MINIMAL_ORDER_SUMMARY_HEADING,
+  minimalLineLabel,
 } from '../domain/minimal-order-confirmation';
 import {
   MINIMAL_CHECKOUT_CONFIRMATION_TTL_MS,
@@ -266,9 +274,11 @@ import { perPetAddedLead } from '../domain/minimal-cart-per-pet';
 import {
   MinimalCartService,
   minimalCartReply,
+  removedBackorderNote,
   MINIMAL_CART_NEXT_STEP_QUESTION,
   MINIMAL_CART_SUMMARY_TAIL,
   type MinimalCartResult,
+  type MinimalCartShortage,
   type MinimalCartVariantDiagnostic,
 } from './minimal-cart.service';
 import { ConversationGates } from '../../conversation-gates/application/conversation-gates';
@@ -410,6 +420,8 @@ const CART_TRACE_ERROR_CODES = new Set([
   'order_unresolved',
   'backorder_line_locked',
 ]);
+const cartTraceError = (error: string): string =>
+  CART_TRACE_ERROR_CODES.has(error) ? error : 'unrecognized_cart_error';
 
 /**
  * S13a/g: the application renders the options message of a catalog read; the
@@ -507,6 +519,65 @@ export const FORGET_MY_DATA_KEPT_REPLY =
  * (fails closed): after a restart or the expiry a «sí» deletes nothing.
  */
 export const FORGET_MY_DATA_CONFIRM_TTL_MS = 10 * 60 * 1000;
+
+/**
+ * natural-language T21 (S24b): «vacíame el carrito» deletes nothing by
+ * itself; this question goes first with [Sí, vaciar] [No].
+ */
+export const CART_CLEAR_CONFIRM_PROMPT =
+  '¿Quiere que vacíe su carrito? Se quitarán todos los productos que tiene.';
+const CART_CLEAR_BUTTONS_PROMPT = '¿Vacío su carrito?';
+export const CART_CLEARED_REPLY =
+  'Listo, vacié su carrito. ¿Le ayudo a buscar algo más?';
+export const CART_CLEAR_KEPT_REPLY =
+  'Listo, no quité nada. Su carrito sigue igual.';
+export const CART_ALREADY_EMPTY_REPLY = 'Su carrito ya está vacío.';
+/**
+ * natural-language T21 (S24b): how long the cart is kept. True to the
+ * store: the cart lives in the conversation state (Postgres) with no expiry
+ * and is only emptied by an order or by the customer; it never reserves
+ * stock and the order re-reads prices and stock.
+ */
+export const CART_KEEP_REPLY =
+  'Claro, su carrito se queda guardado en este chat y no se borra solo: cuando me escriba mañana, seguimos donde lo dejamos. Solo tome en cuenta que el carrito no aparta existencias y los precios se revisan de nuevo al hacer el pedido.';
+/**
+ * natural-language T21 (S24a): the replies to a 📍 location pin (it was
+ * mirrored only, with no reply). No pin is ever stored as coordinates: the
+ * backend address has no such fields; while a new address is being
+ * collected it becomes a Google Maps link in its visual references.
+ */
+export const LOCATION_PIN_GENERIC_REPLY =
+  'Gracias por su ubicación. ¿Es para un envío? Me ayuda con la dirección escrita (calle, número, colonia y CP).';
+export const LOCATION_PIN_ATTACHED_ASK_REPLY =
+  'Gracias por su ubicación, la agregué como referencia para la entrega. Me ayuda también con la dirección escrita (calle, número, colonia y CP).';
+export const LOCATION_PIN_ATTACHED_REPLY =
+  'Gracias por su ubicación, la agregué como referencia para la entrega.';
+export const LOCATION_PIN_CART_REPLY =
+  'Gracias por su ubicación, me sirve como referencia para la entrega. Para su envío me ayuda con la dirección escrita (calle, número, colonia y CP).';
+export const LOCATION_PIN_DELIVERY_KNOWN_REPLY =
+  'Gracias por su ubicación. Ya tengo su dirección de entrega escrita y seguimos con esa; si es otra, escríbamela (calle, número, colonia y CP).';
+const LOCATION_PIN_TRACE = new Map([
+  [LOCATION_PIN_ATTACHED_ASK_REPLY, 'attached_ask'],
+  [LOCATION_PIN_ATTACHED_REPLY, 'attached'],
+  [LOCATION_PIN_CART_REPLY, 'cart'],
+  [LOCATION_PIN_DELIVERY_KNOWN_REPLY, 'delivery_known'],
+]);
+/** What the agent history keeps of the customer's pin (never coordinates). */
+const LOCATION_PIN_USER_TURN =
+  '[El cliente compartió su ubicación de WhatsApp]';
+
+/** How long the clear-cart and available-quantity questions wait. */
+export const CART_QUESTION_TTL_MS = 10 * 60 * 1000;
+
+/** natural-language T21 (S24c): the available-quantity offer. */
+export function partialStockOfferText(shortage: MinimalCartShortage): string {
+  // Named like the cart line («Producto — Grande»).
+  const label = minimalLineLabel(shortage.name, shortage.variantName);
+  const n = shortage.available;
+  return `Solo tengo ${n} de «${label}». ${n === 1 ? '¿Le agrego esa pieza?' : `¿Le agrego las ${n}?`}`;
+}
+export const PARTIAL_STOCK_DECLINED_REPLY =
+  'Entendido, no agregué nada. ¿Le ayudo con algo más?';
 
 // T4b-fix A2: the longest a turn waits for the pet store's prepare.
 export const PET_PREPARE_BUDGET_MS = 1500;
@@ -1324,6 +1395,11 @@ type CartReply = ExpirationReply & {
    * pet with several options. `true` once `value` holds the server reply.
    */
   perPetPick?: () => Promise<boolean>;
+  /**
+   * natural-language T21 (S24c): this run's write asked for more units
+   * than the stock has; `value` is the available-quantity offer `text`.
+   */
+  stockOffer?: MinimalCartShortage & { text: string };
 };
 
 /**
@@ -2057,6 +2133,19 @@ export class MinimalCatalogAgentService
    * question expires (process-local on purpose: it fails closed).
    */
   private readonly forgetConfirmations = new Map<string, number>();
+  /**
+   * natural-language T21 (S24b): per sender, when the clear-cart question
+   * expires (process-local: after a restart a «sí» empties nothing).
+   */
+  private readonly cartClearConfirmations = new Map<string, number>();
+  /**
+   * natural-language T21 (S24c): per sender, the available-quantity offer
+   * the bot's last message made and when it expires (process-local).
+   */
+  private readonly partialStockOffers = new Map<
+    string,
+    { shortage: MinimalCartShortage; expiresAt: number }
+  >();
 
   constructor(
     @Inject(CHATBOT_API_CLIENT) private readonly chatbotApi: ChatbotApiClient,
@@ -2230,6 +2319,12 @@ export class MinimalCatalogAgentService
       // clear yes to that question (typed or tapped) deletes.
       if (this.profiles !== undefined) {
         const answered = this.answerForgetData(input);
+        if (answered !== null) return answered;
+      }
+      // natural-language T21 (S24b, S24c): the clear-cart question, the
+      // available-quantity offer and «guárdamelo para mañana».
+      if (this.cart !== undefined) {
+        const answered = await this.answerCartQuestions(input);
         if (answered !== null) return answered;
       }
       // Restock backorder S1: the reply right after the estimate's offer
@@ -3112,6 +3207,10 @@ export class MinimalCatalogAgentService
         return answer({ reply: STALE_BUTTON_FALLBACK });
       case 'forget_data':
         // Reached only without the profile store: nothing to forget.
+        return answer({ reply: STALE_BUTTON_FALLBACK });
+      case 'cart_clear':
+      case 'stock_partial':
+        // natural-language T21: reached only without the cart service.
         return answer({ reply: STALE_BUTTON_FALLBACK });
       case 'order_pay':
         // natural-language T18 (S22b): reached only when the order is not
@@ -5724,6 +5823,27 @@ export class MinimalCatalogAgentService
           continued.onSent === undefined
             ? { reply }
             : { reply, onSent: continued.onSent },
+      });
+    }
+    if (
+      cartReply.value !== null &&
+      cartReply.stockOffer !== undefined &&
+      cartReply.value === cartReply.stockOffer.text
+    ) {
+      // natural-language T21 (S24c): the available-quantity offer with its
+      // buttons; only the next message (tap or a clear yes) adds them.
+      const { text: offerText, ...shortage } = cartReply.stockOffer;
+      this.partialStockOffers.set(input.senderId, {
+        shortage,
+        expiresAt: this.suggestionNowMs() + CART_QUESTION_TTL_MS,
+      });
+      const reply = styled(offerText);
+      return finish({
+        decision: {
+          reply,
+          interactive: partialStockButtons(shortage.available, reply),
+        },
+        history: { kind: 'reply' },
       });
     }
     if (cartReply.value !== null) {
@@ -8714,6 +8834,258 @@ export class MinimalCatalogAgentService
     );
   }
 
+  /**
+   * natural-language T21 (S24b, S24c). Any message spends a pending
+   * clear-cart question or available-quantity offer (only the reply right
+   * after it answers). A clear yes (typed or tapped) acts, a clear no keeps
+   * everything, anything else goes on as a new message. A tap with no live
+   * question is stale. Then a new clear-cart request asks first, and
+   * «guárdamelo para mañana» (with a cart) says how long it is kept.
+   * `null`: not ours.
+   */
+  private async answerCartQuestions(input: {
+    senderId: string;
+    text: string;
+    interactiveReplyId?: string;
+  }): Promise<MinimalCatalogAgentDecision | null> {
+    const { senderId } = input;
+    const nowMs = this.suggestionNowMs();
+    const clearExpiry = this.cartClearConfirmations.get(senderId);
+    const clearLive = clearExpiry !== undefined && nowMs < clearExpiry;
+    this.cartClearConfirmations.delete(senderId);
+    const pendingOffer = this.partialStockOffers.get(senderId);
+    const offer =
+      pendingOffer !== undefined && nowMs < pendingOffer.expiresAt
+        ? pendingOffer.shortage
+        : null;
+    this.partialStockOffers.delete(senderId);
+    if (input.interactiveReplyId !== undefined) {
+      const intent = parseInteractiveReplyId(input.interactiveReplyId);
+      if (intent?.kind === 'cart_clear') {
+        if (!clearLive)
+          return this.answerCartPlain(input, STALE_BUTTON_FALLBACK);
+        return intent.action === 'yes'
+          ? this.clearCartNow(input)
+          : this.answerCartPlain(input, CART_CLEAR_KEPT_REPLY);
+      }
+      if (intent?.kind === 'stock_partial') {
+        if (offer === null)
+          return this.answerCartPlain(input, STALE_BUTTON_FALLBACK);
+        return intent.action === 'yes'
+          ? this.acceptPartialStock(input, offer)
+          : this.answerCartPlain(input, PARTIAL_STOCK_DECLINED_REPLY);
+      }
+      return null;
+    }
+    if (clearLive || offer !== null) {
+      const verdict =
+        !clearLive && isAddAvailableAccept(input.text)
+          ? 'accept'
+          : classifyConfirmationReply(input.text);
+      if (verdict === 'accept')
+        return clearLive
+          ? this.clearCartNow(input)
+          : this.acceptPartialStock(input, offer!);
+      if (verdict === 'decline')
+        return this.answerCartPlain(
+          input,
+          clearLive ? CART_CLEAR_KEPT_REPLY : PARTIAL_STOCK_DECLINED_REPLY,
+        );
+    }
+    const clearAsked = isClearCartRequest(input.text);
+    const keepAsked = !clearAsked && isKeepCartRequest(input.text);
+    if (!clearAsked && !keepAsked) return null;
+    const lines = await this.cart!.storedLines(senderId);
+    // Unreadable cart: the model turn (and the cart tools) handle it.
+    if (lines === null) return null;
+    if (lines.length === 0)
+      return clearAsked && /carrito/i.test(input.text)
+        ? this.answerCartPlain(input, CART_ALREADY_EMPTY_REPLY)
+        : null;
+    if (keepAsked) return this.answerCartPlain(input, CART_KEEP_REPLY);
+    this.cartClearConfirmations.set(senderId, nowMs + CART_QUESTION_TTL_MS);
+    const style = this.customerStyle(senderId, input.text);
+    const reply = applyCustomerStyle(CART_CLEAR_CONFIRM_PROMPT, style);
+    this.recordTurn(
+      senderId,
+      [
+        { role: 'user', content: input.text },
+        { role: 'assistant', content: reply },
+      ],
+      [],
+    );
+    return this.decision({
+      reply,
+      interactive: cartClearButtons(
+        applyCustomerStyle(CART_CLEAR_BUTTONS_PROMPT, style),
+      ),
+    });
+  }
+
+  /** T21 (S24b): the confirmed clear; a refused write says so. */
+  private async clearCartNow(input: {
+    senderId: string;
+    text: string;
+  }): Promise<MinimalCatalogAgentDecision> {
+    const result = await this.cart!.clear(input.senderId);
+    traceLog(
+      this.logger,
+      `minimal_catalog cart_clear result=${result.ok ? 'ok' : cartTraceError(result.error)}`,
+    );
+    if (!result.ok)
+      return this.answerCartPlain(input, minimalCartReply(result));
+    // A pending order summary was for the lines just removed.
+    this.order?.dismiss(input.senderId);
+    return this.answerCartPlain(
+      input,
+      `${CART_CLEARED_REPLY}${removedBackorderNote(result.removedBackorders)}`,
+    );
+  }
+
+  /**
+   * T21 (S24c): «sí» to «Solo tengo N de «X». ¿Le agrego las N?» sets that
+   * line to N through the cart's own write (stock and price re-read); the
+   * cart summary and its next step follow, like any cart write.
+   */
+  private async acceptPartialStock(
+    input: { senderId: string; text: string },
+    shortage: MinimalCartShortage,
+  ): Promise<MinimalCatalogAgentDecision> {
+    const { senderId } = input;
+    const result = await this.cart!.setItem(
+      senderId,
+      {
+        productId: shortage.productId,
+        ...(shortage.variantId === undefined
+          ? {}
+          : { variantId: shortage.variantId }),
+        quantity: shortage.available,
+      },
+      new Set([shortage.productId]),
+      undefined,
+      await this.cartPet(senderId),
+    );
+    traceLog(
+      this.logger,
+      `minimal_catalog stock_partial accepted result=${result.ok ? 'ok' : cartTraceError(result.error)}`,
+    );
+    if (!result.ok)
+      return this.answerCartPlain(input, minimalCartReply(result));
+    this.order?.dismiss(senderId);
+    const style = this.customerStyle(senderId, input.text);
+    const summary = minimalCartReply(result);
+    const reply = applyCustomerStyle(
+      summary.endsWith(MINIMAL_CART_SUMMARY_TAIL)
+        ? `${summary}\n\n${MINIMAL_CART_NEXT_STEP_QUESTION}`
+        : summary,
+      style,
+    );
+    this.recordTurn(
+      senderId,
+      [
+        { role: 'user', content: input.text },
+        { role: 'assistant', content: reply },
+      ],
+      [],
+    );
+    const nextStep = await this.cartNextStepInteractive(senderId, style);
+    return this.decision(
+      nextStep === undefined ? { reply } : { reply, interactive: nextStep },
+    );
+  }
+
+  /** T21: a fixed cart answer, recorded like any turn. */
+  private answerCartPlain(
+    input: { senderId: string; text: string },
+    text: string,
+  ): MinimalCatalogAgentDecision {
+    const reply = applyCustomerStyle(
+      text,
+      this.customerStyle(input.senderId, input.text),
+    );
+    this.recordTurn(
+      input.senderId,
+      [
+        { role: 'user', content: input.text },
+        { role: 'assistant', content: reply },
+      ],
+      [],
+    );
+    return this.decision({ reply });
+  }
+
+  /**
+   * natural-language T21 (S24a): the reply to a customer's 📍 location pin
+   * (styled, recorded in the history as a short user marker without the
+   * coordinates). No LLM call. While a new delivery address is being
+   * collected the pin is attached as its visual reference; with a cart and
+   * no delivery data yet, or no purchase at all, the bot asks the written
+   * address. Never throws: any failure answers the generic copy.
+   */
+  async answerLocationPin(input: {
+    senderId: string;
+    latitude?: number;
+    longitude?: number;
+  }): Promise<string> {
+    const { senderId } = input;
+    let text = LOCATION_PIN_GENERIC_REPLY;
+    try {
+      text = await this.locationPinCopy(input);
+    } catch (error) {
+      this.logger.warn(
+        `location pin: reply fallback after ${error instanceof Error ? error.name : 'unknown'}`,
+      );
+    }
+    traceLog(
+      this.logger,
+      `minimal_catalog location_pin answered=${LOCATION_PIN_TRACE.get(text) ?? 'generic'}`,
+    );
+    const reply = applyCustomerStyle(text, this.customerStyle(senderId));
+    this.recordTurn(
+      senderId,
+      [
+        { role: 'user', content: LOCATION_PIN_USER_TURN },
+        { role: 'assistant', content: reply },
+      ],
+      [],
+    );
+    return reply;
+  }
+
+  private async locationPinCopy(input: {
+    senderId: string;
+    latitude?: number;
+    longitude?: number;
+  }): Promise<string> {
+    const { senderId, latitude, longitude } = input;
+    if (
+      typeof latitude !== 'number' ||
+      typeof longitude !== 'number' ||
+      !this.checkoutAvailable()
+    )
+      return LOCATION_PIN_GENERIC_REPLY;
+    const attached = await this.checkout!.attachLocationReference(
+      senderId,
+      latitude,
+      longitude,
+    );
+    switch (attached.kind) {
+      case 'attached':
+        return attached.missing.length === 0
+          ? LOCATION_PIN_ATTACHED_REPLY
+          : LOCATION_PIN_ATTACHED_ASK_REPLY;
+      case 'saved':
+      case 'ready':
+        return LOCATION_PIN_DELIVERY_KNOWN_REPLY;
+      case 'no_draft':
+        return (await this.cartIsEmpty(senderId))
+          ? LOCATION_PIN_GENERIC_REPLY
+          : LOCATION_PIN_CART_REPLY;
+      default:
+        return LOCATION_PIN_GENERIC_REPLY;
+    }
+  }
+
   /** S1: "olvida mis datos" — delete the profile and confirm. */
   /**
    * natural-language T1 S4(a): the forget-data confirmation. Any message
@@ -9626,6 +9998,26 @@ export class MinimalCatalogAgentService
       }
       return units;
     };
+    // natural-language T21 (S24c): «quiero 5» with 3 in stock and none of
+    // that line in the cart yet → «Solo tengo 3 de «X». ¿Le agrego las 3?»
+    // instead of the bare refusal. A line already in the cart (or unknown
+    // units) keeps the refusal.
+    const offerAvailable = (
+      result: MinimalCartResult,
+      identity: MinimalCartSelectionIdentity,
+      before: ReadonlyArray<{
+        productId: string;
+        variantId?: string;
+        quantity?: number;
+      }> | null,
+    ): void => {
+      delete cartReply.stockOffer;
+      if (result.ok || result.shortage === undefined) return;
+      if (lineUnits(before, identity) !== 0) return;
+      const text = partialStockOfferText(result.shortage);
+      cartReply.value = text;
+      cartReply.stockOffer = { ...result.shortage, text };
+    };
     const applyIntent = async (
       identity: ResolvedCartSelection,
       intent: MinimalCartQuantityIntent,
@@ -9670,6 +10062,7 @@ export class MinimalCatalogAgentService
           defaulted && result.ok
             ? `${CART_DEFAULT_UNIT_NOTE}\n\n${minimalCartReply(result)}`
             : minimalCartReply(result);
+        offerAvailable(result, identity, before);
         cartReply.source = 'cart';
         cartReply.mutated = result.ok && result.items.length > 0;
         mutationAcknowledged = true;
@@ -9690,6 +10083,7 @@ export class MinimalCatalogAgentService
       );
       traceCartResult('setCartItem', result);
       cartReply.value = minimalCartReply(result);
+      offerAvailable(result, identity, before);
       cartReply.source = 'cart';
       cartReply.mutated = result.ok && result.items.length > 0;
       mutationAcknowledged = true;

@@ -1017,6 +1017,46 @@ describe('a partial folio and a model-written status (T17, S20)', () => {
     },
   );
 
+  // natural-language T22 (S25b), sim 2026-12-10T04-19: «¿y la arena ya
+  // llegó?» → the model wrote the status WITH the amount and no folio
+  // («Sí, su pedido de arena ya llegó. … 2 × $219.00 = *$438.00* … ¿Le
+  // gustaría confirmarlo?»): no buttons. The arrived backorder's server copy
+  // must win whatever the wording.
+  it.each([
+    [
+      'amount, no folio, customer names the product',
+      'Sí, su pedido de arena ya llegó.\n\n• *Arena Aglomerante Lavanda 10 kg (sim)*\n   2 × $219.00 = *$438.00*\n\nLo tiene apartado hasta el 10 de diciembre a las 8:23 p. m. ¿Le gustaría confirmarlo?',
+      '¿y la arena ya llegó?',
+    ],
+    [
+      'amount, no folio, generic customer ask, model names the product',
+      'Sí, ya llegó su arena aglomerante: 2 × $219.00 = $438.00. ¿La confirmamos?',
+      '¿ya llegó lo que aparté?',
+    ],
+    [
+      'no amount, no folio, generic customer ask, model names the product',
+      'Sí, su arena ya está apartada para usted, ya llegó.',
+      'hola, ¿ya llegó mi pedido?',
+    ],
+  ])(
+    'arrived backorder, %s → the server copy with buttons',
+    (_l, text, customer) => {
+      const answer = statedOrderAnswer(state, text, customer);
+      expect(answer?.reply).toContain('¡Ya llegó su pedido *BO-000010*!');
+      expect(answer?.interactive).toMatchObject({ type: 'buttons' });
+    },
+  );
+
+  it('existing behavior: an amount with no folio about a WAITING backorder stays the model text', () => {
+    expect(
+      statedOrderAnswer(
+        state,
+        'Su pedido de alimento húmedo sigue en espera: 3 × $389.00.',
+        '¿y las latas de gato?',
+      ),
+    ).toBeNull();
+  });
+
   it('a status claim with no folio → the one open order the customer’s product words name', () => {
     const answer = statedOrderAnswer(
       state,

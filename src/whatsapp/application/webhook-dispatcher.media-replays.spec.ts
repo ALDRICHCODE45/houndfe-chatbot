@@ -52,6 +52,13 @@ const KINDS = [
   ['video', video],
   ['location', location],
 ] as const;
+// natural-language T21 (S24a): a customer location now gets a reply
+// (webhook-dispatcher.location-pin.spec.ts); the silent mirror-only path is
+// sticker and video. The HUMAN path and the replays stay the same for all.
+const SILENT_KINDS = [
+  ['sticker', sticker],
+  ['video', video],
+] as const;
 
 function setup(
   options: {
@@ -76,6 +83,7 @@ function setup(
       tone: 'neutral',
     })),
     tryHandle: jest.fn(() => Promise.resolve({ reply: 'Hola' })),
+    answerLocationPin: jest.fn(() => Promise.resolve('Gracias.')),
   };
   const runner = { handle: jest.fn() };
   const handoff = {
@@ -174,7 +182,7 @@ describe('WebhookDispatcherService media inbound replays (S2)', () => {
     },
   );
 
-  it.each(KINDS)(
+  it.each(SILENT_KINDS)(
     'BOT: a customer %s replays the pending deliveries once, with no reply',
     async (_kind, build) => {
       const h = setup();
@@ -189,7 +197,7 @@ describe('WebhookDispatcherService media inbound replays (S2)', () => {
     },
   );
 
-  it.each(KINDS)(
+  it.each(SILENT_KINDS)(
     'a %s keeps the mirror-only dedup behaviour (no claim, no markSeen)',
     async (_kind, build) => {
       for (const human of [true, false]) {

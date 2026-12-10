@@ -1534,6 +1534,67 @@ describe('S29a detailed outcomes', () => {
     expect(ports.preparePending).not.toHaveBeenCalled();
   });
 
+  // natural-language T22 (verify of 769dbf6b): the mode is read again right
+  // after the claim; a HUMAN (or unreadable) conversation gets no notice.
+  it.each([
+    ['HUMAN', () => Promise.resolve(true)],
+    ['unreadable', () => Promise.reject(new Error('db down'))],
+  ] as const)(
+    'claim succeeds then the mode turns %s: no send, held',
+    async (_label, second) => {
+      const { f, ports } = setup();
+      const isHumanMode = jest
+        .fn<Promise<boolean>, [string]>()
+        .mockResolvedValueOnce(false)
+        .mockImplementationOnce(second);
+      const coordinator = new RestockApplicationCoordinator(
+        { ...ports, isHumanMode },
+        BRANCH,
+        PHONE,
+        () => new Date(NOW),
+        () => TOKEN,
+      );
+      const result = await coordinator.applyOnce(
+        SENDER,
+        f.evidence.sourceRequestId,
+      );
+      expect(ports.claimPending).toHaveBeenCalledTimes(1);
+      expect(isHumanMode).toHaveBeenCalledTimes(2);
+      expect(ports.sendText).not.toHaveBeenCalled();
+      expect(ports.recordAcceptance).not.toHaveBeenCalled();
+      expect(result).toMatchObject({
+        action: 'hold',
+        reason: 'human_mode',
+        sent: false,
+      });
+    },
+  );
+
+  it('claim succeeds and the mode stays BOT: sends as today (mode read before and after the claim)', async () => {
+    const { f, ports } = setup();
+    const isHumanMode = jest
+      .fn<Promise<boolean>, [string]>()
+      .mockResolvedValue(false);
+    const clock = jest
+      .fn()
+      .mockReturnValueOnce(new Date(NOW))
+      .mockReturnValue(new Date(ACCEPTED_AT));
+    const coordinator = new RestockApplicationCoordinator(
+      { ...ports, isHumanMode },
+      BRANCH,
+      PHONE,
+      clock,
+      () => TOKEN,
+    );
+    const result = await coordinator.applyOnce(
+      SENDER,
+      f.evidence.sourceRequestId,
+    );
+    expect(isHumanMode).toHaveBeenCalledTimes(2);
+    expect(ports.sendText).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({ action: 'ack_recorded', sent: true });
+  });
+
   it.each([
     ['claim_hold', 'claimPending'],
     ['prepare_hold', 'preparePending'],
