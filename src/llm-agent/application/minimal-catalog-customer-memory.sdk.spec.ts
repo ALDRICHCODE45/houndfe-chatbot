@@ -1340,6 +1340,47 @@ describe('T4c-1: allergies, forget one pet, forget my data (S5, S7)', () => {
     },
   );
 
+  // llm-cost-caching T4 (S3): live eval 2026-12-10 backorder.cancel#6
+  // archived Bruno on «ya no me lo guarden» (about a backorder).
+  it.each([
+    'hola, ya lo conseguí en otro lado, ya no me lo guarden',
+    'ya no lo quiero',
+    'cancela lo que aparté',
+    'ya no quiero el pedido de Bruno',
+  ])(
+    'T4: forgetPet on %j (an order, not a pet) is refused; nothing archived, no window',
+    async (text) => {
+      const pets = client();
+      const h = harness(new InMemoryCustomerProfileStore(), {
+        lookup: customer([pet({}), maxPet()]),
+        client: pets,
+      });
+      await h.turn(text, [
+        [call('forgetPet', { name: 'Bruno' }), say('Entendido.')],
+      ]);
+      const [output] = h.toolOutputs as Array<Record<string, unknown>>;
+      expect(h.toolOutputs).toHaveLength(1);
+      expect(output).toMatchObject({
+        ok: false,
+        error: 'not_a_request_to_forget_a_pet',
+        guarded: true,
+      });
+      expect(String(output.instruction)).toContain('pedido');
+      expect(pets.archivePet).not.toHaveBeenCalled();
+      expect(pets.deletePet).not.toHaveBeenCalled();
+      // No H1 window: Bruno's details are still remembered right after.
+      await h.turn('Bruno tiene 5 años', [
+        [
+          call('rememberPetDetails', { name: 'Bruno', ageText: '5 años' }),
+          say('Anotado.'),
+        ],
+      ]);
+      expect(h.toolOutputs.at(-1)).not.toMatchObject({
+        error: 'pet_recently_forgotten',
+      });
+    },
+  );
+
   it('G2: a forgetPet that never settles waits the 1500 ms budget, then returns pending', async () => {
     jest.useFakeTimers({
       doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'],

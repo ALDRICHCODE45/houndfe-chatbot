@@ -187,6 +187,7 @@ import {
   FORGET_MY_DATA_RULE,
   GET_MY_APPOINTMENT_RULE,
   PAY_IN_STORE_POLICY_LEAD,
+  payInStoreHeldPolicyLead,
   PAY_IN_STORE_RULE,
   REPORT_PAYMENT_RULE,
   TALK_TO_HUMAN_RULE,
@@ -231,6 +232,7 @@ import {
   isCompletedPaymentReport,
   isDeliveryDataChange,
   isForgetMyDataAsk,
+  isForgetPetAsk,
   isPaymentStatusQuestion,
   isPayInStoreChoice,
   keepsBackorder,
@@ -239,6 +241,7 @@ import {
   picksTransferInstead,
 } from '../domain/action-guards';
 import { isBackorderConfirmWish } from '../domain/backorder-confirm';
+import { payInStoreDateTime } from '../../pay-in-store/domain/pay-in-store-copy';
 import { backorderFolioIn } from '../domain/backorder-requests';
 import {
   isRestockRequest,
@@ -790,6 +793,18 @@ const REFUSED_ACTION_INSTRUCTION =
   'mensaje con lo que sabe o con otra herramienta que sí aplique; nunca ' +
   'diga que la función no está disponible («esa función aún no está ' +
   'disponible»).';
+
+/**
+ * llm-cost-caching T4 (S3): forgetPet refused on a message that does not ask
+ * to forget a pet (live eval 2026-12-10: «ya no me lo guarden» archived
+ * Bruno). Tool result text only (never part of the cached prefix).
+ */
+const FORGET_PET_REFUSED_INSTRUCTION =
+  'El cliente no pidió olvidar a una mascota y no se borró nada. Si habla ' +
+  'de un pedido, apartado o carrito (por ejemplo «ya no me lo guarden», ' +
+  '«ya no lo quiero», «cancela lo que aparté»), responda sobre ese pedido ' +
+  'con la herramienta que aplique (por ejemplo cancelMyBackorder); no ' +
+  'mencione a la mascota ni diga que la olvidó.';
 
 /**
  * llm-cost-caching S2(2): the tool objects declared as unavailable this turn
@@ -7764,11 +7779,17 @@ export class MinimalCatalogAgentService
     )
       return null;
     this.order?.dismiss(input.senderId);
+    // llm-cost-caching T4 (S3): an order already held states its live
+    // deadline; otherwise (no hold yet, unreadable) today's policy copy.
+    const holdUntil =
+      (await this.payment?.payInStoreHoldUntil?.(input.senderId, saleId)) ??
+      null;
+    const lead =
+      holdUntil === null
+        ? PAY_IN_STORE_POLICY_LEAD
+        : payInStoreHeldPolicyLead(payInStoreDateTime(holdUntil));
     const style = this.customerStyle(input.senderId, input.text);
-    const reply = applyCustomerStyle(
-      `${PAY_IN_STORE_POLICY_LEAD}\n\n${status.reply}`,
-      style,
-    );
+    const reply = applyCustomerStyle(`${lead}\n\n${status.reply}`, style);
     this.recordTurn(
       input.senderId,
       [
@@ -9411,6 +9432,16 @@ export class MinimalCatalogAgentService
           reason: z.string().min(1).max(PET_CHOICE_FACT_MAX_CHARS).optional(),
         }),
         execute: async ({ name, reason }) => {
+          // llm-cost-caching T4 (S3): archiving a pet is irreversible for the
+          // customer: only on a message that asks to forget a pet, never on
+          // order / backorder wording («ya no me lo guarden»). No effect,
+          // no H1 window, no N1 skip.
+          if (!isForgetPetAsk(turn.request, name))
+            return {
+              ...toolError('not_a_request_to_forget_a_pet'),
+              guarded: true as const,
+              instruction: FORGET_PET_REFUSED_INSTRUCTION,
+            };
           // T4c-1-fix N1: whatever the outcome, this turn's deterministic
           // capture is skipped. H1/I3: the window is open while the call
           // runs (a parallel rememberPetDetails is refused) and stays only

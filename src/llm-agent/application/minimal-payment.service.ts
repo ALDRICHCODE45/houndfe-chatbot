@@ -269,6 +269,43 @@ export class MinimalPaymentService {
     }
   }
 
+  /**
+   * llm-cost-caching T4 (S3): the live deadline (ISO) of the pay-in-store
+   * hold of the sender's placed order `saleId`, for the policy answer. Only
+   * an order this chat held (PATCH payment-intent succeeded) is read (one
+   * GET /checkouts/status); before the hold the backend sets the deadline
+   * per sale, so there is none to state. `null` when unknown, expired
+   * (stage 2), past, or the read fails (never throws).
+   */
+  async payInStoreHoldUntil(
+    senderId: string,
+    saleId: string,
+  ): Promise<string | null> {
+    try {
+      const sale = (await this.read(senderId))?.cart.placedSale;
+      if (
+        sale === undefined ||
+        sale.saleId !== saleId ||
+        sale.paid === true ||
+        sale.pickup?.held !== true
+      )
+        return null;
+      const status = await this.api.getCheckoutStatus(sale.pickup.checkoutKey);
+      const hold = status.status === 'succeeded' ? status.hold : null;
+      if (
+        hold === undefined ||
+        hold === null ||
+        hold.expiresAt === null ||
+        hold.stage >= 2 ||
+        Date.parse(hold.expiresAt) <= Date.now()
+      )
+        return null;
+      return hold.expiresAt;
+    } catch {
+      return null;
+    }
+  }
+
   /** The sender's last placed order, or `null`. */
   async placedSale(senderId: string): Promise<PlacedSale | null> {
     return (await this.read(senderId))?.cart.placedSale ?? null;

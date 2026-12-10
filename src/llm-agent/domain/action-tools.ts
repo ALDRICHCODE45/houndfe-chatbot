@@ -1,3 +1,5 @@
+import { bold } from './whatsapp-format';
+
 /**
  * natural-language T3 (S1, S3): the prompt rules of the model's action
  * tools. Each rule is sent only with its tool (a tool exists only when its
@@ -77,3 +79,17 @@ export const PAY_IN_STORE_POLICY_LEAD =
   'Puede pagar por transferencia o pagar en la tienda al recoger. Si elige ' +
   'pagar en tienda, le apartamos su pedido y le digo hasta cuándo; si no ' +
   'pasa antes de esa fecha, el pedido se cancela.';
+
+/**
+ * llm-cost-caching T4 (S3): the policy for an order the backend already
+ * holds to pay in store, with its live deadline (`deadline`: the formatted
+ * date and time, e.g. «sábado 21 de noviembre a las 12:00 p. m.»). Reply
+ * text only (never part of the prompt).
+ */
+export function payInStoreHeldPolicyLead(deadline: string): string {
+  return (
+    `Su pedido está apartado para pagar en la tienda hasta el ${bold(deadline)}; ` +
+    'si no pasa antes de esa fecha, el pedido se cancela. También puede ' +
+    'pagar por transferencia.'
+  );
+}

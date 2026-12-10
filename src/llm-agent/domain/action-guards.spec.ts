@@ -5,6 +5,7 @@ import {
   isBackorderConfirmAsk,
   isCompletedPaymentReport,
   isForgetMyDataAsk,
+  isForgetPetAsk,
   isPaymentStatusQuestion,
   isPayInStoreChoice,
   keepsBackorder,
@@ -343,5 +344,62 @@ describe('T9 (S10e): pay in store named in words (chooseStorePickup on a placed 
     '¿Dónde queda la tienda?',
   ])('%j is not a pay-in-store choice', (text) => {
     expect(paysInStoreInWords(text)).toBe(false);
+  });
+});
+
+describe('llm-cost-caching T4 (S3): forgetPet only on a request to forget a pet', () => {
+  it.each([
+    ['olvida a Bruno', 'Bruno'],
+    ['Bruno ya no está, se murió', 'Bruno'],
+    ['mi perrito Bruno falleció la semana pasada', 'Bruno'],
+    ['ya no tengo a Luna, la regalé', 'Luna'],
+    ['borra a Max de mis mascotas', 'Max'],
+    ['mi gata ya no está con nosotros', 'Michi'],
+    ['se nos murió el perro', 'Bruno'],
+    ['ya no tengo perro', 'Bruno'],
+    ['elimina a mi mascota Toby, se perdió', 'Toby'],
+    ['Bruno murió', 'bruno'],
+    ['mi perrita falleció ayer', 'Luna'],
+    ['ya no tengo gato, olvídenlo', 'Michi'],
+    ['Bruno ya no está', 'Bruno'],
+    ['ya no tenemos a Bruno', 'Bruno'],
+    ['mi perro se perdió', 'Bruno'],
+    ['a Luna la dimos en adopción', 'Luna'],
+    ['Bruno se fue al cielo', 'Bruno'],
+    ['ya no está mi perrito, era un chihuahua de 10 años', 'Bruno'],
+    ['ya no vive Bruno', 'Bruno'],
+  ])('%j (name %j) asks to forget the pet', (text, name) => {
+    expect(isForgetPetAsk(text, name)).toBe(true);
+  });
+
+  it.each([
+    // Live eval 2026-12-10 backorder.cancel#6: forgetPet ran on this.
+    ['hola, ya lo conseguí en otro lado, ya no me lo guarden', 'Bruno'],
+    ['ya no lo quiero', 'Bruno'],
+    ['cancela lo que aparté', 'Bruno'],
+    ['ya no me guarden el pedido de Bruno', 'Bruno'],
+    ['borra lo del carrito de mi perro', 'Bruno'],
+    ['olvida el apartado, ya no lo necesito', 'Bruno'],
+    ['ya no quiero las croquetas para Bruno, cancélalas', 'Bruno'],
+    ['cancela mi pedido', 'Bruno'],
+    ['olvídalo', 'Bruno'],
+    ['Bruno ya comió', 'Bruno'],
+    ['quiero croquetas para Bruno', 'Bruno'],
+    ['borra mis datos', 'Bruno'],
+    ['ya no me interesa la reserva', 'Luna'],
+    ['', 'Bruno'],
+    ['Bruno perdió peso', 'Bruno'],
+    ['le quiero regalar algo a mi perro', 'Bruno'],
+    ['Bruno ya no está enfermo', 'Bruno'],
+    ['voy a sacar a pasear a Bruno', 'Bruno'],
+    ['mi gato descansa mucho', 'Michi'],
+    ['Bruno se muere de ganas de salir', 'Bruno'],
+    ['ya no tengo tiempo para mi perro', 'Bruno'],
+  ])('%j (name %j) is not a request to forget a pet', (text, name) => {
+    expect(isForgetPetAsk(text, name)).toBe(false);
+  });
+
+  it('a non-string message never forgets', () => {
+    expect(isForgetPetAsk(undefined, 'Bruno')).toBe(false);
   });
 });

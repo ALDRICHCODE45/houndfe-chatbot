@@ -300,6 +300,68 @@ export function isForgetMyDataAsk(text: unknown): boolean {
   return !(NOT_CUSTOMER_DATA.test(own) && !CUSTOMER_DATA.test(own));
 }
 
+// ----------------------------------------------------------------- forgetPet
+
+/**
+ * llm-cost-caching T4 (S3): an order, backorder, cart or reservation is
+ * meant («ya no me lo guarden», «cancela lo que aparté», «borra lo del
+ * carrito»): forgetPet never archives a pet on it (live eval 2026-12-10
+ * backorder.cancel#6 archived Bruno on «ya no me lo guarden»).
+ */
+const ORDER_WORDS =
+  /\b(?:pedido|pedidos|orden|ordenes|apartado|apartados|apart\w*|guard\w*|reserv\w*|encarg\w*|carrito|compra|compras|cancel\w*|anul\w*|envio|paquete|producto|productos|croqueta\w*|bolsa|bolsas|alimento|comida)\b/;
+/** Words that name a pet of the customer (a species word is checked too). */
+const PET_WORDS =
+  /\b(?:mascota|mascotas|peludo|peluda|peludito|peludita|lomito|lomita)\b/;
+/** Forget / remove the pet («olvida a Bruno», «bórrala», «elimínenlo»). */
+const FORGET_VERB = /\b(?:olvid\w*|borr\w*|elimin\w*)\b/;
+/**
+ * The pet is gone: died, lost, given away («se murió», «falleció», «se
+ * perdió», «la regalé», «se fue al cielo»). Narrow on purpose: «Bruno
+ * perdió peso», «quiero regalarle algo», «descansa mucho» are not.
+ */
+const PET_GONE =
+  /\b(?:muri\w*|falleci\w*|fallecid[oa]s?|se\s+(?:nos\s+|me\s+)?(?:perdio|perdieron|escapo|escaparon)|(?:lo|la|los|las)\s+(?:perdi|perdimos|regale|regalamos|dormimos|sacrificamos)|(?:perdimos|regale|regalamos)\s+a|(?:di|dimos|dio|dieron)\s+en\s+adopcion|al\s+cielo|arcoiris|descanse\s+en\s+paz|en\s+paz\s+descanse)\b/;
+/**
+ * «ya no está» / «ya no vive» / «ya no lo tengo» closing a clause (or
+ * «con nosotros», «aquí», «conmigo»); «Bruno ya no está enfermo» is not.
+ */
+const NO_LONGER =
+  /\bya\s+no\s+(?:(?:lo|la|los|las|le|nos|me)\s+)?(?:esta|estan|vive|viven|tengo|tenemos)(?:\s+(?:con\s+nosotr[oa]s|aqui|conmigo|en\s+casa))?$/;
+
+/**
+ * llm-cost-caching T4 (S3): true when forgetPet may archive `name` for this
+ * message: it names the pet (or says mascota / perro / gato…) AND asks to
+ * forget or remove it or says it is gone, AND it is not about an order,
+ * backorder, cart or reservation. Fails closed (non-string, blank, order).
+ */
+export function isForgetPetAsk(text: unknown, name: string): boolean {
+  if (typeof text !== 'string') return false;
+  const own = fold(text);
+  if (own === '' || ORDER_WORDS.test(own)) return false;
+  const folded = fold(name);
+  const petTerm = (word: string) =>
+    (folded !== '' && word === folded) ||
+    PET_WORDS.test(word) ||
+    petSpeciesWord(word) !== undefined;
+  if (!own.split(' ').some(petTerm)) return false;
+  if (FORGET_VERB.test(own) || PET_GONE.test(own)) return true;
+  // «ya no tengo (a) perro», «ya no está mi perrito», «ya no vive Bruno»,
+  // or the phrase closing a clause.
+  const clauses = customerOwnText(text)
+    .split(/[,.;:!?\n]+|\s+(?:y|pero|porque|pues)\s+/u)
+    .map(fold)
+    .filter((clause) => clause !== '');
+  return clauses.some((clause) => {
+    if (NO_LONGER.test(clause)) return true;
+    const match =
+      /\bya\s+no\s+(?:(?:lo|la|le|nos)\s+)?(?:tengo|tenemos|esta|estan|vive|viven)\s+(?:(?:a|al|a\s+mi|mi|un|una|el|la|nuestr[oa])\s+)?(\w+)/.exec(
+        clause,
+      );
+    return match !== null && petTerm(match[1]);
+  });
+}
+
 // --------------------------------------------------------------- askWhichPet
 
 /**

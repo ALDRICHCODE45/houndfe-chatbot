@@ -32,7 +32,9 @@ import {
   PAY_IN_STORE_RULE,
   REPORT_PAYMENT_RULE,
   TALK_TO_HUMAN_RULE,
+  payInStoreHeldPolicyLead,
 } from '../domain/action-tools';
+import { payInStoreDateTime } from '../../pay-in-store/domain/pay-in-store-copy';
 import { isBackorderConfirmText } from '../domain/backorder-confirm';
 import {
   backorderCancelledReply,
@@ -1277,6 +1279,93 @@ describe('natural-language T3: action tools for the model', () => {
       expect(output.guarded).toBe(true);
       expect(output.error).toContain('getPaymentDetails');
       expect(reply(decision)).not.toContain(PAY_IN_STORE_POLICY_LEAD);
+    });
+
+    // llm-cost-caching T4 (S3): the policy states how long the order is
+    // held when the backend's live hold is known (the deadline is set per
+    // sale by the backend: before the hold there is no duration to state).
+    describe('T4: the policy states the hold deadline when it is known', () => {
+      // Future: a past deadline is never stated.
+      const EXPIRES = '2099-11-21T18:00:00.000Z';
+      const QUESTION =
+        '¿Cuánto tiempo me guardan el pedido si lo pago en tienda?';
+      const liveHold = (hold: unknown) => ({
+        status: 'succeeded',
+        checkout: null,
+        hold,
+      });
+
+      it('a held order: «apartado hasta el …» from the live hold, with the buttons', async () => {
+        const h = setup({
+          placed: { pickup: { ...PICKUP.pickup, held: true } },
+        });
+        h.api.getCheckoutStatus.mockImplementation(() =>
+          Promise.resolve(
+            liveHold({
+              paymentIntent: 'IN_STORE',
+              expiresAt: EXPIRES,
+              reminderAt: null,
+              stage: 0,
+              version: 1,
+            }) as never,
+          ),
+        );
+        const decision = await h.turn(QUESTION, [
+          call('choosePayInStore'),
+          say(INVENTED),
+        ]);
+        expect(h.api.setPayInStoreIntent).not.toHaveBeenCalled();
+        expect(h.api.getCheckoutStatus).toHaveBeenCalledWith(KEY);
+        expect(reply(decision)).toContain(
+          payInStoreHeldPolicyLead(payInStoreDateTime(EXPIRES)),
+        );
+        expect(reply(decision)).not.toContain(PAY_IN_STORE_POLICY_LEAD);
+        expect(interactive(decision)?.buttons?.map((b) => b.id)).toContain(
+          `pay:in_store:${SALE}`,
+        );
+      });
+
+      it.each([
+        ['not held yet (no live read)', {}, null],
+        ['held, the read fails', { held: true }, 'reject'],
+        ['held, no hold in the status', { held: true }, null],
+        [
+          'held, an expired hold (stage 2)',
+          { held: true },
+          {
+            paymentIntent: 'IN_STORE',
+            expiresAt: EXPIRES,
+            reminderAt: null,
+            stage: 2,
+            version: 3,
+          },
+        ],
+        [
+          'held, no deadline',
+          { held: true },
+          {
+            paymentIntent: 'IN_STORE',
+            expiresAt: null,
+            reminderAt: null,
+            stage: 0,
+            version: 1,
+          },
+        ],
+      ])('%s: today’s policy copy', async (_label, extra, hold) => {
+        const h = setup({ placed: { pickup: { ...PICKUP.pickup, ...extra } } });
+        h.api.getCheckoutStatus.mockImplementation(() =>
+          hold === 'reject'
+            ? Promise.reject(new Error('down'))
+            : Promise.resolve(liveHold(hold) as never),
+        );
+        const decision = await h.turn(QUESTION, [
+          call('choosePayInStore'),
+          say(INVENTED),
+        ]);
+        expect(reply(decision)).toContain(PAY_IN_STORE_POLICY_LEAD);
+        if (!('held' in extra))
+          expect(h.api.getCheckoutStatus).not.toHaveBeenCalled();
+      });
     });
 
     it('«¿Puedo pagar con transferencia y recoger en tienda?» keeps the policy answer with the buttons', async () => {
