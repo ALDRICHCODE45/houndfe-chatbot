@@ -49,6 +49,182 @@ const stockCheck = () => ({
   ],
 });
 
+/**
+ * natural-language T23 (S25c): real `GET /chatbot-api/catalog/search?q=granel`
+ * item of the local backend seed (backend doc 73 §10.5), anonymized. A bulk
+ * product carries `soldInBulk` / `quantityScale` / `displayUnit`; its stock
+ * `quantity` is in grams with `quantityScale` / `displayUnit` /
+ * `quantityDisplay`.
+ */
+const bulkItem = () => ({
+  productId: '7a1f0c1e-1111-4222-8333-444455556666',
+  name: 'Croqueta a Granel Cachorro',
+  soldInBulk: true,
+  quantityScale: 1000,
+  displayUnit: 'kg',
+  brand: null,
+  category: { id: 'cat-perro', name: 'Alimento para perro' },
+  imageUrl: 'https://cdn.example.com/p/granel.png',
+  description: null,
+  price: {
+    priceCents: 8500,
+    fromPriceCents: 8500,
+    promoPriceCents: null,
+    promotionEvaluationStatus: 'needs_human_review',
+  },
+  stock: {
+    status: 'available',
+    quantity: 3000,
+    quantityScale: 1000,
+    displayUnit: 'kg',
+    quantityDisplay: '3.000',
+  },
+  packageInfo: { weightGrams: null, dimensions: null },
+  variants: [],
+  match: 'all',
+});
+/** Real `GET /chatbot-api/catalog/:id/stock` body of the same product. */
+const bulkStock = () => ({
+  productId: '7a1f0c1e-1111-4222-8333-444455556666',
+  name: 'Croqueta a Granel Cachorro',
+  soldInBulk: true,
+  quantityScale: 1000,
+  displayUnit: 'kg',
+  category: { id: 'cat-perro', name: 'Alimento para perro' },
+  stock: {
+    status: 'available',
+    quantity: 3000,
+    quantityScale: 1000,
+    displayUnit: 'kg',
+    quantityDisplay: '3.000',
+  },
+  variants: [],
+});
+const bulkVariant = {
+  variantId: '5d7a9e21-3c4b-4a1f-8e2d-7b6c5a4f3e22',
+  name: 'Pollo',
+  option: null,
+  value: null,
+  stock: {
+    status: 'out_of_stock',
+    quantity: 0,
+    quantityScale: 1000,
+    displayUnit: 'kg',
+    quantityDisplay: '0.000',
+  },
+};
+
+describe('bulk fields (T23/S25c)', () => {
+  it('keeps the real bulk search fields with no unknown keys', () => {
+    expect(parseCatalogSearchResponse([bulkItem()])).toEqual({
+      value: [bulkItem()],
+      unknownKeys: [],
+    });
+  });
+
+  it('keeps the real bulk stock fields with no unknown keys', () => {
+    expect(parseStockCheckResponse(bulkStock())).toEqual({
+      value: bulkStock(),
+      unknownKeys: [],
+    });
+  });
+
+  it('keeps the bulk stock fields of a variant (search and stock)', () => {
+    const search = parseCatalogSearchResponse([
+      { ...bulkItem(), variants: [{ ...bulkVariant, priceCents: 8500 }] },
+    ]);
+    expect(search?.value[0].variants[0].stock).toEqual(bulkVariant.stock);
+    expect(search?.unknownKeys).toEqual([]);
+    const stock = parseStockCheckResponse({
+      ...bulkStock(),
+      variants: [bulkVariant],
+    });
+    expect(stock?.value.variants[0].stock).toEqual(bulkVariant.stock);
+    expect(stock?.unknownKeys).toEqual([]);
+  });
+
+  // Like `match`: an unknown value reads as undefined (never a rejection).
+  it.each<[string, Record<string, unknown>]>([
+    ['soldInBulk', { soldInBulk: 'yes' }],
+    ['soldInBulk', { soldInBulk: 1 }],
+    ['quantityScale', { quantityScale: 0 }],
+    ['quantityScale', { quantityScale: 1.5 }],
+    ['quantityScale', { quantityScale: '1000' }],
+    ['displayUnit', { displayUnit: 'lb' }],
+    ['displayUnit', { displayUnit: '' }],
+    ['displayUnit', { displayUnit: 3 }],
+  ])(
+    'ignores the unknown product-level %s value %p without rejecting',
+    (key, patch) => {
+      const search = parseCatalogSearchResponse([{ ...bulkItem(), ...patch }]);
+      expect(search).not.toBeNull();
+      expect(
+        (search?.value[0] as unknown as Record<string, unknown>)[key],
+      ).toBeUndefined();
+      expect(search?.unknownKeys).toEqual([]);
+      const stock = parseStockCheckResponse({ ...bulkStock(), ...patch });
+      expect(stock).not.toBeNull();
+      expect(
+        (stock?.value as unknown as Record<string, unknown>)[key],
+      ).toBeUndefined();
+      expect(stock?.unknownKeys).toEqual([]);
+    },
+  );
+
+  it.each<[string, Record<string, unknown>]>([
+    ['quantityScale', { quantityScale: -1000 }],
+    ['displayUnit', { displayUnit: 'KG ' }],
+    ['quantityDisplay', { quantityDisplay: 3 }],
+    ['quantityDisplay', { quantityDisplay: '' }],
+  ])(
+    'ignores the unknown stock-level %s value %p without rejecting',
+    (key, patch) => {
+      const stock = parseStockCheckResponse({
+        ...bulkStock(),
+        stock: { ...bulkStock().stock, ...patch },
+      });
+      expect(stock).not.toBeNull();
+      expect(
+        (stock?.value.stock as unknown as Record<string, unknown>)[key],
+      ).toBeUndefined();
+      expect(stock?.value.stock.quantity).toBe(3000);
+      expect(stock?.unknownKeys).toEqual([]);
+    },
+  );
+
+  it('accepts a null displayUnit (non-bulk products may send it) as undefined', () => {
+    const stock = parseStockCheckResponse({
+      ...stockCheck(),
+      soldInBulk: false,
+      quantityScale: 1,
+      displayUnit: null,
+    });
+    expect(stock?.value).toEqual({
+      ...stockCheck(),
+      soldInBulk: false,
+      quantityScale: 1,
+      category: null,
+    });
+    expect(stock?.value.displayUnit).toBeUndefined();
+    expect(stock?.unknownKeys).toEqual([]);
+  });
+
+  it('existing behavior: a non-bulk body gains no bulk keys', () => {
+    const search = parseCatalogSearchResponse([catalogItem()]);
+    expect(Object.keys(search?.value[0] ?? {}).sort()).toEqual(
+      [...Object.keys(catalogItem()), 'category'].sort(),
+    );
+    expect(Object.keys(search?.value[0].stock ?? {}).sort()).toEqual([
+      'quantity',
+      'status',
+    ]);
+    const stock = parseStockCheckResponse(stockCheck());
+    expect(Object.keys(stock?.value ?? {}).sort()).toEqual(
+      [...Object.keys(stockCheck()), 'category'].sort(),
+    );
+  });
+});
+
 describe('parseCatalogSearchResponse', () => {
   it('parses a real-shaped search body with no unknown keys', () => {
     // S14: an absent category is read as null.

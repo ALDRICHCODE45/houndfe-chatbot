@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isBulkDisplayUnit, type BulkDisplayUnit } from './bulk-quantity';
 import { parseTolerantRead, type TolerantRead } from './tolerant-read';
 
 export type StockStatus =
@@ -7,19 +8,41 @@ export type StockStatus =
   | 'out_of_stock'
   | 'not_managed';
 
+/**
+ * natural-language T23 (S25c): a stock block. For a product sold in bulk
+ * (backend doc 73 §10.5) `quantity` is in BASE units (grams / millilitres)
+ * and the optional `quantityScale` / `displayUnit` / `quantityDisplay`
+ * («3.000») describe it; absent for products sold by unit.
+ */
+export interface CatalogStock {
+  status: StockStatus;
+  quantity: number | null;
+  quantityScale?: number;
+  displayUnit?: BulkDisplayUnit;
+  quantityDisplay?: string;
+}
+
+/**
+ * T23 (S25c): optional product-level bulk flags (`soldInBulk`, base units
+ * per display unit, `kg` / `l`). Each is kept only when it has a known
+ * shape; an absent or unknown value leaves the key off (never rejects).
+ */
+export interface CatalogBulkFlags {
+  soldInBulk?: boolean;
+  quantityScale?: number;
+  displayUnit?: BulkDisplayUnit;
+}
+
 export interface CatalogItemVariantResponse {
   variantId: string;
   name: string;
   option: string | null;
   value: string | null;
   priceCents: number | null;
-  stock: {
-    status: StockStatus;
-    quantity: number | null;
-  };
+  stock: CatalogStock;
 }
 
-export interface CatalogItemResponse {
+export interface CatalogItemResponse extends CatalogBulkFlags {
   productId: string;
   name: string;
   brand: string | null;
@@ -31,10 +54,7 @@ export interface CatalogItemResponse {
     promoPriceCents: number | null;
     promotionEvaluationStatus: 'needs_human_review';
   };
-  stock: {
-    status: StockStatus;
-    quantity: number | null;
-  };
+  stock: CatalogStock;
   packageInfo: {
     weightGrams: null;
     dimensions: null;
@@ -62,22 +82,16 @@ export interface CatalogCategory {
   name: string;
 }
 
-export interface StockCheckResponse {
+export interface StockCheckResponse extends CatalogBulkFlags {
   productId: string;
   name: string;
-  stock: {
-    status: StockStatus;
-    quantity: number | null;
-  };
+  stock: CatalogStock;
   variants: Array<{
     variantId: string;
     name: string;
     option: string | null;
     value: string | null;
-    stock: {
-      status: StockStatus;
-      quantity: number | null;
-    };
+    stock: CatalogStock;
   }>;
   /** S14: product category; null when absent/unknown. */
   category?: CatalogCategory | null;
@@ -92,6 +106,27 @@ const nullableCents = z
   .min(0)
   .max(Number.MAX_SAFE_INTEGER)
   .nullable();
+// T23 (S25c): optional and forgiving like `match`: a value of an unknown
+// shape is dropped (the key is left off), never rejecting the body.
+const tolerant = <T>(accept: (value: unknown) => value is T) =>
+  z
+    .unknown()
+    .transform((value): T | undefined => (accept(value) ? value : undefined))
+    .optional();
+const isScale = (value: unknown): value is number =>
+  typeof value === 'number' &&
+  Number.isSafeInteger(value) &&
+  value >= 1 &&
+  value <= 1_000_000;
+const isDisplayText = (value: unknown): value is string =>
+  typeof value === 'string' && value.trim().length > 0 && value.length <= 32;
+const isBoolean = (value: unknown): value is boolean =>
+  typeof value === 'boolean';
+const bulkFlags = {
+  soldInBulk: tolerant(isBoolean),
+  quantityScale: tolerant(isScale),
+  displayUnit: tolerant(isBulkDisplayUnit),
+};
 const stockSchema = z.object({
   status: z.enum(['available', 'low_stock', 'out_of_stock', 'not_managed']),
   quantity: z
@@ -100,6 +135,9 @@ const stockSchema = z.object({
     .min(Number.MIN_SAFE_INTEGER)
     .max(Number.MAX_SAFE_INTEGER)
     .nullable(),
+  quantityScale: tolerant(isScale),
+  displayUnit: tolerant(isBulkDisplayUnit),
+  quantityDisplay: tolerant(isDisplayText),
 });
 const variantBase = {
   variantId: id,
@@ -130,6 +168,7 @@ const categoryField = categoryObject.nullable().catch(null);
 const catalogItemSchema = z.object({
   productId: id,
   name: z.string(),
+  ...bulkFlags,
   brand: z.string().nullable(),
   imageUrl: z.string().nullable(),
   description: z.string().nullable(),
@@ -149,6 +188,7 @@ const catalogItemSchema = z.object({
 const stockCheckSchema = z.object({
   productId: id,
   name: z.string(),
+  ...bulkFlags,
   stock: stockSchema,
   variants: z.array(z.object(variantBase)),
   category: categoryField,

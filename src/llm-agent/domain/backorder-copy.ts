@@ -1,5 +1,10 @@
 import type { BackorderBot } from '../../backorders/domain/backorder';
 import {
+  bulkBackorderOf,
+  bulkLineCents,
+  type BulkBackorderQuantity,
+} from '../../chatbot-api/domain/dtos/bulk-quantity';
+import {
   bold,
   italic,
   itemDetail,
@@ -20,6 +25,9 @@ export const BACKORDER_TIME_ZONE = 'America/Mexico_City';
 export const BACKORDER_DECLINE_REPLY = 'Entendido. ¡Que esté muy bien!';
 /** S14: no count was stated when asking. */
 export const BACKORDER_ASK_QUANTITY_REPLY = '¿Cuántas piezas le aparto?';
+/** natural-language T23 (S25c): the same question for a product sold in bulk. */
+export const backorderAskBulkQuantityReply = (unit: 'kg' | 'l'): string =>
+  unit === 'l' ? '¿Cuántos litros le aparto?' : '¿Cuántos kilos le aparto?';
 export const BACKORDER_ASK_NAME_REPLY = '¿A nombre de quién lo agendo?';
 /** Nothing could be scheduled, and trying again may work. */
 export const BACKORDER_RETRY_REPLY =
@@ -89,12 +97,21 @@ export function backorderItemLines(input: {
   quantity: number;
   unitPriceCents: number;
   note?: string | null;
+  /**
+   * natural-language T23 (S25c): a backorder of a product sold in bulk
+   * (`bulkBackorderOf`): «2.5 kg × $85.00 = *$212.50*», the price per kg and
+   * the line rounded on the grams (never grams × price).
+   */
+  bulk?: BulkBackorderQuantity | null;
 }): string[] {
+  const bulk = input.bulk ?? null;
+  const detail =
+    bulk === null
+      ? `${input.quantity} × ${money(input.unitPriceCents)} = ${bold(money(input.quantity * input.unitPriceCents))}`
+      : `${bulk.text} × ${money(input.unitPriceCents)} = ${bold(money(bulkLineCents(bulk.amount, bulk.scale, input.unitPriceCents)))}`;
   return [
     itemLine(plain(input.label)),
-    itemDetail(
-      `${input.quantity} × ${money(input.unitPriceCents)} = ${bold(money(input.quantity * input.unitPriceCents))}`,
-    ),
+    itemDetail(detail),
     ...(input.note === undefined || input.note === null
       ? []
       : [itemDetail(italic(input.note))]),
@@ -129,6 +146,7 @@ export function backorderScheduledReply(
       label: label(backorder),
       quantity: backorder.quantity,
       unitPriceCents: backorder.referencePriceCents,
+      bulk: bulkBackorderOf(backorder),
     }),
     '',
     `Le aviso en cuanto llegue${date === null ? '' : ` (aprox. el ${date})`}; ` +
@@ -211,9 +229,20 @@ type Labelled = Pick<
   'folio' | 'quantity' | 'productName' | 'variantName'
 >;
 
+/**
+ * «2 × Producto» for a unit backorder; T23 (S25c): «2.5 kg de Producto» for
+ * one of a product sold in bulk (its `quantity` is in grams).
+ */
+function quantityOf(backorder: Labelled): string {
+  const bulk = bulkBackorderOf(backorder);
+  return bulk === null
+    ? `${backorder.quantity} × ${label(backorder)}`
+    : `${bulk.text} de ${label(backorder)}`;
+}
+
 /** S8: asked once, naming the backorder. */
 export function backorderCancelQuestion(backorder: Labelled): string {
-  return `¿Cancelo su pedido ${backorder.folio} de ${backorder.quantity} × ${label(backorder)}?`;
+  return `¿Cancelo su pedido ${backorder.folio} de ${quantityOf(backorder)}?`;
 }
 
 /** Short body of the confirm buttons when the question is too long. */
@@ -252,8 +281,7 @@ export function backorderCancelPickReply(
   return [
     'Tiene varios pedidos por reposición. ¿Cuál desea cancelar?',
     ...backorders.map(
-      (backorder) =>
-        `• ${backorder.folio}: ${backorder.quantity} × ${label(backorder)}`,
+      (backorder) => `• ${backorder.folio}: ${quantityOf(backorder)}`,
     ),
   ].join('\n');
 }
@@ -332,6 +360,7 @@ export function backorderStatusDetailReply(
     label: label(backorder),
     quantity: backorder.quantity,
     unitPriceCents: backorder.finalPriceCents ?? backorder.referencePriceCents,
+    bulk: bulkBackorderOf(backorder),
   });
   if (backorder.status === 'RESERVED') {
     const when = reservedWhen(backorder, now);

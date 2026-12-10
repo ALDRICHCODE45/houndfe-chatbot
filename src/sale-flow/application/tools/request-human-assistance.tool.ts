@@ -211,19 +211,28 @@ export async function runRestockRoute(
     catalogSession?: CatalogSession;
     /** S28: the count the customer stated (server-parsed), if any. */
     requestedQuantity?: number;
+    /**
+     * natural-language T23 (S25c): the kilos the customer stated for a
+     * product sold in bulk (server-parsed); the preflight converts them to
+     * base units only when the fresh stock says bulk.
+     */
+    requestedBulkQuantity?: number;
     /** T7 (S8): the trusted clock of the per-variant stock observation. */
     clock?: () => number;
   },
 ): Promise<RequestHumanAssistanceRestockResult> {
   const observe = restockDiagnostic();
   let stage: 'preflight' | 'coordinator' = 'preflight';
-  const coordinate = async (
-    intake: unknown,
-  ): Promise<RequestHumanAssistanceRestockResult> => {
+  const coordinate = async (outcome: {
+    intake: unknown;
+    bulk?: unknown;
+  }): Promise<RequestHumanAssistanceRestockResult> => {
     stage = 'coordinator';
     const coordinated = await restock.coordinator.coordinate({
       senderId: context.senderId,
-      intake,
+      intake: outcome.intake,
+      // T23 (S25c): only for a product sold in bulk (team line in kilos).
+      ...(outcome.bulk === undefined ? {} : { bulk: outcome.bulk }),
     });
     // Preserve the original short-circuit reads, without diagnostic re-reads.
     let decision = coordinated.decision;
@@ -253,6 +262,7 @@ export async function runRestockRoute(
       digest,
       restockFeatureEnabled: true,
       requestedQuantity: context.requestedQuantity,
+      requestedBulkQuantity: context.requestedBulkQuantity,
     };
     const preflightDeps = {
       conversation: deps.store,
@@ -272,13 +282,13 @@ export async function runRestockRoute(
         // keeps the committed read-only recovery / fail-closed path.
         if (await reconcileExpiredOnce(restock, context.senderId)) {
           const fresh = await preflightRestockRequest(input, preflightDeps);
-          if (fresh.route === 'restock') return await coordinate(fresh.intake);
+          if (fresh.route === 'restock') return await coordinate(fresh);
         }
         return runExistingRecovery(restock, digest, context, observe);
       }
       return failClosedRestock();
     }
-    return await coordinate(outcome.intake);
+    return await coordinate(outcome);
   } catch {
     observe(stage, 'exception');
     return failClosedRestock();

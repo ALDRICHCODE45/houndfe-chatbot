@@ -27,6 +27,12 @@
 import { z } from 'zod';
 import { CatalogSession } from '../../conversation/domain/catalog-references';
 import type { ChatbotApiClient } from '../../chatbot-api/domain/chatbot-api.client';
+import {
+  bulkUnitOf,
+  toBaseQuantity,
+  validBulkQuantity,
+  type BulkUnit,
+} from '../../chatbot-api/domain/dtos/bulk-quantity';
 import type { StockCheckResponse } from '../../chatbot-api/domain/dtos/catalog.dto';
 import {
   normalizeRestockIntake,
@@ -64,6 +70,14 @@ export interface RestockPreflightInput {
    * the frozen snapshot, which `bindsIntake` compares exactly.
    */
   readonly requestedQuantity?: unknown;
+  /**
+   * natural-language T23 (S25c): the amount the customer stated for a
+   * product sold in bulk, in its display unit (kilos, ≤ 3 decimals,
+   * server-parsed). Read only when the FRESH stock says the product is sold
+   * in bulk: the intake then carries it in base units (grams, contract
+   * §1.1). Ignored for products sold by unit.
+   */
+  readonly requestedBulkQuantity?: unknown;
 }
 
 export interface RestockPreflightDeps {
@@ -92,7 +106,12 @@ export type RestockPreflightBlockReason =
 
 export type RestockPreflightOutcome =
   | { readonly route: 'legacy' }
-  | { readonly route: 'restock'; readonly intake: RestockIntakeInput }
+  | {
+      readonly route: 'restock';
+      readonly intake: RestockIntakeInput;
+      /** T23 (S25c): present only for a product sold in bulk. */
+      readonly bulk?: BulkUnit;
+    }
   | { readonly route: 'blocked'; readonly reason: RestockPreflightBlockReason };
 
 const blocked = (
@@ -175,6 +194,21 @@ function statedQuantity(value: unknown): number | null {
 }
 
 /**
+ * T23 (S25c): the RESTOCK `requestedQuantity` of a product sold in bulk, in
+ * base units: the stated kilos (or, without them, a bare stated count read
+ * as kilos) × the fresh `quantityScale`; null when nothing valid was stated.
+ */
+function bulkRequestedQuantity(
+  bulk: BulkUnit,
+  statedBulk: unknown,
+  statedCount: number | null,
+): number | null {
+  if (validBulkQuantity(statedBulk))
+    return toBaseQuantity(statedBulk, bulk.scale);
+  return statedCount === null ? null : toBaseQuantity(statedCount, bulk.scale);
+}
+
+/**
  * Verify the FRESH catalog read against the parsed candidate and build the
  * EXACT ten-key intake from BACKEND values only. `requestedQuantity` is the
  * customer-stated count or null (available stock is never a requested
@@ -191,15 +225,26 @@ function statedQuantity(value: unknown): number | null {
  * read exposes none. A product WITHOUT presentations keeps the unchanged
  * product-level rule (the product out of stock with quantity 0, backend
  * name, no observation). Any mismatch or malformed shape yields `null`.
+ *
+ * T23 (S25c): for a product the fresh read shows sold in bulk, quantities go
+ * in base units (grams): `requestedQuantity` from the stated kilos and, for
+ * the product-level subject too, `observedStockAtRequest` = the observed
+ * stock figure (already in grams) with its `stockObservedAt`.
  */
 function verifiedIntake(
   stock: StockCheckResponse,
   candidate: RestockCandidate,
   sourceRequestId: string,
-  requestedQuantity: number | null,
+  statedCount: number | null,
+  statedBulk: unknown,
   now: () => number,
 ): RestockIntakeInput | null {
   try {
+    const bulk = bulkUnitOf(stock);
+    const requestedQuantity =
+      bulk === null
+        ? statedCount
+        : bulkRequestedQuantity(bulk, statedBulk, statedCount);
     if (stock.productId !== candidate.productId) return null;
     if (
       typeof stock.stock !== 'object' ||
@@ -240,6 +285,15 @@ function verifiedIntake(
       if (stock.stock.status !== 'out_of_stock' || stock.stock.quantity !== 0) {
         return null;
       }
+      let observed: { quantity: number; at: string } | null = null;
+      if (bulk !== null) {
+        const observedAt = new Date(now());
+        if (!Number.isFinite(observedAt.getTime())) return null;
+        observed = {
+          quantity: stock.stock.quantity,
+          at: observedAt.toISOString(),
+        };
+      }
       return normalizeRestockIntake({
         sourceRequestId,
         type: 'RESTOCK',
@@ -248,8 +302,8 @@ function verifiedIntake(
         variantId: null,
         sku: null,
         requestedQuantity,
-        observedStockAtRequest: null,
-        stockObservedAt: null,
+        observedStockAtRequest: observed?.quantity ?? null,
+        stockObservedAt: observed?.at ?? null,
         supersedesDecisionId: null,
       });
     }
@@ -396,14 +450,23 @@ export async function preflightRestockRequest(
   } catch {
     now = Date.now;
   }
+  let statedBulk: unknown;
+  try {
+    statedBulk = input.requestedBulkQuantity;
+  } catch {
+    statedBulk = undefined;
+  }
   const intake = verifiedIntake(
     stock,
     candidate,
     sourceRequestId,
     requested,
+    statedBulk,
     now,
   );
-  return intake === null
-    ? blocked('catalog_unverified')
-    : { route: 'restock', intake };
+  if (intake === null) return blocked('catalog_unverified');
+  const bulk = bulkUnitOf(stock);
+  return bulk === null
+    ? { route: 'restock', intake }
+    : { route: 'restock', intake, bulk };
 }

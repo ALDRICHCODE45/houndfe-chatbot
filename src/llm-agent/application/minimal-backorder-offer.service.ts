@@ -23,6 +23,7 @@ import {
   BACKORDER_DECLINE_REPLY,
   BACKORDER_FAILED_TEAM_REPLY,
   BACKORDER_RETRY_REPLY,
+  backorderAskBulkQuantityReply,
   backorderAvailableNowReply,
   backorderDuplicateReply,
   backorderInactiveReply,
@@ -39,6 +40,11 @@ import {
   type CustomerReplyInteractive,
 } from '../domain/customer-reply';
 import { statedUnitCount } from '../domain/minimal-cart-request';
+import { statedBulkQuantity } from '../domain/bulk-quantity-text';
+import {
+  formatBulkQuantity,
+  type BulkDisplayUnit,
+} from '../../chatbot-api/domain/dtos/bulk-quantity';
 import { BackorderGates } from './gates/backorder.gates';
 import {
   BACKORDER_OFFER_TTL_MS,
@@ -140,6 +146,35 @@ export function parseAnsweredCount(text: string): number | null {
     : null;
 }
 
+/**
+ * natural-language T23 (S25c): the answer to the offer of a product sold in
+ * bulk. A clear no / plain yes reads as usual; an amount in the display unit
+ * («sí, 2 kilos», «quiero medio kilo», «2.5 kg») — or a bare count in a
+ * yes («sí, 2»), read as kilos — is a yes carrying it. A question or a
+ * package size («el de 2 kg») never is.
+ */
+export function parseBulkBackorderOfferReply(
+  text: string,
+  unit: BulkDisplayUnit,
+): BackorderOfferReply | null {
+  const base = parseBackorderOfferReply(text);
+  if (base?.kind === 'decline') return base;
+  if (/[?¿]/.test(text)) return base;
+  const amount = statedBulkQuantity(text, unit);
+  if (base?.kind === 'accept')
+    return { kind: 'accept', quantity: amount ?? base.quantity };
+  if (amount === null) return null;
+  return text.trim().split(/\s+/).length <= 8
+    ? { kind: 'accept', quantity: amount }
+    : null;
+}
+
+/** «2.5 kg» for a bulk amount, «2 piezas» / «1 pieza» otherwise. */
+function quantityText(quantity: number, unit: BulkDisplayUnit | undefined) {
+  if (unit !== undefined) return formatBulkQuantity(quantity, unit);
+  return `${quantity} ${quantity === 1 ? 'pieza' : 'piezas'}`;
+}
+
 /** First word of the WhatsApp contact name, when it looks like a name. */
 function firstNameOf(display: string | undefined): string | null {
   return parseBackorderName(display?.trim().split(/\s+/)[0] ?? '');
@@ -189,6 +224,19 @@ export class MinimalBackorderOfferService implements BackorderOfferCapability {
     }
   }
 
+  async quantityUnit(
+    senderId: string,
+    productId: string,
+    variantId: string | null,
+  ): Promise<BulkDisplayUnit | null> {
+    try {
+      await this.gates.gates.begin(senderId);
+      return this.gates.quantities.readUnit(senderId, productId, variantId);
+    } catch {
+      return null;
+    }
+  }
+
   async arm(input: BackorderOfferInput): Promise<boolean> {
     const { senderId } = input;
     try {
@@ -203,6 +251,9 @@ export class MinimalBackorderOfferService implements BackorderOfferCapability {
         productName: input.productName,
         estimatedAt: input.estimatedAt,
         statedQuantity: input.statedQuantity,
+        ...(input.quantityUnit === 'kg' || input.quantityUnit === 'l'
+          ? { quantityUnit: input.quantityUnit }
+          : {}),
       });
       this.gates.gates.touch(senderId);
       return await this.gates.gates.settle(senderId);
@@ -246,9 +297,13 @@ export class MinimalBackorderOfferService implements BackorderOfferCapability {
       return null;
     // T26 (S32): the button title typed out («sí, apártamelo») is a yes;
     // S4(b): a yes with one count («sí pero solo 2») carries it.
+    // T23 (S25c): a bulk offer reads amounts in its unit (kilos).
+    const unit = offer.quantityUnit;
     const answer: BackorderOfferReply | null =
       tap === null
-        ? parseBackorderOfferReply(input.text)
+        ? unit === undefined
+          ? parseBackorderOfferReply(input.text)
+          : parseBulkBackorderOfferReply(input.text, unit)
         : tap.action === 'schedule'
           ? { kind: 'accept', quantity: null }
           : { kind: 'decline' };
@@ -258,19 +313,24 @@ export class MinimalBackorderOfferService implements BackorderOfferCapability {
         if (answer?.kind !== 'accept') return this.hold(senderId, offer);
         const quantity = answer.quantity ?? offer.statedQuantity;
         return quantity === null
-          ? this.askQuantity(senderId)
+          ? this.askQuantity(senderId, unit)
           : this.schedule(senderId, offer, quantity, null);
       }
       case 'ask_quantity': {
+        const ask =
+          unit === undefined
+            ? BACKORDER_ASK_QUANTITY_REPLY
+            : backorderAskBulkQuantityReply(unit);
         // A second tap of the button (or a bare yes) re-asks.
-        if (tap !== null) return this.reply(BACKORDER_ASK_QUANTITY_REPLY);
+        if (tap !== null) return this.reply(ask);
         const quantity = /[?¿]/.test(input.text)
           ? null
-          : parseAnsweredCount(input.text);
+          : unit === undefined
+            ? parseAnsweredCount(input.text)
+            : statedBulkQuantity(input.text, unit, { bare: true });
         if (quantity !== null)
           return this.schedule(senderId, offer, quantity, null);
-        if (answer?.kind === 'accept')
-          return this.reply(BACKORDER_ASK_QUANTITY_REPLY);
+        if (answer?.kind === 'accept') return this.reply(ask);
         return this.hold(senderId, offer);
       }
       case 'ask_name': {
@@ -349,10 +409,17 @@ export class MinimalBackorderOfferService implements BackorderOfferCapability {
     return won;
   }
 
-  private askQuantity(senderId: string): MinimalBackorderTurn {
+  private askQuantity(
+    senderId: string,
+    unit?: BulkDisplayUnit,
+  ): MinimalBackorderTurn {
     this.gates.offers.update(senderId, { stage: 'ask_quantity' });
     this.gates.gates.touch(senderId);
-    return this.reply(BACKORDER_ASK_QUANTITY_REPLY);
+    return this.reply(
+      unit === undefined
+        ? BACKORDER_ASK_QUANTITY_REPLY
+        : backorderAskBulkQuantityReply(unit),
+    );
   }
 
   /**
@@ -464,7 +531,7 @@ export class MinimalBackorderOfferService implements BackorderOfferCapability {
         // Stable per offer, so the backend's dedup key matches a repeat too.
         question:
           `No pude registrar el pedido por reposición de «${offer.productName}» ` +
-          `(${quantity} ${quantity === 1 ? 'pieza' : 'piezas'}) que pidió el cliente. ` +
+          `(${quantityText(quantity, offer.quantityUnit)}) que pidió el cliente. ` +
           `Por favor regístrenlo o escríbanle por WhatsApp. Ref. ${offer.decisionId}`,
         summary: TEAM_SUMMARY,
         productIds: [offer.productId],

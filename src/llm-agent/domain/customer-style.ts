@@ -470,6 +470,9 @@ const TU_PHRASES: ReadonlyArray<readonly [string, string]> = [
   ],
   ['¿Quiere que se lo apartemos?', '¿Quieres que te lo apartemos?'],
   ['¿Cuántas piezas le aparto?', '¿Cuántas piezas te aparto?'],
+  // natural-language T23 (S25c): the same question for a product in bulk.
+  ['¿Cuántos kilos le aparto?', '¿Cuántos kilos te aparto?'],
+  ['¿Cuántos litros le aparto?', '¿Cuántos litros te aparto?'],
   // T26 (S32): the failed schedule (offer kept, team told) and the
   // set-aside question with no offer.
   [

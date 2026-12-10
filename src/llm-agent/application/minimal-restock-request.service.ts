@@ -16,6 +16,12 @@
 import type { ChatbotApiClient } from '../../chatbot-api/domain/chatbot-api.client';
 import type { StockCheckResponse } from '../../chatbot-api/domain/dtos/catalog.dto';
 import {
+  bulkUnitOf,
+  validBulkQuantity,
+  type BulkUnit,
+} from '../../chatbot-api/domain/dtos/bulk-quantity';
+import { statedBulkQuantity } from '../domain/bulk-quantity-text';
+import {
   CatalogSession,
   DISPLAY_BREAKING,
 } from '../../conversation/domain/catalog-references';
@@ -127,6 +133,12 @@ export interface MinimalRestockPrepareInput {
    * that led to this question (2–999), when there is one.
    */
   readonly statedQuantity?: number;
+  /**
+   * natural-language T23 (S25c): the customer texts that may state an amount
+   * in kilos (this turn first, then the turn that led to the question). Read
+   * only when the fresh stock says the product is sold in bulk.
+   */
+  readonly statedTexts?: readonly string[];
 }
 
 /**
@@ -193,6 +205,27 @@ interface PendingRestock {
   readonly seen: Set<string>;
   armed: boolean;
   readonly statedQuantity?: number;
+  /** T23 (S25c): the product is sold in bulk (fresh stock at `prepare`). */
+  readonly bulkUnit?: BulkUnit;
+  /** T23 (S25c): the stated amount in the bulk display unit (kilos). */
+  readonly statedBulkQuantity?: number;
+}
+
+/**
+ * T23 (S25c): the amount stated for a product sold in bulk: the first text
+ * stating one in its unit («2.5 kilos», «medio kilo»), else a bare stated
+ * count read as kilos; undefined when none.
+ */
+function statedBulkAmount(
+  bulk: BulkUnit,
+  texts: readonly string[] | undefined,
+  statedCount: number | undefined,
+): number | undefined {
+  for (const text of Array.isArray(texts) ? texts : []) {
+    const amount = statedBulkQuantity(text, bulk.unit);
+    if (amount !== null) return amount;
+  }
+  return validStatedQuantity(statedCount) ? statedCount : undefined;
 }
 
 /**
@@ -359,6 +392,12 @@ export class MinimalRestockRequestService {
       }
       const depletion = shortageReason(stock, input.productId, variantId);
       if (depletion !== null) return closed(depletion);
+      // T23 (S25c): a product sold in bulk states amounts in kilos.
+      const bulkUnit = bulkUnitOf(stock);
+      const statedBulk =
+        bulkUnit === null
+          ? undefined
+          : statedBulkAmount(bulkUnit, input.statedTexts, input.statedQuantity);
       const session = new CatalogSession(
         senderId,
         MINIMAL_RESTOCK_PENDING_TTL_MS,
@@ -402,9 +441,16 @@ export class MinimalRestockRequestService {
         proposal: question,
         seen: new Set<string>(),
         armed: false,
-        ...(validStatedQuantity(input.statedQuantity)
-          ? { statedQuantity: input.statedQuantity }
-          : {}),
+        ...(bulkUnit === null
+          ? validStatedQuantity(input.statedQuantity)
+            ? { statedQuantity: input.statedQuantity }
+            : {}
+          : {
+              bulkUnit,
+              ...(statedBulk === undefined
+                ? {}
+                : { statedBulkQuantity: statedBulk }),
+            }),
       };
       this.pending.set(senderId, pending);
       this.gates.touch(senderId);
@@ -517,7 +563,14 @@ export class MinimalRestockRequestService {
       const exact = parseRestockDecision(input.text);
       const counted =
         exact === null ? affirmativeWithQuantity(input.text) : null;
-      const decision = exact ?? (counted === null ? null : 'accept');
+      // T23 (S25c): for a product sold in bulk, «sí, medio kilo» / «2.5 kg»
+      // is a yes carrying the amount (a question never is).
+      const bulkAmount =
+        pending.bulkUnit === undefined || /[?¿]/.test(input.text)
+          ? null
+          : statedBulkQuantity(input.text, pending.bulkUnit.unit);
+      const decision =
+        exact ?? (counted === null && bulkAmount === null ? null : 'accept');
       const bound = bindRestockInboundEvent(input.inboundEvent, senderId);
       const event = bound?.event;
       const trusted =
@@ -554,9 +607,15 @@ export class MinimalRestockRequestService {
         // Consume the slot BEFORE awaiting so a concurrent turn cannot re-enter.
         this.pending.delete(senderId);
         const spent =
-          counted !== null && validStatedQuantity(counted)
-            ? { ...pending, statedQuantity: counted }
-            : pending;
+          pending.bulkUnit !== undefined
+            ? bulkAmount !== null
+              ? { ...pending, statedBulkQuantity: bulkAmount }
+              : counted !== null && validBulkQuantity(counted)
+                ? { ...pending, statedBulkQuantity: counted }
+                : pending
+            : counted !== null && validStatedQuantity(counted)
+              ? { ...pending, statedQuantity: counted }
+              : pending;
         return await this.spend(senderId, spent, event);
       }
       // Non-exact text: only a trusted, fresh, armed, non-replay turn is
@@ -651,6 +710,19 @@ export class MinimalRestockRequestService {
    * note; persisted by the turn's gate touch.
    */
   private noteStatedQuantity(senderId: string, pending: PendingRestock): void {
+    // T23 (S25c): a bulk request notes its unit (and the kilos, if stated),
+    // so the backorder offer asks and schedules in kilos.
+    if (pending.bulkUnit !== undefined) {
+      this.deps.backorderQuantities?.note(
+        senderId,
+        pending.digest.productId,
+        pending.digest.variantId ?? null,
+        pending.statedBulkQuantity ?? null,
+        pending.bulkUnit.unit,
+      );
+      this.gates.touch(senderId);
+      return;
+    }
     if (pending.statedQuantity === undefined) return;
     this.deps.backorderQuantities?.note(
       senderId,
@@ -686,6 +758,10 @@ export class MinimalRestockRequestService {
         ...(pending.statedQuantity === undefined
           ? {}
           : { requestedQuantity: pending.statedQuantity }),
+        // T23 (S25c): the kilos for a product sold in bulk (→ grams).
+        ...(pending.statedBulkQuantity === undefined
+          ? {}
+          : { requestedBulkQuantity: pending.statedBulkQuantity }),
       },
     );
     if (result.ok && result.outcome === 'historical_intake_recorded') {

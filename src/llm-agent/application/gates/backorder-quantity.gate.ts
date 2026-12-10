@@ -1,4 +1,8 @@
 import { z } from 'zod';
+import {
+  validBulkQuantity,
+  type BulkDisplayUnit,
+} from '../../../chatbot-api/domain/dtos/bulk-quantity';
 import type { ConversationGates } from '../../../conversation-gates/application/conversation-gates';
 
 /**
@@ -12,19 +16,37 @@ const COUNT_MIN = 2;
 const COUNT_MAX = 999;
 
 const TOPIC = /^(?:variant|product):[0-9a-f-]{36}$/;
+/**
+ * natural-language T23 (S25c): a note for a product sold in bulk carries its
+ * display `unit` (kg / l); its `quantity` is then the stated amount in that
+ * unit (> 0, ≤ 999, up to 3 decimals) or null (nothing stated: the offer
+ * still asks in kilos). Without `unit` it is the whole count 2–999.
+ */
+const itemSchema = z.union([
+  z.strictObject({
+    topic: z.string().regex(TOPIC),
+    quantity: z.number().int().min(COUNT_MIN).max(COUNT_MAX),
+  }),
+  z.strictObject({
+    topic: z.string().regex(TOPIC),
+    quantity: z
+      .number()
+      .refine((value) => validBulkQuantity(value))
+      .nullable(),
+    unit: z.enum(['kg', 'l']),
+  }),
+]);
 const payloadSchema = z.strictObject({
-  items: z
-    .array(
-      z.strictObject({
-        topic: z.string().regex(TOPIC),
-        quantity: z.number().int().min(COUNT_MIN).max(COUNT_MAX),
-      }),
-    )
-    .max(ITEMS_MAX),
+  items: z.array(itemSchema).max(ITEMS_MAX),
 });
 
+type NoteItem = {
+  topic: string;
+  quantity: number | null;
+  unit?: BulkDisplayUnit;
+};
 type Notes = {
-  items: Array<{ topic: string; quantity: number }>;
+  items: NoteItem[];
   expiresAt: number;
 };
 
@@ -73,27 +95,52 @@ export class DurableBackorderQuantity {
     });
   }
 
-  /** Remembers the stated count; an invalid count is ignored. */
+  /**
+   * Remembers the stated count; an invalid count is ignored. T23 (S25c):
+   * with a bulk `unit`, the amount in that unit (or null: unit only).
+   */
   note(
     senderId: string,
     productId: string,
     variantId: string | null,
-    quantity: number,
+    quantity: number | null,
+    unit?: BulkDisplayUnit,
   ): void {
-    if (
-      !Number.isInteger(quantity) ||
-      quantity < COUNT_MIN ||
-      quantity > COUNT_MAX
-    )
-      return;
+    let item: NoteItem;
     const topic = topicOf(productId, variantId);
+    if (unit === 'kg' || unit === 'l') {
+      if (quantity !== null && !validBulkQuantity(quantity)) return;
+      item = { topic, quantity, unit };
+    } else {
+      if (
+        quantity === null ||
+        !Number.isInteger(quantity) ||
+        quantity < COUNT_MIN ||
+        quantity > COUNT_MAX
+      )
+        return;
+      item = { topic, quantity };
+    }
     const kept = (this.live(senderId)?.items ?? []).filter(
-      (item) => item.topic !== topic,
+      (other) => other.topic !== topic,
     );
     this.notes.set(senderId, {
-      items: [...kept, { topic, quantity }].slice(-ITEMS_MAX),
+      items: [...kept, item].slice(-ITEMS_MAX),
       expiresAt: this.gates.now() + BACKORDER_QUANTITY_TTL_MS,
     });
+  }
+
+  /** T23 (S25c): the bulk display unit noted for the topic, else null. */
+  readUnit(
+    senderId: string,
+    productId: string,
+    variantId: string | null,
+  ): BulkDisplayUnit | null {
+    const topic = topicOf(productId, variantId);
+    return (
+      this.live(senderId)?.items.find((item) => item.topic === topic)?.unit ??
+      null
+    );
   }
 
   read(
@@ -115,7 +162,6 @@ export class DurableBackorderQuantity {
     variantId: string | null,
   ): number | null {
     const quantity = this.read(senderId, productId, variantId);
-    if (quantity === null) return null;
     const notes = this.live(senderId);
     if (notes === null) return null;
     const topic = topicOf(productId, variantId);

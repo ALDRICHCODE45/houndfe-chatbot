@@ -6,6 +6,10 @@
  * Pure: no I/O, never throws for a string sender. Every key is optional for
  * wrapped subtypes, so an unusable piece is omitted instead of failing.
  */
+import {
+  formatBulkQuantity,
+  type BulkUnit,
+} from '../../chatbot-api/domain/dtos/bulk-quantity';
 import { conversationRefFor } from '../../backend-outbox/domain/backend-outbox';
 import {
   HUMAN_REQUEST_CONVERSATION_REF_MAX_LENGTH,
@@ -75,13 +79,21 @@ export function buildWrappedRequestEnvelope(
   };
 }
 
-/** RESTOCK: what the customer is waiting for, with the count they stated. */
+/**
+ * RESTOCK: what the customer is waiting for, with the count they stated.
+ * natural-language T23 (S25c): for a product sold in bulk the intake's
+ * `requestedQuantity` is in base units (grams); the line says the kilos
+ * («Quiere 2.5 kg.»).
+ */
 export function restockNeeds(
   productName: string,
   requestedQuantity: number | null,
+  bulk: BulkUnit | null = null,
 ): string {
   const base = `El cliente pregunta cuándo vuelve a haber «${productName}».`;
   if (requestedQuantity === null) return base;
+  if (bulk !== null)
+    return `${base} Quiere ${formatBulkQuantity(requestedQuantity / bulk.scale, bulk.unit)}.`;
   return `${base} Quiere ${requestedQuantity} ${requestedQuantity === 1 ? 'unidad' : 'unidades'}.`;
 }
 

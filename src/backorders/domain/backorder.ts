@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isBulkDisplayUnit } from '../../chatbot-api/domain/dtos/bulk-quantity';
 
 /**
  * Restock backorder («pedido por reposición»), bot side of
@@ -36,6 +37,14 @@ const nullableText = z.string().nullable();
 const nullableInstant = instant.nullable();
 const nullableCents = z.number().int().nonnegative().nullable();
 
+// natural-language T23 (S25c): optional and forgiving — a value of an
+// unknown shape reads as undefined, never rejecting the backorder.
+const tolerant = <T>(accept: (value: unknown) => value is T) =>
+  z
+    .unknown()
+    .transform((value): T | undefined => (accept(value) ? value : undefined))
+    .optional();
+
 /** Unknown keys are stripped: the backend adds fields over time. */
 const backorderSchema = z.object({
   id: z.string().min(1),
@@ -69,6 +78,25 @@ const backorderSchema = z.object({
    *  an older backend omits both. Never logged. */
   phoneCountryCode: z.string().nullish(),
   phone: z.string().nullish(),
+  /**
+   * T23 (S25c, backend doc 73 §10.7): a backorder of a product sold in bulk
+   * has `quantity` in base units (grams) plus these; absent for unit
+   * products.
+   */
+  quantityScale: tolerant(
+    (value): value is number =>
+      typeof value === 'number' &&
+      Number.isSafeInteger(value) &&
+      value >= 1 &&
+      value <= 1_000_000,
+  ),
+  displayUnit: tolerant(isBulkDisplayUnit),
+  quantityDisplay: tolerant(
+    (value): value is string =>
+      typeof value === 'string' &&
+      value.trim().length > 0 &&
+      value.length <= 32,
+  ),
 });
 
 export type BackorderBot = z.infer<typeof backorderSchema>;
@@ -126,7 +154,10 @@ export interface CreateBackorderInput {
   customer: BackorderCustomerInput;
   productId: string;
   variantId?: string | null;
-  /** Whole units, ≥ 1. */
+  /**
+   * Whole units, ≥ 1. natural-language T23 (S25c): for a product sold in
+   * bulk, kilos / litres (up to 3 decimals; the backend stores grams).
+   */
   quantity: number;
   /** Omitted by the bot: the server computes the reference price. */
   expectedReferencePriceCents?: number;

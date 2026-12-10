@@ -18,6 +18,10 @@ import { Logger } from '@nestjs/common';
 import type { ChatbotApiClient } from '../../chatbot-api/domain/chatbot-api.client';
 import { ChatbotApiError } from '../../chatbot-api/domain/errors';
 import {
+  isBulkDisplayUnit,
+  type BulkUnit,
+} from '../../chatbot-api/domain/dtos/bulk-quantity';
+import {
   normalizeRestockIntake,
   normalizeRestockIntakeReceipt,
   type RestockIntakeInput,
@@ -36,9 +40,32 @@ import {
   subjectContext,
 } from '../domain/wrapped-request-envelope';
 
+/** T23: a well-formed bulk descriptor of the request, else null (unit). */
+function bulkOf(request: RestockIntakeRequest): BulkUnit | null {
+  try {
+    const bulk = request.bulk;
+    if (typeof bulk !== 'object' || bulk === null) return null;
+    const { scale, unit } = bulk as Record<string, unknown>;
+    return typeof scale === 'number' &&
+      Number.isSafeInteger(scale) &&
+      scale > 1 &&
+      isBulkDisplayUnit(unit)
+      ? { scale, unit }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 export interface RestockIntakeRequest {
   readonly senderId: string;
   readonly intake: unknown;
+  /**
+   * natural-language T23 (S25c): the product is sold in bulk (the preflight's
+   * fresh stock read): the intake quantities are in base units and the team
+   * line words them in kilos. Never part of the 10-key intake / reservation.
+   */
+  readonly bulk?: unknown;
 }
 
 export type RestockIntakeHoldReason =
@@ -162,13 +189,19 @@ export class RestockIntakeService {
     if (begun.action !== 'authorize_post') {
       return { decision: 'hold', reason: 'unknown_hold' };
     }
-    return this.postAndRecord(senderId, sourceRequestId, intake);
+    return this.postAndRecord(
+      senderId,
+      sourceRequestId,
+      intake,
+      bulkOf(request),
+    );
   }
 
   private async postAndRecord(
     senderId: string,
     sourceRequestId: string,
     intake: RestockIntakeInput,
+    bulk: BulkUnit | null,
   ): Promise<RestockIntakeOutcome> {
     let response: unknown;
     try {
@@ -177,11 +210,13 @@ export class RestockIntakeService {
       const envelope = buildWrappedRequestEnvelope({
         senderId,
         now: this.clock(),
-        needs: restockNeeds(intake.productName, intake.requestedQuantity),
+        needs: restockNeeds(intake.productName, intake.requestedQuantity, bulk),
+        // T23: a bulk base-unit figure in `context.quantity` would read as
+        // units in the POS; the need line carries the kilos instead.
         context: subjectContext(
           intake.productId,
           intake.variantId,
-          intake.requestedQuantity,
+          bulk === null ? intake.requestedQuantity : null,
         ),
       });
       const create = this.client.createRestockRequest;

@@ -116,6 +116,41 @@ describe('RESTOCK intake through /chatbot-api/requests (NL T5, S28)', () => {
     expect(envelope.context).toEqual({ productIds: [PRODUCT] });
   });
 
+  it('T23 (S25c): a bulk intake (grams) words the need in kilos and keeps the grams detail; the context carries no ambiguous quantity', async () => {
+    const i = intake({
+      productName: 'Croqueta a Granel Cachorro',
+      requestedQuantity: 2500,
+    });
+    const f = build(i);
+    await expect(
+      f.service.coordinate({
+        senderId: SENDER,
+        intake: i,
+        bulk: { scale: 1000, unit: 'kg' },
+      }),
+    ).resolves.toEqual({ decision: 'recorded', historicalPollId: DECISION });
+    const [detail, envelope] = f.client.createRestockRequest.mock.calls[0];
+    expect(detail).toEqual(i);
+    expect(detail.requestedQuantity).toBe(2500);
+    expect(envelope.needs).toBe(
+      'El cliente pregunta cuándo vuelve a haber «Croqueta a Granel Cachorro». Quiere 2.5 kg.',
+    );
+    expect(envelope.context).toEqual({ productIds: [PRODUCT] });
+  });
+
+  it('T23: a malformed bulk descriptor keeps the unit wording (never guesses)', async () => {
+    const i = intake();
+    const f = build(i);
+    await f.service.coordinate({
+      senderId: SENDER,
+      intake: i,
+      bulk: { scale: 0, unit: 'lb' },
+    });
+    const envelope = f.client.createRestockRequest.mock.calls[0][1];
+    expect(envelope.needs).toContain('Quiere 3 unidades.');
+    expect(envelope.context).toEqual({ productIds: [PRODUCT], quantity: 3 });
+  });
+
   it('a sender that is not a Mexican WhatsApp number still posts, without a customer', async () => {
     const i = intake();
     const f = build(i);

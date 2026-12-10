@@ -4641,17 +4641,20 @@ export class MinimalCatalogAgentService
     const counted = affirmativeWithQuantity(input.text);
     // T24 (S30): «sí, 3» / «sí, serían 3» state the count; «sí, quiero 1»
     // states one unit (not carried, and never replaced by an older count).
+    const originText =
+      originTurn === undefined
+        ? ''
+        : (customerTexts([originTurn]).at(-1) ?? '');
     const statedQuantity =
       statedPurchaseCount(input.text) ??
       (counted !== null
         ? counted >= 2
           ? counted
           : undefined
-        : statedPurchaseCount(
-            originTurn === undefined
-              ? ''
-              : (customerTexts([originTurn]).at(-1) ?? ''),
-          ));
+        : statedPurchaseCount(originText));
+    // natural-language T23 (S25c): texts that may state kilos for a product
+    // sold in bulk (read only when the fresh stock says bulk).
+    const statedTexts = [input.text, originText];
     try {
       registered =
         (await this.restock?.registerAccepted({
@@ -4663,6 +4666,7 @@ export class MinimalCatalogAgentService
             ? {}
             : { variantId: offer.variantId }),
           ...(statedQuantity === undefined ? {} : { statedQuantity }),
+          statedTexts,
         })) ?? null;
     } catch {
       registered = null;
@@ -9532,6 +9536,12 @@ export class MinimalCatalogAgentService
                 (accepting && counted === null
                   ? statedPurchaseCount(run.previous?.customer ?? '')
                   : undefined);
+              // natural-language T23 (S25c): texts that may state kilos for
+              // a product sold in bulk (this turn, then the accepted turn).
+              const statedTexts =
+                accepting && run.previous?.customer !== undefined
+                  ? [context.text, run.previous.customer]
+                  : [context.text];
               const previousOffer = accepting
                 ? (name: string, presentation: string) =>
                     offersRestockOf(run.previous?.assistant, name) ||
@@ -9558,6 +9568,7 @@ export class MinimalCatalogAgentService
                   productId: subject.productId,
                   ...(variant === undefined ? {} : { variantId: variant }),
                   ...(statedQuantity === undefined ? {} : { statedQuantity }),
+                  statedTexts,
                 };
                 return previousOffer === null
                   ? restockService.prepare(prepareInput)

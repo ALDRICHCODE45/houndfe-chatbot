@@ -17,6 +17,11 @@ export interface BackorderOfferInput {
   estimatedAt: string;
   /** The count the customer stated when asking; `null` → ask before scheduling. */
   statedQuantity: number | null;
+  /**
+   * natural-language T23 (S25c): the product is sold in bulk; amounts are in
+   * this display unit (kilos, up to 3 decimals). Absent for unit products.
+   */
+  quantityUnit?: 'kg' | 'l';
 }
 
 export interface BackorderOfferCapability {
@@ -29,6 +34,16 @@ export interface BackorderOfferCapability {
     productId: string,
     variantId: string | null,
   ): Promise<number | null>;
+  /**
+   * natural-language T23 (S25c): the bulk display unit noted with the
+   * RESTOCK request (`kg` / `l`), or `null` for a unit product. Optional
+   * (older capabilities); never throws.
+   */
+  quantityUnit?(
+    senderId: string,
+    productId: string,
+    variantId: string | null,
+  ): Promise<'kg' | 'l' | null>;
   /**
    * Arms the durable `backorder_offer` gate. Call ONLY after Meta accepted
    * the offer message. Resolves `true` when the gate is durable; never throws.

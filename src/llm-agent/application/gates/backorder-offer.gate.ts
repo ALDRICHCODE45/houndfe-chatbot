@@ -1,4 +1,8 @@
 import { z } from 'zod';
+import {
+  validBulkQuantity,
+  type BulkDisplayUnit,
+} from '../../../chatbot-api/domain/dtos/bulk-quantity';
 import type { BackorderCustomerInput } from '../../../backorders/domain/backorder';
 import type { ConversationGates } from '../../../conversation-gates/application/conversation-gates';
 
@@ -34,6 +38,12 @@ export interface BackorderOfferData {
   readonly estimatedAt: string;
   /** The count the customer stated when asking; `null` → ask. */
   readonly statedQuantity: number | null;
+  /**
+   * natural-language T23 (S25c): the product is sold in bulk; every amount
+   * of this offer (`statedQuantity`, `quantity`) is in this display unit
+   * (kilos, up to 3 decimals) and the backorder is scheduled in it.
+   */
+  readonly quantityUnit?: BulkDisplayUnit;
 }
 
 export interface BackorderOfferState extends BackorderOfferData {
@@ -66,27 +76,35 @@ const customerSchema = z.discriminatedUnion('mode', [
   }),
 ]);
 
-const payloadSchema = z.strictObject({
-  decisionId: z.uuid(),
-  productId: z.uuid(),
-  variantId: z.uuid().nullable(),
-  productName: z.string().min(1).max(300),
-  estimatedAt: z.iso.datetime(),
-  statedQuantity: z
-    .number()
-    .int()
-    .min(1)
-    .max(BACKORDER_QUANTITY_MAX)
-    .nullable(),
-  stage: z.enum(['offer', 'ask_quantity', 'ask_name', 'retry']),
-  quantity: z.number().int().min(1).max(BACKORDER_QUANTITY_MAX).nullable(),
-  // Absent in rows written before the retry stage existed.
-  customer: customerSchema.nullable().optional(),
-  // T26: absent until a failure told the team.
-  teamNotified: z.literal(true).optional(),
-  // S4(b): absent until a message did not answer the offer.
-  held: z.literal(true).optional(),
-});
+const unitCount = z.number().int().min(1).max(BACKORDER_QUANTITY_MAX);
+// T23 (S25c): a bulk amount (kilos) is only valid next to its unit.
+const bulkAmount = z.number().refine((value) => validBulkQuantity(value));
+const payloadSchema = z
+  .strictObject({
+    decisionId: z.uuid(),
+    productId: z.uuid(),
+    variantId: z.uuid().nullable(),
+    productName: z.string().min(1).max(300),
+    estimatedAt: z.iso.datetime(),
+    statedQuantity: bulkAmount.nullable(),
+    stage: z.enum(['offer', 'ask_quantity', 'ask_name', 'retry']),
+    quantity: bulkAmount.nullable(),
+    // T23: absent for a product sold by unit (and in older rows).
+    quantityUnit: z.enum(['kg', 'l']).optional(),
+    // Absent in rows written before the retry stage existed.
+    customer: customerSchema.nullable().optional(),
+    // T26: absent until a failure told the team.
+    teamNotified: z.literal(true).optional(),
+    // S4(b): absent until a message did not answer the offer.
+    held: z.literal(true).optional(),
+  })
+  .refine(
+    (offer) =>
+      offer.quantityUnit !== undefined ||
+      [offer.statedQuantity, offer.quantity].every(
+        (value) => value === null || unitCount.safeParse(value).success,
+      ),
+  );
 
 /**
  * S4 durable `backorder_offer` gate: the offer sent after a RESTOCK estimate
@@ -113,6 +131,9 @@ export class DurableBackorderOffer {
                 productName: offer.productName,
                 estimatedAt: offer.estimatedAt,
                 statedQuantity: offer.statedQuantity,
+                ...(offer.quantityUnit === undefined
+                  ? {}
+                  : { quantityUnit: offer.quantityUnit }),
                 stage: offer.stage,
                 quantity: offer.quantity,
                 ...(offer.customer === null

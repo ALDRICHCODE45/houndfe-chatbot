@@ -1385,6 +1385,35 @@ describe('backorder offer after the estimate (restock backorder S1)', () => {
     ).toBeLessThan(h.ports.claimPending.mock.invocationCallOrder[0]);
   });
 
+  it('T23 (S25c): carries the bulk unit noted with the request (kilos), before the claim', async () => {
+    const h = withOffer();
+    h.capability.statedQuantity.mockResolvedValue(2.5);
+    const quantityUnit = jest.fn().mockResolvedValue('kg');
+    Object.assign(h.capability, { quantityUnit });
+    await h.run();
+    expect(quantityUnit).toHaveBeenCalledWith(SENDER, PRODUCT, null);
+    expect(h.capability.arm).toHaveBeenCalledWith(
+      expect.objectContaining({ statedQuantity: 2.5, quantityUnit: 'kg' }),
+    );
+    expect(quantityUnit.mock.invocationCallOrder[0]).toBeLessThan(
+      h.ports.claimPending.mock.invocationCallOrder[0],
+    );
+  });
+
+  it('T23: no unit noted (or a failing read) arms exactly as before, with no unit key', async () => {
+    for (const read of [
+      jest.fn().mockResolvedValue(null),
+      jest.fn().mockRejectedValue(new Error('down')),
+      jest.fn().mockResolvedValue('lb'),
+    ]) {
+      const h = withOffer();
+      Object.assign(h.capability, { quantityUnit: read });
+      expect(await h.run()).toMatchObject({ action: 'ack_recorded' });
+      const [armed] = h.capability.arm.mock.calls[0] as [object];
+      expect(Object.keys(armed)).not.toContain('quantityUnit');
+    }
+  });
+
   it('a failed quantity read still offers, with no count (the bot asks later)', async () => {
     const h = withOffer();
     h.capability.statedQuantity.mockRejectedValue(new Error('down'));

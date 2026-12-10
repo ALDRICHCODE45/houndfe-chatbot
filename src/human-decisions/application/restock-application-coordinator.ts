@@ -200,6 +200,29 @@ export class RestockApplicationCoordinator {
   }
 
   /**
+   * natural-language T23 (S25c): the bulk unit noted with the request, or
+   * null (unit product, no capability method, a failing read, or an unknown
+   * value).
+   */
+  private async readQuantityUnit(
+    capability: BackorderOfferCapability,
+    senderId: string,
+    decision: RestockDecisionResolved,
+  ): Promise<'kg' | 'l' | null> {
+    try {
+      if (typeof capability.quantityUnit !== 'function') return null;
+      const unit = await capability.quantityUnit(
+        senderId,
+        decision.snapshot.productId,
+        decision.snapshot.variantId,
+      );
+      return unit === 'kg' || unit === 'l' ? unit : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
    * The estimate with the offer and its two reply buttons; plain text with
    * the same wording when the sender cannot send buttons. A rejected send is
    * never retried as text (the buttons may already be out): it propagates to
@@ -234,6 +257,7 @@ export class RestockApplicationCoordinator {
     senderId: string,
     decision: RestockDecisionResolved,
     statedQuantity: number | null,
+    quantityUnit: 'kg' | 'l' | null = null,
   ): Promise<void> {
     try {
       const { resolution, snapshot } = decision;
@@ -250,6 +274,7 @@ export class RestockApplicationCoordinator {
         productName: snapshot.productName,
         estimatedAt,
         statedQuantity,
+        ...(quantityUnit === null ? {} : { quantityUnit }),
       });
       if (!armed)
         logger.warn('backorder offer was sent but could not be armed');
@@ -321,6 +346,11 @@ export class RestockApplicationCoordinator {
         capability === null
           ? null
           : await this.readStatedQuantity(capability, senderId, decision);
+      // T23 (S25c): read before the claim too (bulk amounts are kilos).
+      const quantityUnit =
+        capability === null
+          ? null
+          : await this.readQuantityUnit(capability, senderId, decision);
       const prepared = await ports.preparePending(candidate);
       if (prepared.action !== 'prepared') return transient('prepare_hold');
       const sendToken = tokenFactory();
@@ -400,7 +430,13 @@ export class RestockApplicationCoordinator {
         // Best effort and before the acceptance is recorded, so a failure
         // here never touches HOLD/ACK semantics (the message already went).
         if (capability !== null)
-          await this.armOffer(capability, senderId, decision, statedQuantity);
+          await this.armOffer(
+            capability,
+            senderId,
+            decision,
+            statedQuantity,
+            quantityUnit,
+          );
         const event = Object.freeze({
           kind: 'provider_accepted' as const,
           attemptId: row.attemptId,

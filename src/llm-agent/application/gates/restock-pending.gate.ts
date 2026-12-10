@@ -1,4 +1,8 @@
 import { z } from 'zod';
+import {
+  validBulkQuantity,
+  type BulkUnit,
+} from '../../../chatbot-api/domain/dtos/bulk-quantity';
 import type { ConversationGateState } from '../../../conversation-gates/application/conversation-gates';
 import { CatalogSession } from '../../../conversation/domain/catalog-references';
 
@@ -22,6 +26,10 @@ export interface RestockPendingData {
    * turn this question was prepared; kept for the backorder offer.
    */
   readonly statedQuantity?: number;
+  /** natural-language T23 (S25c): the product is sold in bulk. */
+  readonly bulkUnit?: BulkUnit;
+  /** T23 (S25c): the stated amount in the bulk display unit (kilos). */
+  readonly statedBulkQuantity?: number;
 }
 
 const payloadSchema = z.strictObject({
@@ -38,6 +46,17 @@ const payloadSchema = z.strictObject({
   seen: z.array(z.string().min(1)).max(16),
   armed: z.boolean(),
   statedQuantity: z.number().int().min(2).max(999).optional(),
+  // T23 (S25c): absent for a product sold by unit (and in older rows).
+  bulkUnit: z
+    .strictObject({
+      scale: z.number().int().min(2).max(1_000_000),
+      unit: z.enum(['kg', 'l']),
+    })
+    .optional(),
+  statedBulkQuantity: z
+    .number()
+    .refine((value) => validBulkQuantity(value))
+    .optional(),
 });
 
 /** Payload of the durable `restock_pending` gate, or `null` when unusable. */
@@ -58,6 +77,12 @@ export function serializeRestockPending(
       ...(pending.statedQuantity === undefined
         ? {}
         : { statedQuantity: pending.statedQuantity }),
+      ...(pending.bulkUnit === undefined
+        ? {}
+        : { bulkUnit: { ...pending.bulkUnit } }),
+      ...(pending.statedBulkQuantity === undefined
+        ? {}
+        : { statedBulkQuantity: pending.statedBulkQuantity }),
     },
     expiresAt: pending.expiresAt,
   };
