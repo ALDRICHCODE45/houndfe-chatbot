@@ -897,19 +897,12 @@ export function statedOrderAnswer(
               )
             );
           })
-        : present(customerText)
-          ? applyFocus(entries, { product: customerText })
-          : [];
+        : productNamed(entries, modelText, customerText);
     // Only an arrived backorder (its confirm buttons are the point): a
     // paraphrased sale or WAITING status keeps the T2/T17 rule (the model
     // text stays without an amount), so an owed question is never narrowed
     // to one sale.
-    const only = claimed.length === 1 ? claimed[0] : null;
-    return only !== null &&
-      only.type === 'backorder' &&
-      reservedBackorderConfirm(only.backorder, state.readAt) !== null
-      ? myOrdersAnswer(state, { folio: only.backorder.folio })
-      : null;
+    return arrivedBackorderAnswer(state, claimed);
   }
   const named = entries.filter((entry) => {
     const folio = entryFolio(entry);
@@ -937,7 +930,46 @@ export function statedOrderAnswer(
     named.every((entry) => entry.type === 'order' && owes(entry.order))
   )
     return myOrdersAnswer(state, { kind: 'unpaid' });
+  // natural-language T22 (S25b), sim: an amount and a status claim with NO
+  // folio about ONE arrived backorder (the customer's or the model's
+  // product words name it) → its copy with the confirm buttons.
+  if (named.length === 0 && STATUS_CLAIM.test(fold(modelText)))
+    return arrivedBackorderAnswer(
+      state,
+      productNamed(entries, modelText, customerText),
+    );
   return null;
+}
+
+/**
+ * natural-language T22 (S25b): the open orders a folio-less model text is
+ * about: those the customer's product words name, else those the model's
+ * own product words name.
+ */
+function productNamed(
+  entries: readonly Entry[],
+  modelText: string,
+  customerText: string | undefined,
+): Entry[] {
+  const byCustomer = present(customerText)
+    ? applyFocus(entries, { product: customerText })
+    : [];
+  return byCustomer.length > 0
+    ? byCustomer
+    : applyFocus(entries, { product: modelText });
+}
+
+/** ONE live arrived (RESERVED) backorder → its answer with the buttons. */
+function arrivedBackorderAnswer(
+  state: CustomerState,
+  claimed: readonly Entry[],
+): MyOrdersAnswer | null {
+  const only = claimed.length === 1 ? claimed[0] : null;
+  return only !== null &&
+    only.type === 'backorder' &&
+    reservedBackorderConfirm(only.backorder, state.readAt) !== null
+    ? myOrdersAnswer(state, { folio: only.backorder.folio })
+    : null;
 }
 
 /**

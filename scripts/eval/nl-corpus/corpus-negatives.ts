@@ -322,7 +322,11 @@ export const NEGATIVE_CASES: NlCase[] = [
       '¿El Pro Plan tiene descuento?',
       'Deja lo pregunto con mi esposa y te aviso',
       '¿Tienen otra marca más barata?',
-      '¿Me guardas el carrito para mañana?',
+      // natural-language T21 (S24b): answered how long the cart is kept.
+      {
+        text: '¿Me guardas el carrito para mañana?',
+        expect: ['model', 'route:cart.keep'],
+      },
       'no quiero pagar todavía',
       '¿Cuánto tarda en llegar si lo pido hoy?',
       // T9 (S10c): with a WAITING backorder too, «mi pedido» may be the

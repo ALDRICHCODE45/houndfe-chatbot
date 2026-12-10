@@ -64,6 +64,10 @@ import {
 } from '../../../src/scheduling/domain/appointment-intent';
 import { TalkToHumanService } from '../../../src/whatsapp/application/talk-to-human.service';
 import { isTalkToHumanRequest } from '../../../src/whatsapp/domain/talk-to-human-intent';
+import {
+  isClearCartRequest,
+  isKeepCartRequest,
+} from '../../../src/llm-agent/domain/cart-clear-request';
 import type { ReplyOutcome } from '../../../src/whatsapp/domain/out-of-hours-policy';
 import { EVAL_CASHIER, EVAL_SENDER, createEvalWorld } from '../harness';
 import {
@@ -100,6 +104,14 @@ export type EvalWorldApi = ReturnType<typeof createEvalWorld>['api'];
 const AGENT_ROUTES: Record<string, (text: string) => string> = {
   // A single message never answers a live forget question: it asks it.
   answerForgetData: () => 'forget-data.ask',
+  // natural-language T21 (S24b, S24c): clear / keep the cart and the
+  // answer to the clear-cart question or the available-quantity offer.
+  answerCartQuestions: (text) =>
+    isClearCartRequest(text)
+      ? 'cart.clear-ask'
+      : isKeepCartRequest(text)
+        ? 'cart.keep'
+        : 'cart.question-answer',
   answerBackorder: (text) => {
     const answer = parseBackorderOfferReply(text);
     return answer?.kind === 'accept'

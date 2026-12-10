@@ -120,6 +120,10 @@ const FORGET_DATA = 'forget_data';
 // natural-language T18 (S22b): which owed order to pay; the tail is the
 // SALE id (re-checked against the customer's own open orders).
 const ORDER_PAY = 'order_pay';
+// natural-language T21 (S24b): the clear-cart confirmation (`yes` / `no`).
+const CART_CLEAR = 'cart_clear';
+// natural-language T21 (S24c): the available-quantity offer (`yes` / `no`).
+const STOCK_PARTIAL = 'stock_partial';
 /** `backend:<id>`, `local:<id>`, `other` («Otra mascota» / «Es otra
  *  mascota») or `forgotten` (T4c-2b: a just-forgotten pet). T6b: `legacy`
  *  (the removed single profile pet) still parses, so a tap on an older
@@ -286,6 +290,12 @@ export type InteractiveReplyIntent =
    */
   | { kind: 'forget_data'; action: 'yes' | 'no' }
   /**
+   * natural-language T21 (S24b, S24c): «Sí, vaciar» / «No» under the
+   * clear-cart question and «Sí, agregar N» / «No, gracias» under the
+   * available-quantity offer; answered only while that question is live.
+   */
+  | { kind: 'cart_clear' | 'stock_partial'; action: 'yes' | 'no' }
+  /**
    * natural-language T18 (S22b): the order picked after «¿Cuál quiere
    * pagar?»; the reference is the SALE id, re-checked against the
    * customer's own open orders (order history read by phone).
@@ -382,6 +392,11 @@ export function parseInteractiveReplyId(
       return tail === 'yes' || tail === 'no'
         ? { kind: 'forget_data', action: tail }
         : null;
+    case CART_CLEAR:
+    case STOCK_PARTIAL:
+      return tail === 'yes' || tail === 'no'
+        ? { kind: head, action: tail }
+        : null;
     case PET_PICK:
       return tail !== null && PET_PICK_REF.test(tail)
         ? { kind: 'pet_pick', ref: tail }
@@ -433,6 +448,8 @@ export function interactiveReplyText(id: unknown, title: unknown): string {
         ? INTERACTIVE_BACKORDER_KEEP_TEXT
         : fallback;
     case 'forget_data':
+    case 'cart_clear':
+    case 'stock_partial':
       return intent.action === 'yes'
         ? INTERACTIVE_CONFIRM_TEXT
         : INTERACTIVE_BACKORDER_KEEP_TEXT;
@@ -571,6 +588,36 @@ export function forgetDataButtons(prompt: string): CustomerReplyInteractive {
     buttons: [
       { id: `${FORGET_DATA}:yes`, title: 'Sí, borrar' },
       { id: `${FORGET_DATA}:no`, title: INTERACTIVE_BACKORDER_KEEP_TEXT },
+    ],
+    prompt,
+  };
+}
+
+/** natural-language T21 (S24b): [Sí, vaciar] [No] under the clear-cart question. */
+export function cartClearButtons(prompt: string): CustomerReplyInteractive {
+  return {
+    type: 'buttons',
+    buttons: [
+      { id: `${CART_CLEAR}:yes`, title: 'Sí, vaciar' },
+      { id: `${CART_CLEAR}:no`, title: INTERACTIVE_BACKORDER_KEEP_TEXT },
+    ],
+    prompt,
+  };
+}
+
+/**
+ * natural-language T21 (S24c): [Sí, agregar N] [No, gracias] under «Solo
+ * tengo N de «X». ¿Le agrego las N?». Titles read the same in usted and tú.
+ */
+export function partialStockButtons(
+  quantity: number,
+  prompt: string,
+): CustomerReplyInteractive {
+  return {
+    type: 'buttons',
+    buttons: [
+      { id: `${STOCK_PARTIAL}:yes`, title: `Sí, agregar ${quantity}` },
+      { id: `${STOCK_PARTIAL}:no`, title: 'No, gracias' },
     ],
     prompt,
   };

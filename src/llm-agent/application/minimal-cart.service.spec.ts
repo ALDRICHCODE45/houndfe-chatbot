@@ -908,7 +908,12 @@ describe('Minimal cart public operations', () => {
         { productId: PRODUCT, delta: 10 },
         new Set(),
       ),
-    ).toEqual({ ok: false, error: 'insufficient_stock' });
+    ).toEqual({
+      ok: false,
+      error: 'insufficient_stock',
+      // natural-language T21 (S24c): what there is, for the offer.
+      shortage: { productId: PRODUCT, name: 'Product', available: 10 },
+    });
     expect(commit).toHaveBeenCalledTimes(1);
     expect(await f.service.view(SENDER)).toMatchObject({
       ok: true,

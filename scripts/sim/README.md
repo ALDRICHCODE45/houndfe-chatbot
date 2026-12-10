@@ -95,42 +95,13 @@ Reports: `scripts/sim/out/<timestamp>-<name>.md` (steps + transcript) and `.json
 | `00-greeting.ts`         | a reachable backend + LLM | a new customer greets (no seed)                                                                |
 | `10-backorder-status.ts` | **backend seed**          | BO-000011 status + «¿qué productos son de ese pedido?» + the RESERVED BO-000010 (S11-S14)      |
 | `20-owed-list.ts`        | **backend seed**          | owed list → «¿cómo le pago el primero?» → «y el otro, ¿lo puedo pagar en la tienda?» (S15-S20) |
-| `30-talk-to-human.ts`    | **backend seed**          | «prefiero que me atienda alguien de la tienda, porfa»                                          |
+| `30-talk-to-human.ts`    | **backend seed**          | «prefiero que me atienda alguien de la tienda, porfa»; accepts the in-hours request or the after-hours slot offer (strict per path, S25d), then an order question must be answered (S25a) |
 | `40-forget-data-no.ts`   | **backend seed**          | forget my data → No (S4a)                                                                      |
 | `50-store-hours.ts`      | **backend seed**          | hours first + «¿Le comparto la ubicación?» → «sí» → address + pin; «¿dónde están?»; both (S22a) |
 | `60-owed-yes.ts`         | **backend seed**          | owed list → «sí» → which (buttons) → tap; «sí, el primero»; «el de 459» (S22b)                 |
-| `70-reserved-status.ts`  | **backend seed**          | BO-000010 status with [Confirmar pedido] [Ya no lo quiero]; taps «Ya no lo quiero» → No (S22c) |
+| `70-reserved-status.ts`  | **backend seed**          | BO-000010 status with [Confirmar pedido] [Ya no lo quiero]; taps «Ya no lo quiero» → No (S22c); two more wordings must get the same copy and buttons (S25b; run it several times) |
 | `80-variant-restock.ts`  | **backend seed** + houndfe-backend checkout (staff CLI) | fresh customer: «¿Me avisan cuando llegue el arnés reflejante mediano? Necesito 2» → consent for the Mediano (Chico/Grande in stock) → «sí» → per-variant intake checked in the chatbot DB → `pnpm chatbot-sim:staff resolve-restock <id> 5` → estimate notice «(Mediano)» → [Sí, apártamelo] → BO-… WAITING for the Mediano (checked on the backend) (T7/S8). Each run adds a backend customer, a resolved RESTOCK decision and a WAITING backorder for that fresh customer; Mariana is untouched. `SIM_BACKEND_DIR` overrides the backend checkout path |
-
-The seeded scenarios use the houndfe-backend `pnpm seed:chatbot-sim` data (`houndfe-backend/.tmp/chatbot-sim.json`, read-only): customer Mariana, BO-000011 WAITING (3 × «Alimento Húmedo Gato Salmón 12 latas (sim)»), BO-000010 RESERVED (2 × «Arena Aglomerante Lavanda 10 kg (sim)»), and the latest 5 orders of the order history: A-202612-000046 and A-202612-000043 unpaid PICKUP ($459.00 each), A-202612-000047 with a receipt in review, two paid. The pay-in-store step needs a backend whose order history carries `fulfillmentMode` (houndfe-backend 8427c480+); an older build answers that it cannot tell pickup from delivery. Adjust the expectations if the seed changes (new sales push older ones out of the latest 5).
-
-### Options (`.env.sim`)
-
-`SIM_LOG=1` (also print the app's log lines: agent traces, tool calls, routes), `SIM_APP_PORT` (3900), `SIM_GRAPH_PORT` (3901), `SIM_CUSTOMER_WA_ID`, `SIM_CUSTOMER_NAME`, `SIM_QUIET_MS` (1500), `SIM_MAX_TURN_MS` (90000), `SIM_STATUS_WEBHOOKS=1` (the fake Graph posts signed sent/delivered/read webhooks back to the app), `SIM_SEEDED=1`.
-
-## Smoke test without the backend
-
-`stub-backend.ts` is a smoke-only stub. It answers what boot and a greeting turn of an unknown customer read; every other route returns 404 and is logged. It can also stub the OpenAI Responses API, for a fully offline turn:
-
-```sh
-pnpm exec ts-node scripts/sim/stub-backend.ts 3950 &
-SIM_ENV_FILE=scripts/sim/sim-env.example \
-CHATBOT_API_BASE_URL=http://127.0.0.1:3950 SERVICE_KEY=svc_sim_stub_not_real \
-DATABASE_URL=postgres://houndfe:houndfe@localhost:55432/houndfe_chatbot \
-OPENAI_API_KEY=sk-sim-stub-not-real OPENAI_BASE_URL=http://127.0.0.1:3950/v1 \
-pnpm sim:run greeting
-```
-
-## Tests
-
-```sh
-pnpm test --runTestsByPath scripts/sim/webhook-client.spec.ts scripts/sim/fake-graph.spec.ts scripts/sim/fake-media.spec.ts scripts/sim/scenario.spec.ts
-```
-
-The specs need no backend, DB or LLM. They check that:
-
-- the signature passes the real `SignatureGuard`;
-- the payloads pass `WebhookEventDto`, `normalizeInboundMessages` and the customer-inbound capture;
-- the real `MetaWhatsappSender` accepts the fake Graph's responses (text, buttons, list, long body, link/id media, upload, location, template, errors);
-- status webhooks pass the status normalizer;
-- the scenario parser and runner work end to end against a toy bot.
+| `90-location-pin.ts`    | **backend seed**          | fresh customer: 📍 pin → thanks + written-address question; cart → pin → «me sirve como referencia para la entrega»; both pins still mirrored as LOCATION (chatbot DB) (S24a) |
+| `91-clear-cart.ts`       | **backend seed**          | fresh customer: cart → «guárdamelo para mañana» (no expiry, no stock reserved) → «vacíame el carrito» → [No] → «borra todo el carrito» → «sí» → empty → «ya está vacío» (S24b) |
+| `92-partial-stock.ts`    | **backend seed**          | fresh customer: arnés reflejante Grande (5 in stock) «quiero 7» → «Solo tengo 5 de «…». ¿Le agrego las 5?» → [Sí, agregar 5] → 5 in the cart (S24c) |
+| `93-slot-then-new-intent.ts` | **backend seed**      | fresh customer: talk to a person (either hours path) → «borra mis datos» gets its confirmation, never «no entendí qué horario» → again → a product question gets the catalog answer (S25a, S25d) |

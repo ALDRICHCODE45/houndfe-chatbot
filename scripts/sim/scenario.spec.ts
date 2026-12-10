@@ -115,10 +115,14 @@ describe('sim example scenarios', () => {
     const seeded = loaded.filter((s) => s.requires?.includes('backend-seed'));
     expect(seeded.map((s) => s.name).sort()).toEqual([
       'backorder-status',
+      'clear-cart',
       'forget-data-no',
+      'location-pin',
       'owed-list',
       'owed-yes',
+      'partial-stock',
       'reserved-status',
+      'slot-then-new-intent',
       'store-hours',
       'talk-to-human',
       'variant-restock',

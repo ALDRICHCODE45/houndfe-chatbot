@@ -82,6 +82,9 @@ const ADDRESS_FIELDS = [
 ] as const;
 type AddressField = (typeof ADDRESS_FIELDS)[number];
 
+/** natural-language T21 (S24a): lead of a location pin's visual reference. */
+const LOCATION_REFERENCE_LEAD = 'Ubicación compartida por WhatsApp: ';
+
 /** Same bounds as the backend customer DTO, so a later registration fits. */
 const MAX_LENGTH: Record<'firstName' | 'lastName' | AddressField, number> = {
   firstName: 100,
@@ -466,6 +469,60 @@ export class MinimalCheckoutService {
       this.addresses.touch(senderId);
     }
     return result;
+  }
+
+  /**
+   * natural-language T21 (S24a): a WhatsApp location pin while a NEW
+   * address is still being collected becomes its visual reference, as a
+   * Google Maps link (the backend customer address has no coordinate
+   * fields; `visualReferences` is free text, max 500). An earlier pin link
+   * is replaced; the customer's own references are kept. A complete draft
+   * or a saved address is never changed (a pending confirmation stays
+   * valid). `unavailable`: unreadable store, bad coordinates or a refused
+   * write.
+   */
+  async attachLocationReference(
+    senderId: string,
+    latitude: number,
+    longitude: number,
+  ): Promise<
+    | { kind: 'no_draft' | 'saved' | 'ready' | 'unavailable' }
+    | { kind: 'attached'; missing: readonly MinimalCheckoutMissingField[] }
+  > {
+    if (
+      !Number.isFinite(latitude) ||
+      !Number.isFinite(longitude) ||
+      Math.abs(latitude) > 90 ||
+      Math.abs(longitude) > 180
+    )
+      return { kind: 'unavailable' };
+    const current = await this.readDraft(senderId);
+    if (current === null) return { kind: 'unavailable' };
+    const draft = current.draft;
+    if (draft === undefined) return { kind: 'no_draft' };
+    if (draft.address.kind !== 'new') return { kind: 'saved' };
+    if (evaluateMinimalCheckoutReadiness(draft).ready) return { kind: 'ready' };
+    const link = `${LOCATION_REFERENCE_LEAD}https://maps.google.com/?q=${latitude.toFixed(6)},${longitude.toFixed(6)}`;
+    const own = (draft.address.fields.visualReferences ?? '')
+      .split(' · ')
+      .filter(
+        (part) => part !== '' && !part.startsWith(LOCATION_REFERENCE_LEAD),
+      )
+      .join(' · ');
+    const visualReferences = own === '' ? link : `${own} · ${link}`;
+    if (visualReferences.length > MAX_LENGTH.visualReferences)
+      return { kind: 'unavailable' };
+    const result = await this.write(senderId, current, {
+      sourceCustomerId: draft.sourceCustomerId,
+      customer: draft.customer,
+      address: {
+        kind: 'new',
+        fields: { ...draft.address.fields, visualReferences },
+      },
+    });
+    return result.ok
+      ? { kind: 'attached', missing: result.missing }
+      : { kind: 'unavailable' };
   }
 
   /**

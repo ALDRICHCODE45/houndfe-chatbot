@@ -142,8 +142,20 @@ type QuotedItem = CartItem & {
   appliedPromotionTitle: string | null;
   discountAmountCents: number;
 };
+/**
+ * natural-language T21 (S24c): the requested line asks for more units than
+ * the stock has; `available` (> 0) is what there is of that product or
+ * presentation right now.
+ */
+export type MinimalCartShortage = {
+  productId: string;
+  variantId?: string;
+  name: string;
+  variantName?: string;
+  available: number;
+};
 export type MinimalCartResult =
-  | { ok: false; error: string }
+  | { ok: false; error: string; shortage?: MinimalCartShortage }
   | {
       ok: true;
       items: QuotedItem[];
@@ -495,6 +507,44 @@ export class MinimalCartService {
       );
       return saved
         ? withRemovedBackorders(quote, dropped)
+        : { ok: false, error: 'cart_changed' };
+    } catch {
+      return { ok: false, error: 'cart_unavailable' };
+    }
+  }
+
+  /**
+   * natural-language T21 (S24b): empty the cart in one CAS (lines, total,
+   * shipping and the order key go; the current pet stays); never retried.
+   * Refused while an order attempt is unresolved. A removed backorder line
+   * does not cancel its backorder (`removedBackorders` says so).
+   */
+  async clear(senderId: string): Promise<MinimalCartResult> {
+    try {
+      const raw = structuredClone(
+        (await this.store.get(senderId))?.data.minimalCart,
+      );
+      const cart = this.read(raw);
+      if (!cart) return { ok: false, error: 'invalid_cart' };
+      if (cart.idempotencyKey !== '')
+        return { ok: false, error: 'order_unresolved' };
+      const empty: Extract<MinimalCartResult, { ok: true }> = {
+        ok: true,
+        items: [],
+        totalCents: 0,
+        promotionEvaluationStatus: 'fully_evaluated',
+      };
+      if (cart.items.length === 0) return empty;
+      if (!this.store.commitMinimalCart)
+        return { ok: false, error: 'cart_unavailable' };
+      const saved = await this.store.commitMinimalCart(
+        senderId,
+        raw,
+        rewritten(cart, empty),
+        new Date().toISOString(),
+      );
+      return saved
+        ? withRemovedBackorders(empty, cart.items)
         : { ok: false, error: 'cart_changed' };
     } catch {
       return { ok: false, error: 'cart_unavailable' };
@@ -859,8 +909,27 @@ export class MinimalCartService {
       if (
         inventory.status === 'out_of_stock' ||
         inventory.quantity! < line.quantity
-      )
-        return { ok: false, error: 'insufficient_stock' };
+      ) {
+        // T21 (S24c): for the line the customer asked about, say how many
+        // there are (only a positive count; out of stock stays a refusal).
+        const available = inventory.quantity!;
+        return requestedLine !== undefined &&
+          sameProduct(line, requestedLine) &&
+          inventory.status !== 'out_of_stock' &&
+          available > 0
+          ? {
+              ok: false,
+              error: 'insufficient_stock',
+              shortage: {
+                productId: line.productId,
+                ...(line.variantId ? { variantId: line.variantId } : {}),
+                name: product.name,
+                ...(variant ? { variantName: variant.name } : {}),
+                available,
+              },
+            }
+          : { ok: false, error: 'insufficient_stock' };
+      }
       const price = variant ? variant.priceCents : product.price.priceCents;
       if (price === null || !money(price) || !money(price * line.quantity))
         return { ok: false, error: 'price_unavailable' };
@@ -1052,7 +1121,7 @@ function withRemovedBackorders(
  * Restock backorder T5b: removing the line from the cart does not cancel the
  * backorder; say it stays reserved until its deadline.
  */
-function removedBackorderNote(
+export function removedBackorderNote(
   removed: Array<{ folio: string; reservedUntil: string }> | undefined,
 ): string {
   if (removed === undefined || removed.length === 0) return '';

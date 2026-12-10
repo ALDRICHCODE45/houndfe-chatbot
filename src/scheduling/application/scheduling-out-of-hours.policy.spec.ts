@@ -1002,6 +1002,41 @@ describe('SchedulingOutOfHoursPolicy.handleReply (T3: the customer answers the o
       });
     });
 
+    // natural-language T22 (S25a): a clear new intent wins over the slot
+    // question: the offer is dropped and the message goes to the agent.
+    it.each([
+      'borra mis datos de la tarjeta',
+      'Olvida mis datos porfa',
+      'quiero hablar con una persona',
+      '¿cómo va mi pedido apartado?',
+      'oiga, ¿ya llegó la arena que aparté?',
+      '¿tengo algo pendiente de pagar?',
+      '¿tienen croquetas para cachorro?',
+      '¿cuánto cuesta el arnés mediano?',
+      'vacíame el carrito',
+    ])('a clear new intent «%s» drops the offer and passes', async (text) => {
+      const h = setup();
+      await withOffer(h);
+      await expect(h.policy.handleReply(reply(text))).resolves.toEqual({
+        kind: 'pass',
+      });
+      expect((await h.state.read(SENDER)).offer).toBeNull();
+      expect(h.createHumanRequest).not.toHaveBeenCalled();
+    });
+
+    it.each(['mmm no sé', 'cualquiera está bien', 'más tarde'])(
+      '«%s» is still unclear about the slot (not a new intent)',
+      async (text) => {
+        const h = setup();
+        await withOffer(h);
+        await expect(h.policy.handleReply(reply(text))).resolves.toEqual({
+          kind: 'reply',
+          text: notUnderstoodText(),
+          list: slotList(THREE.map((slot) => label(slot.startsAt))),
+        });
+      },
+    );
+
     it('an unoffered number is unclear, not a booking', async () => {
       const h = setup({ slots: slotsOk(THREE.slice(0, 2)) });
       await withOffer(h);

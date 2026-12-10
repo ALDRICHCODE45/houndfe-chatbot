@@ -50,5 +50,25 @@ export default defineScenario({
         not: ['cancelado', 'cancelé'],
       },
     },
+    // natural-language T22 (S25b): other wordings of the same question must
+    // also get the server copy with its buttons (the model once answered
+    // «Sí, su pedido de arena ya llegó…» with the amount, no folio and no
+    // buttons). Run this scenario several times: the model path varies.
+    { send: 'oiga, y lo de la arena lavanda, ¿ya está?' },
+    {
+      expect: {
+        contains: ['BO-000010', '¿Lo confirmamos?'],
+        buttons: ['Confirmar pedido', 'Ya no lo quiero'],
+        not: ['BO-000011'],
+      },
+    },
+    { send: 'Buenas, ¿la arena que pedí ya la tienen?' },
+    {
+      expect: {
+        contains: ['BO-000010', '¿Lo confirmamos?'],
+        buttons: ['Confirmar pedido', 'Ya no lo quiero'],
+        not: ['BO-000011'],
+      },
+    },
   ],
 });

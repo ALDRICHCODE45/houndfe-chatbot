@@ -338,6 +338,13 @@ export class RestockApplicationCoordinator {
       else {
         stage = 'claimed';
         const { row, evidence } = claimed;
+        // natural-language T22 (verify of 769dbf6b): a staff claim may have
+        // landed while the claim was taken. A HUMAN (or unreadable) mode
+        // sends nothing. The ledger is SEND_STARTED now, so this hold is
+        // final (no resend after SEND_STARTED); it is read before the
+        // post-claim check so nothing async sits between that check and send.
+        if ((await this.handoffHold(senderId)).hold)
+          return outcome('hold', 'human_mode');
         const now = Date.prototype.toISOString.call(clock());
         const nowMs = Date.parse(now);
         const providerMs = Number(evidence.providerTimestampSeconds) * 1000;

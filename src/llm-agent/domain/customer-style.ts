@@ -183,6 +183,47 @@ export function customerStyleDirective(style: CustomerStyle): string {
  * a missing pair degrades to the safe default, never to broken grammar.
  */
 const TU_PHRASES: ReadonlyArray<readonly [string, string]> = [
+  // natural-language T21 (S24b, S24c): clear / keep the cart and the
+  // available-quantity offer (whole copy, so no partial rule mixes them).
+  [
+    '¿Quiere que vacíe su carrito? Se quitarán todos los productos que tiene.',
+    '¿Quieres que vacíe tu carrito? Se quitarán todos los productos que tienes.',
+  ],
+  [
+    'Listo, vacié su carrito. ¿Le ayudo a buscar algo más?',
+    'Listo, vacié tu carrito. ¿Te ayudo a buscar algo más?',
+  ],
+  [
+    'Claro, su carrito se queda guardado en este chat y no se borra solo: cuando me escriba mañana, seguimos donde lo dejamos. Solo tome en cuenta que el carrito no aparta existencias y los precios se revisan de nuevo al hacer el pedido.',
+    'Claro, tu carrito se queda guardado en este chat y no se borra solo: cuando me escribas mañana, seguimos donde lo dejamos. Solo toma en cuenta que el carrito no aparta existencias y los precios se revisan de nuevo al hacer el pedido.',
+  ],
+  [
+    'Entendido, no agregué nada. ¿Le ayudo con algo más?',
+    'Entendido, no agregué nada. ¿Te ayudo con algo más?',
+  ],
+  ['». ¿Le agrego las ', '». ¿Te agrego las '],
+  ['». ¿Le agrego esa pieza?', '». ¿Te agrego esa pieza?'],
+  // natural-language T21 (S24a): the replies to a location pin.
+  [
+    'Gracias por su ubicación. ¿Es para un envío? Me ayuda con la dirección escrita (calle, número, colonia y CP).',
+    'Gracias por tu ubicación. ¿Es para un envío? Me ayudas con la dirección escrita (calle, número, colonia y CP).',
+  ],
+  [
+    'Gracias por su ubicación, la agregué como referencia para la entrega. Me ayuda también con la dirección escrita (calle, número, colonia y CP).',
+    'Gracias por tu ubicación, la agregué como referencia para la entrega. Me ayudas también con la dirección escrita (calle, número, colonia y CP).',
+  ],
+  [
+    'Gracias por su ubicación, la agregué como referencia para la entrega.',
+    'Gracias por tu ubicación, la agregué como referencia para la entrega.',
+  ],
+  [
+    'Gracias por su ubicación, me sirve como referencia para la entrega. Para su envío me ayuda con la dirección escrita (calle, número, colonia y CP).',
+    'Gracias por tu ubicación, me sirve como referencia para la entrega. Para tu envío me ayudas con la dirección escrita (calle, número, colonia y CP).',
+  ],
+  [
+    'Gracias por su ubicación. Ya tengo su dirección de entrega escrita y seguimos con esa; si es otra, escríbamela (calle, número, colonia y CP).',
+    'Gracias por tu ubicación. Ya tengo tu dirección de entrega escrita y seguimos con esa; si es otra, escríbemela (calle, número, colonia y CP).',
+  ],
   // natural-language T1 S4(a): the forget-data confirmation (whole copy, so
   // no partial rule below leaves a mixed register).
   [

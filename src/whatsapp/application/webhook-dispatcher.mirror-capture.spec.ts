@@ -57,6 +57,9 @@ function setup(options: { human?: boolean; style?: 'usted' | 'tu' } = {}) {
       tone: 'neutral',
     })),
     tryHandle: jest.fn(() => Promise.resolve({ reply: 'Hola' })),
+    answerLocationPin: jest.fn(() =>
+      Promise.resolve('Gracias por su ubicación.'),
+    ),
   };
   const runner = { handle: jest.fn() };
   const handoff = {
@@ -152,6 +155,8 @@ describe('normalizeInboundMessages — mirror-only types (T2)', () => {
     });
   });
 
+  // natural-language T21 (S24a): the location marker now carries its
+  // coordinates for the reply (still no media, still a marker for the mirror).
   it('normalizes video and location as markers without media', () => {
     const messages = normalizeInboundMessages(
       event([
@@ -169,7 +174,7 @@ describe('normalizeInboundMessages — mirror-only types (T2)', () => {
     );
     expect(messages.map((message) => message.mirrorOnly)).toEqual([
       { type: 'video' },
-      { type: 'location' },
+      { type: 'location', latitude: 19.4, longitude: -99.1 },
     ]);
   });
 
@@ -264,7 +269,9 @@ describe('WebhookDispatcherService mirror capture (T2)', () => {
     ]);
   });
 
-  it('records and mirrors a sticker, video and location without a bot reply', async () => {
+  // natural-language T21 (S24a): the location still mirrors as before; it is
+  // now the only one of the three that gets a (non-LLM) reply.
+  it('records and mirrors a sticker, video and location; only the location gets a reply', async () => {
     const h = setup();
     await h.service.dispatch(
       event([
@@ -306,8 +313,11 @@ describe('WebhookDispatcherService mirror capture (T2)', () => {
       expect(payload).not.toHaveProperty('text');
       expect(payload).not.toHaveProperty('media');
     }
-    // Behavior unchanged for the customer: silent, nothing reaches the LLM.
-    expect(h.sender.sendText).not.toHaveBeenCalled();
+    // Sticker and video stay silent; nothing reaches the LLM.
+    expect(h.sender.sendText).toHaveBeenCalledTimes(1);
+    expect(h.sender.sendText).toHaveBeenCalledWith(
+      expect.objectContaining({ text: 'Gracias por su ubicación.' }),
+    );
     expect(h.agent.tryHandle).not.toHaveBeenCalled();
     expect(h.runner.handle).not.toHaveBeenCalled();
   });

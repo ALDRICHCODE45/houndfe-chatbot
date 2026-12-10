@@ -40,6 +40,13 @@ const REJECTION =
   'No pude completar esa operación del carrito. No confirmé ningún cambio; por favor, intente de nuevo.';
 const INSUFFICIENT_STOCK =
   'No hay existencias suficientes para esa cantidad. Su carrito no fue modificado.';
+/**
+ * natural-language T21 (S24c): more units than the stock for a line not yet
+ * in the cart now offers the available quantity (nothing written) instead
+ * of the bare refusal.
+ */
+const AVAILABLE_OFFER =
+  /^Solo tengo \d+ de «.+»\. ¿Te agrego (?:las \d+|esa pieza)\?$/;
 /** S2: these customers tutea ("Agrega…"), so fixed replies come back in tú. */
 const tu = (reply: string) =>
   applyCustomerStyle(reply, { register: 'tu', emojis: false, tone: 'neutral' });
@@ -658,7 +665,7 @@ describe('Minimal cart ambiguity through the public SDK route', () => {
     });
     expect(failed.kind).toBe('handled');
     if (failed.kind !== 'handled') throw new Error('Expected handled reply');
-    expect(failed.reply).toBe(tu(INSUFFICIENT_STOCK));
+    expect(failed.reply).toMatch(AVAILABLE_OFFER);
     expect(adjust).toHaveBeenCalledTimes(1);
     expect(await f.cart.view(SENDER)).toMatchObject({ ok: true, items: [] });
     adjust.mockClear();
@@ -738,7 +745,7 @@ describe('Minimal cart ambiguity through the public SDK route', () => {
     });
     expect(reply.kind).toBe('handled');
     if (reply.kind !== 'handled') throw new Error('Expected handled reply');
-    expect(reply.reply).toBe(tu(INSUFFICIENT_STOCK));
+    expect(reply.reply).toMatch(AVAILABLE_OFFER);
     expect(adjust).toHaveBeenCalledTimes(1);
     expect(adjust.mock.calls[0][1]).toEqual({ productId: FOOD, delta: 5 });
     expect(set).not.toHaveBeenCalled();
@@ -1028,7 +1035,7 @@ describe('Minimal cart ambiguity through the public SDK route', () => {
     });
     expect(reply.kind).toBe('handled');
     if (reply.kind !== 'handled') throw new Error('Expected handled reply');
-    expect(reply.reply).toBe(tu(INSUFFICIENT_STOCK));
+    expect(reply.reply).toMatch(AVAILABLE_OFFER);
     expect(adjust).toHaveBeenCalledTimes(1);
     expect(set).not.toHaveBeenCalled();
     expect(await f.cart.view(SENDER)).toMatchObject({ ok: true, items: [] });
