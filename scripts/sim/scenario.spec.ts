@@ -115,6 +115,11 @@ describe('sim example scenarios', () => {
     const seeded = loaded.filter((s) => s.requires?.includes('backend-seed'));
     expect(seeded.map((s) => s.name).sort()).toEqual([
       'backorder-status',
+      'cancel-approval',
+      'cancel-approval-reject',
+      'cancel-approval-remind',
+      'cancel-approval-withdraw',
+      'cancel-by-staff',
       'cancel-paid',
       'cancel-stale-question',
       'cancel-unpaid',
@@ -132,6 +137,14 @@ describe('sim example scenarios', () => {
     ]);
     for (const s of seeded) {
       expect(skipReason(s, { OPENAI_API_KEY: 'k' })).toMatch(/SIM_SEEDED=1/);
+      // T19e: the approval scenarios also need the flag (checked before the
+      // staff CLI is asked for its commands).
+      if (s.skipIf !== undefined) {
+        expect(skipReason(s, { OPENAI_API_KEY: 'k', SIM_SEEDED: '1' })).toMatch(
+          /CHATBOT_API_CANCEL_V2=true/,
+        );
+        continue;
+      }
       expect(
         skipReason(s, { OPENAI_API_KEY: 'k', SIM_SEEDED: '1' }),
       ).toBeNull();
@@ -140,6 +153,10 @@ describe('sim example scenarios', () => {
 
   it('resolves by name and refuses unknown names', () => {
     expect(resolveScenarioPaths(['greeting'])[0]).toMatch(/00-greeting\.ts$/);
+    // T19e: a letter after the number (99b-…) is part of the prefix.
+    expect(resolveScenarioPaths(['cancel-approval-reject'])[0]).toMatch(
+      /99b-cancel-approval-reject\.ts$/,
+    );
     expect(() => resolveScenarioPaths(['nope'])).toThrow(
       /no scenario named nope/,
     );
@@ -469,6 +486,70 @@ describe('sim runner end to end (toy bot)', () => {
       ],
     );
     expect(report.transcript.join('\n')).toContain('decision D-1');
+  });
+
+  it('T19e: teardown runs after a failing step (and its output is kept); a teardown failure fails the scenario', async () => {
+    const order: string[] = [];
+    const report = await runScenario(
+      { client: client(), graph, defaultWaId: CUSTOMER },
+      parseScenario({
+        name: 'restores',
+        steps: [
+          {
+            run: {
+              label: 'set mode',
+              fn: () => {
+                order.push('set');
+                return Promise.resolve();
+              },
+            },
+          },
+          {
+            run: {
+              label: 'boom',
+              fn: () => Promise.reject(new Error('approve failed')),
+            },
+          },
+        ],
+        teardown: () => {
+          order.push('restore');
+          return Promise.resolve('restored INSTANT');
+        },
+      }),
+    );
+    expect(order).toEqual(['set', 'restore']);
+    expect(report.status).toBe('fail');
+    expect(report.steps.at(-1)).toMatchObject({
+      step: 'teardown',
+      status: 'pass',
+    });
+    expect(report.transcript.join('\n')).toContain('restored INSTANT');
+
+    const broken = await runScenario(
+      { client: client(), graph, defaultWaId: CUSTOMER },
+      parseScenario({
+        name: 'restore-fails',
+        steps: [{ note: 'nothing' }],
+        teardown: () => Promise.reject(new Error('restore failed')),
+      }),
+    );
+    expect(broken.status).toBe('fail');
+    expect(broken.steps.at(-1)).toMatchObject({
+      step: 'teardown',
+      status: 'fail',
+      detail: 'restore failed',
+    });
+  });
+
+  it('T19e: skipIf adds a skip reason after the requirements', () => {
+    const s = parseScenario({
+      name: 'gated',
+      steps: [{ note: 'x' }],
+      skipIf: (env: NodeJS.ProcessEnv) =>
+        env.FLAG === 'on' ? null : 'needs FLAG=on',
+    });
+    expect(skipReason(s, {})).toBe('needs FLAG=on');
+    expect(skipReason(s, { FLAG: 'on' })).toBeNull();
   });
 
   it('a bad signature surfaces as a failed step (HTTP 401)', async () => {

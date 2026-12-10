@@ -110,6 +110,19 @@ function paid(order: OrderHistoryResponse): boolean {
 
 const DONE_DELIVERY = new Set(['DELIVERED', 'NOT_APPLICABLE']);
 
+/** natural-language T19e (S23): the order has a cancel request the team is
+ *  reviewing (backend T2: `pendingCancellation` or the block reason). */
+export function hasCancellationInReview(order: OrderHistoryResponse): boolean {
+  return (
+    order.pendingCancellation != null ||
+    order.cancelBlockReason === 'CANCEL_PENDING_APPROVAL'
+  );
+}
+
+/** T19e: the line a status answer adds for an order in review. */
+const CANCELLATION_IN_REVIEW_LINE =
+  'Su solicitud de cancelación de este pedido está en revisión con el equipo; le aviso por aquí.';
+
 /** Open: not canceled, and unpaid or still to be delivered. */
 export function isOpenOrder(order: OrderHistoryResponse): boolean {
   if (order.paymentState === 'CANCELED') return false;
@@ -176,6 +189,7 @@ function placedOrderDetail(order: OrderHistoryResponse): string {
       ? [`Y ${more} ${more === 1 ? 'producto' : 'productos'} más.`]
       : []),
     `Total: ${bold(money(order.totalCents))}`,
+    ...(hasCancellationInReview(order) ? [CANCELLATION_IN_REVIEW_LINE] : []),
   ].join('\n');
 }
 
@@ -576,7 +590,8 @@ function entryBullet(entry: Entry, now: Date): string {
   const delivery = deliveryPhrase(order);
   return (
     `• ${order.folio ?? 'Pedido sin folio'}${name} (${money(order.totalCents)}): ` +
-    `${paymentPhrase(order)}${delivery === null ? '' : `; ${delivery}`}.`
+    `${paymentPhrase(order)}${delivery === null ? '' : `; ${delivery}`}` +
+    `${hasCancellationInReview(order) ? '; cancelación en revisión' : ''}.`
   );
 }
 
@@ -767,9 +782,13 @@ function orderFact(order: OrderHistoryResponse): string {
       ? ` (faltan ${money(order.debtCents)})`
       : '';
   const delivery = deliveryPhrase(order);
+  const request = order.pendingCancellation?.folio ?? null;
+  const review = hasCancellationInReview(order)
+    ? `; cancelación solicitada, en revisión con el equipo${request === null ? '' : ` (solicitud ${request})`}`
+    : '';
   return (
     `- Pedido ${order.folio ?? 'sin folio'}: total ${money(order.totalCents)}; ` +
-    `pago: ${payment}${debt}${delivery === null ? '' : `; entrega: ${delivery}`}.`
+    `pago: ${payment}${debt}${delivery === null ? '' : `; entrega: ${delivery}`}${review}.`
   );
 }
 

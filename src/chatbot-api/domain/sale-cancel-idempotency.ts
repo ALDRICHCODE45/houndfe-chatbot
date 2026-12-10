@@ -38,3 +38,21 @@ export function saleCancelIdempotencyKey(input: {
     SALE_CANCEL_IDEMPOTENCY_NAMESPACE,
   );
 }
+
+/**
+ * natural-language T19e (S23): `X-Idempotency-Key` of the withdraw of a
+ * cancel request (`POST /chatbot-api/requests/:id/cancel`,
+ * `CUSTOMER_WITHDREW`). One key per request and sender: a redelivered «ya
+ * no quiero cancelarlo» replays the stored 200; a later request (a new
+ * cancel attempt) has another id, so another key. A UUID (any UUID key is
+ * accepted by the route).
+ */
+export function saleCancelWithdrawKey(input: {
+  requestId: string;
+  senderId: string;
+}): string {
+  return uuidV5(
+    ['sale-cancel-withdraw', input.requestId, input.senderId].join('\n'),
+    SALE_CANCEL_IDEMPOTENCY_NAMESPACE,
+  );
+}

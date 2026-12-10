@@ -5,6 +5,7 @@ import {
   isBackorderItem,
   isLiveConversationItem,
   isSaleCanceledByStaffItem,
+  isSaleCancelDecisionItem,
   isSalePaymentReminderItem,
   isSalePickupItem,
   isSalePickupType,
@@ -1280,7 +1281,9 @@ export class HumanRequestDeliveryService {
         : planned;
     }
 
-    if (isSaleCanceledByStaffItem(item)) {
+    // T19e: the cancel decisions (approved / rejected / still pending) go
+    // through the same handler and rules (never deferred).
+    if (isSaleCanceledByStaffItem(item) || isSaleCancelDecisionItem(item)) {
       if (this.ports.saleCancel === undefined) {
         this.logger.log(
           `feed item ${row.deliveryId} ${item.type}: no sale cancel handler wired: STALE`,

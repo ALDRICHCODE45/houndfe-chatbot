@@ -547,7 +547,9 @@ describe('sale feed items (pay in store S2)', () => {
       },
     });
 
-    it.each(CANCEL_TYPES)(
+    // T19e: the three sale.cancel_* types are typed now (parser specs in
+    // sale-cancel-notice.service.spec.ts); refund.settled stays unknown (T3).
+    it.each(['refund.settled'] as const)(
       '%s parses as unknown (never a rejected page)',
       async (type) => {
         const { client, feedPages } = setup();

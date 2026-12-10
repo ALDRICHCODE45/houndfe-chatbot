@@ -1,3 +1,8 @@
+import { WhatsappSenderModule } from '../whatsapp/whatsapp-sender.module';
+import {
+  LAST_OUTBOUND_REGISTRY,
+  type LastOutboundRegistry,
+} from '../whatsapp/domain/last-outbound.registry';
 import { Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { BackordersModule } from '../backorders/backorders.module';
@@ -9,7 +14,9 @@ import { BackorderOfferRegistry } from '../backorders/domain/backorder-offer';
 import { ChatbotApiModule } from '../chatbot-api/chatbot-api.module';
 import {
   CHATBOT_API_CLIENT,
+  HUMAN_REQUESTS_CLIENT,
   type ChatbotApiClient,
+  type HumanRequestsClient,
 } from '../chatbot-api/domain/chatbot-api.client';
 import { ConversationModule } from '../conversation/conversation.module';
 import { ConversationGates } from '../conversation-gates/application/conversation-gates';
@@ -93,6 +100,7 @@ import { MinimalBackorderConfirmService } from './application/minimal-backorder-
 import { MinimalBackorderManageService } from './application/minimal-backorder-manage.service';
 import {
   MinimalSaleCancelService,
+  lastOutboundFirst,
   newestOutboundId,
 } from './application/minimal-sale-cancel.service';
 import { ConversationTranscriptModule } from '../conversation-transcript/conversation-transcript.module';
@@ -155,6 +163,9 @@ const PAYMENT_RESUME_STEP_BINDING = Symbol('PAYMENT_RESUME_STEP_BINDING');
     HumanHandoffModule,
     // T19d: the transcript the sale-cancel typed yes is checked against.
     ConversationTranscriptModule,
+    // T19e hardening: the sender's in-process last-outbound registry (a
+    // leaf module: no cycle).
+    WhatsappSenderModule,
     // WU-B: DIRECT import (HumanHandoffModule does not re-export these) so the
     // RESTOCK markers/coordinator/recovery seams are visible for the bounded
     // confirmation service factory. Nest de-duplicates the shared instance.
@@ -447,19 +458,34 @@ const PAYMENT_RESUME_STEP_BINDING = Symbol('PAYMENT_RESUME_STEP_BINDING');
         CHATBOT_API_CLIENT,
         ConfigService,
         CONVERSATION_TRANSCRIPT,
+        LAST_OUTBOUND_REGISTRY,
+        HUMAN_REQUESTS_CLIENT,
         { token: HumanRequestCreateService, optional: true },
       ],
       useFactory: (
         api: ChatbotApiClient,
         config: ConfigService,
         transcript: ConversationTranscriptStore,
+        lastOutbound: LastOutboundRegistry,
+        requests: HumanRequestsClient,
         team?: HumanRequestCreateService,
       ) =>
         new MinimalSaleCancelService({
-          api,
+          api: {
+            getOrderHistory: (phone, code) => api.getOrderHistory(phone, code),
+            cancelSale: (saleId, input) => api.cancelSale(saleId, input),
+            // T19e: withdraw a cancel request (CUSTOMER_WITHDREW).
+            cancelHumanRequest: (requestId, input, key) =>
+              requests.cancelHumanRequest(requestId, input, key),
+          },
           // T19d (B2): a typed yes needs the question to be the newest
-          // outbound in the transcript (every accepted send is recorded).
-          lastOutboundId: newestOutboundId(transcript),
+          // outbound (every accepted send is recorded). T19e hardening: the
+          // sender's in-process record first (written before the transcript
+          // write), the transcript after a restart.
+          lastOutboundId: lastOutboundFirst(
+            lastOutbound,
+            newestOutboundId(transcript),
+          ),
           cashierUserId:
             config.get<string>('chatbotApi.cashierUserId')?.trim() ?? '',
           ...(team === undefined

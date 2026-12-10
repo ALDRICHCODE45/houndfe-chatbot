@@ -1,6 +1,7 @@
 import type { DeliveryZoneIntakeInput } from './human-decisions-delivery-zone.dto';
 import type { ExpirationIntakeInput } from './human-decisions-expiration.dto';
 import type { RestockIntakeInput } from './human-decisions.dto';
+import { readRefundDeductions, type RefundDeduction } from './sales.dto';
 import {
   normalizeShippingChargeDecision,
   normalizeShippingChargeIntake,
@@ -723,6 +724,51 @@ export const isSaleCanceledByStaffItem = (
   item: FeedItem,
 ): item is SaleCanceledByStaffItem => item.type === SALE_CANCELED_BY_STAFF_TYPE;
 
+/**
+ * natural-language T19e (backend sale-cancel contract v2 §7.1–§7.3, T2):
+ * the team decided a CANCELLATION request (approved → the sale is
+ * cancelled; rejected → it goes on with the team's `customerReason`), or it
+ * is still waiting after the branch's reminder hours (once per request).
+ * Same envelope as `sale.canceled_by_staff`; never deferred.
+ */
+export const SALE_CANCEL_DECISION_TYPES = [
+  'sale.cancel_approved',
+  'sale.cancel_rejected',
+  'sale.cancel_still_pending',
+] as const;
+export type SaleCancelDecisionType =
+  (typeof SALE_CANCEL_DECISION_TYPES)[number];
+
+export interface SaleCancelDecisionPayload {
+  saleId: string;
+  folio: string | null;
+  /** The CANCELLATION request (`null` when missing). */
+  requestId: string | null;
+  requestFolio: string | null;
+  /** approved: `refund.refundPendingCents`; `null` otherwise / nothing paid. */
+  refundPendingCents: number | null;
+  /** approved: `refund.deductions` (applied); `[]` otherwise. */
+  deductions: RefundDeduction[];
+  /** rejected: the team's text for the customer (staff wording, shown
+   *  verbatim); `null` otherwise. */
+  customerReason: string | null;
+}
+
+export type SaleCancelDecisionItem = SaleFeedItemEnvelope & {
+  type: SaleCancelDecisionType;
+  payload: SaleCancelDecisionPayload;
+};
+
+const isSaleCancelDecisionType = (
+  type: string,
+): type is SaleCancelDecisionType =>
+  (SALE_CANCEL_DECISION_TYPES as readonly string[]).includes(type);
+
+/** True for the typed cancel decision items (T19e). */
+export const isSaleCancelDecisionItem = (
+  item: FeedItem,
+): item is SaleCancelDecisionItem => isSaleCancelDecisionType(item.type);
+
 /** Restock backorder (backend T2, docs/contracts/restock-backorder-bot-contract.md,
  *  "Feed envelope"): every feed type of the `backorder.` family. Items carry
  *  `requestId: null` and NO `saleId`; the backorder id is inside the payload.
@@ -790,6 +836,7 @@ export type FeedItem =
   | SalePickupItem
   | SalePaymentReminderItem
   | SaleCanceledByStaffItem
+  | SaleCancelDecisionItem
   | BackorderFeedItem
   | UnknownFeedItem;
 
@@ -1455,6 +1502,17 @@ export function parseFeedItem(item: unknown): FeedItem | null {
         raw: item,
       }
     );
+  // T19e: a malformed cancel decision item is ACKed STALE as unknown too.
+  if (isSaleCancelDecisionType(item.type))
+    return (
+      parseSaleCancelDecisionItem(item, item.cursor, item.deliveryId) ?? {
+        type: 'unknown',
+        rawType: item.type,
+        cursor: item.cursor,
+        deliveryId: item.deliveryId,
+        raw: item,
+      }
+    );
   // Restock backorder: a malformed backorder item is ACKed STALE as unknown
   // too; an unknown future backorder.* type still parses as a typed item.
   if (isBackorderType(item.type))
@@ -2103,6 +2161,70 @@ function parseSaleCanceledByStaffItem(
         refund !== null && isCount(refund.refundPendingCents)
           ? refund.refundPendingCents
           : null,
+    },
+  };
+}
+
+/** `sale.cancel_*` (T19e): the `sale.canceled_by_staff` envelope rules; a
+ *  nullable folio, request id/folio read loosely, `refund` an object or
+ *  null (approved), `customerReason` a string or absent (rejected). Null
+ *  (→ unknown) when malformed. The phone, the name and the masked
+ *  destination are not kept. */
+function parseSaleCancelDecisionItem(
+  item: Record<string, unknown>,
+  cursor: string,
+  deliveryId: string,
+): SaleCancelDecisionItem | null {
+  const optional = (value: unknown): value is string | null | undefined =>
+    value === undefined || isNullableString(value);
+  const { payload } = item;
+  if (
+    !isSaleCancelDecisionType(item.type as string) ||
+    (item.requestId !== undefined && item.requestId !== null) ||
+    !optional(item.conversationRef) ||
+    !optional(item.notBefore) ||
+    !optional(item.expiresAt) ||
+    !isRecord(payload) ||
+    !optional(payload.conversationRef)
+  )
+    return null;
+  const saleId = item.saleId;
+  if (
+    !isText(saleId) ||
+    (payload.saleId !== undefined && payload.saleId !== saleId) ||
+    !(payload.folio === undefined || isNullableString(payload.folio)) ||
+    !(
+      payload.refund === undefined ||
+      payload.refund === null ||
+      isRecord(payload.refund)
+    ) ||
+    !optional(payload.customerReason)
+  )
+    return null;
+  const refund = isRecord(payload.refund) ? payload.refund : null;
+  const text = (value: unknown): string | null =>
+    isText(value) ? value : null;
+  return {
+    type: item.type as SaleCancelDecisionType,
+    cursor,
+    deliveryId,
+    requestId: null,
+    saleId,
+    conversationRef:
+      [item.conversationRef, payload.conversationRef].find(isText) ?? null,
+    notBefore: item.notBefore ?? null,
+    expiresAt: item.expiresAt ?? null,
+    payload: {
+      saleId,
+      folio: text(payload.folio),
+      requestId: text(payload.requestId),
+      requestFolio: text(payload.requestFolio),
+      refundPendingCents:
+        refund !== null && isCount(refund.refundPendingCents)
+          ? refund.refundPendingCents
+          : null,
+      deductions: readRefundDeductions(refund?.deductions),
+      customerReason: text(payload.customerReason),
     },
   };
 }

@@ -14,6 +14,10 @@ import {
   INTERACTIVE_LIMITS,
 } from '../../llm-agent/domain/customer-reply';
 import {
+  LAST_OUTBOUND_REGISTRY,
+  type LastOutboundRegistry,
+} from '../domain/last-outbound.registry';
+import {
   InteractiveSendResult,
   InvalidOutboundTemplateError,
   MediaSendResult,
@@ -110,6 +114,10 @@ export class MetaWhatsappSender implements WhatsappSenderPort {
     @Optional()
     @Inject(OUTBOUND_TRANSCRIPT_RECORDER)
     private readonly transcript?: OutboundTranscriptRecorder,
+    // natural-language T19e hardening: last accepted id per recipient.
+    @Optional()
+    @Inject(LAST_OUTBOUND_REGISTRY)
+    private readonly lastOutbound?: LastOutboundRegistry,
   ) {}
 
   async sendText(message: OutboundText): Promise<SendResult> {
@@ -395,6 +403,9 @@ export class MetaWhatsappSender implements WhatsappSenderPort {
       throw new Error('Meta response did not include a provider message id');
     }
 
+    // T19e hardening: in process, before the transcript write (which may
+    // fail), so the sale-cancel «last outbound» check never misses it.
+    this.recordLastOutbound(payload.to, providerMessageId);
     await this.recordTranscript(
       payload,
       providerMessageId,
@@ -402,6 +413,19 @@ export class MetaWhatsappSender implements WhatsappSenderPort {
       options,
     );
     return { providerMessageId };
+  }
+
+  /** T19e hardening: raw wa_id → accepted id; never the ops phone, never
+   *  throws (the send already happened). */
+  private recordLastOutbound(to: string, providerMessageId: string): void {
+    if (this.lastOutbound === undefined || this.isOpsPhone(to)) return;
+    try {
+      this.lastOutbound.record(to, providerMessageId);
+    } catch (error) {
+      this.logger.warn(
+        `last outbound record failed for ${fingerprintMessageId(providerMessageId)}: ${describeError(error)}`,
+      );
+    }
   }
 
   /**

@@ -12,6 +12,7 @@
  * then swapped for its `ignoreEnvFile` variant.
  */
 import 'reflect-metadata';
+import { isStubBackend, stubDatabaseUrl } from './lib/stub-guard';
 import type { INestApplication } from '@nestjs/common';
 import { ConsoleLogger, ValidationPipe } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
@@ -147,6 +148,18 @@ export async function startSim(
     throw new Error(
       'sim: OPS_CHANNEL_PHONE must differ from SIM_CUSTOMER_WA_ID',
     );
+  }
+  // T19e: never let the smoke-only stub backend write into the shared sim
+  // database (its fake feed cursor stalls the real feed).
+  try {
+    process.env.DATABASE_URL = stubDatabaseUrl({
+      isStub: await isStubBackend(process.env.CHATBOT_API_BASE_URL ?? ''),
+      databaseUrl: process.env.DATABASE_URL ?? '',
+      stubDatabaseUrl: process.env.SIM_STUB_DATABASE_URL ?? '',
+    });
+  } catch (error) {
+    await graph.stop();
+    throw error;
   }
 
   const media = new LocalFixtureMedia();

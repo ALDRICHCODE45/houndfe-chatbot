@@ -1,7 +1,17 @@
 import { Logger } from '@nestjs/common';
-import type { SaleCanceledByStaffItem } from '../../chatbot-api/domain/dtos/human-requests.dto';
+import type { ChatbotApiClient } from '../../chatbot-api/domain/chatbot-api.client';
+import { parseMexicanWhatsAppPhone } from '../../sale-flow/domain/mexican-whatsapp-phone';
+import type {
+  SaleCancelDecisionItem,
+  SaleCanceledByStaffItem,
+} from '../../chatbot-api/domain/dtos/human-requests.dto';
 import type { CustomerStyle } from '../../customer-profile/domain/notice-style';
-import { saleCanceledByStaffNotice } from '../../llm-agent/domain/sale-cancel-copy';
+import {
+  saleCancelApprovedNotice,
+  saleCancelRejectedNotice,
+  saleCancelStillPendingNotice,
+  saleCanceledByStaffNotice,
+} from '../../llm-agent/domain/sale-cancel-copy';
 import {
   senderIdFromRef,
   styleFixedCopy,
@@ -18,11 +28,25 @@ export interface SaleCancelNoticePorts {
   /** S16: the sent notice becomes the agent's last bot message (so «¿por
    *  qué?» is about it and older offers are spent). Never throws. */
   recordNotice?(senderId: string, text: string): void;
+  /**
+   * T19e (contract §7.3): `true` while the order history still shows the
+   * sale's cancel request open (`pendingCancellation`); `false` when it was
+   * decided or withdrawn. Rejects when unreadable. Absent → the
+   * `sale.cancel_still_pending` notice is never sent (STALE).
+   */
+  cancellationStillPending?(senderId: string, saleId: string): Promise<boolean>;
 }
 
+export type SaleCancelFeedItem =
+  | SaleCanceledByStaffItem
+  | SaleCancelDecisionItem;
+
 export interface SaleCancelHandler {
-  plan(row: DeliveryRow, item: SaleCanceledByStaffItem): Promise<LivePlan>;
+  plan(row: DeliveryRow, item: SaleCancelFeedItem): Promise<LivePlan>;
 }
+
+/** Placeholder of the team's reason while the copy around it is styled. */
+const REASON_SLOT = '\u0000REASON\u0000';
 
 /**
  * The decision of a sent notice. Reuses `CANCEL_NOTICE` (a cancellation
@@ -46,10 +70,7 @@ export class SaleCancelNoticeService implements SaleCancelHandler {
 
   constructor(private readonly ports: SaleCancelNoticePorts) {}
 
-  async plan(
-    row: DeliveryRow,
-    item: SaleCanceledByStaffItem,
-  ): Promise<LivePlan> {
+  async plan(row: DeliveryRow, item: SaleCancelFeedItem): Promise<LivePlan> {
     const stale = (decision: DeliveryDecision, why: string): LivePlan => {
       this.logger.log(
         `feed item ${row.deliveryId} (${item.type}) not sent: ${why} (${decision})`,
@@ -64,14 +85,19 @@ export class SaleCancelNoticeService implements SaleCancelHandler {
         'WINDOW_CLOSED',
         'the 24 h window is closed (no template for this notice)',
       );
+    if (item.type === 'sale.cancel_still_pending') {
+      // Contract §7.3: decided or withdrawn meanwhile → nothing to say.
+      const open = await this.stillPending(senderId, item.saleId);
+      if (open !== true)
+        return stale(
+          open === false ? 'REQUEST_CLOSED' : 'LOCAL_FAILURE',
+          open === false
+            ? 'the cancel request is no longer open'
+            : 'the order history could not be read',
+        );
+    }
     const style = await this.readStyle(senderId);
-    const text = styleFixedCopy(
-      saleCanceledByStaffNotice(
-        item.payload.folio,
-        item.payload.refundPendingCents,
-      ),
-      style,
-    );
+    const text = this.text(item, style);
     return {
       action: 'send',
       decision: SENT,
@@ -82,6 +108,61 @@ export class SaleCancelNoticeService implements SaleCancelHandler {
         return Promise.resolve();
       },
     };
+  }
+
+  /** The customer notice of the item, in the stored style; a rejection's
+   *  staff reason is inserted after styling (never restyled). */
+  private text(item: SaleCancelFeedItem, style: CustomerStyle | null): string {
+    switch (item.type) {
+      case 'sale.canceled_by_staff':
+        return styleFixedCopy(
+          saleCanceledByStaffNotice(
+            item.payload.folio,
+            item.payload.refundPendingCents,
+          ),
+          style,
+        );
+      case 'sale.cancel_approved':
+        return styleFixedCopy(
+          saleCancelApprovedNotice(
+            item.payload.folio,
+            item.payload.refundPendingCents,
+            item.payload.deductions,
+          ),
+          style,
+        );
+      case 'sale.cancel_rejected': {
+        const reason = (item.payload.customerReason ?? '')
+          .trim()
+          .replace(/[.\s]+$/u, '');
+        const styled = styleFixedCopy(
+          saleCancelRejectedNotice(
+            item.payload.folio,
+            reason === '' ? null : REASON_SLOT,
+          ),
+          style,
+        );
+        return styled.replace(REASON_SLOT, () => reason);
+      }
+      case 'sale.cancel_still_pending':
+        return styleFixedCopy(
+          saleCancelStillPendingNotice(item.payload.folio),
+          style,
+        );
+    }
+  }
+
+  /** `true` / `false` from the port; `null` when absent or unreadable. */
+  private async stillPending(
+    senderId: string,
+    saleId: string,
+  ): Promise<boolean | null> {
+    if (this.ports.cancellationStillPending === undefined) return null;
+    try {
+      return await this.ports.cancellationStillPending(senderId, saleId);
+    } catch {
+      return null;
+    }
   }
 
   private record(senderId: string, text: string): void {
@@ -100,4 +181,28 @@ export class SaleCancelNoticeService implements SaleCancelHandler {
       return null;
     }
   }
+}
+
+/**
+ * T19e: the `cancellationStillPending` port over the order history (by the
+ * customer's phone). A sale gone from the history (cancelled) or without an
+ * open request → `false`; a non-Mexican sender or a failed read rejects.
+ */
+export async function cancellationStillPending(
+  api: Pick<ChatbotApiClient, 'getOrderHistory'>,
+  senderId: string,
+  saleId: string,
+): Promise<boolean> {
+  const phone = parseMexicanWhatsAppPhone(senderId);
+  if (phone === null) throw new Error('not a Mexican wa_id');
+  const history = await api.getOrderHistory(
+    phone.phone,
+    phone.phoneCountryCode,
+  );
+  const order = history.find((o) => o.saleId === saleId);
+  return (
+    order !== undefined &&
+    (order.pendingCancellation != null ||
+      order.cancelBlockReason === 'CANCEL_PENDING_APPROVAL')
+  );
 }

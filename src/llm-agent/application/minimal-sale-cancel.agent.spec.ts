@@ -32,8 +32,10 @@ import { MinimalCatalogAgentService } from './minimal-catalog-agent.service';
 import { MinimalPaymentService } from './minimal-payment.service';
 import {
   MinimalSaleCancelService,
+  lastOutboundFirst,
   newestOutboundId,
 } from './minimal-sale-cancel.service';
+import { InMemoryLastOutboundRegistry } from '../../whatsapp/infrastructure/in-memory-last-outbound.registry';
 
 /**
  * natural-language T19b (S23) through the real customer turn: with
@@ -130,6 +132,10 @@ function setup(
     profiles?: boolean;
     /** T19d: the RESERVED backorder confirm route is on. */
     backorderConfirm?: boolean;
+    /** T19e hardening: the in-process last-outbound registry. `wired`: the
+     *  sender writes it and the check reads it first; `empty`: the check
+     *  reads an empty one (a restart) and falls back to the transcript. */
+    registry?: 'wired' | 'empty';
   } = {},
 ) {
   const store = new InMemoryConversationStore();
@@ -148,6 +154,7 @@ function setup(
       config: { headers: new AxiosHeaders() },
     });
   });
+  const registry = new InMemoryLastOutboundRegistry();
   const sender = new MetaWhatsappSender(
     http,
     new ConfigService({
@@ -158,8 +165,13 @@ function setup(
       },
     }),
     new TranscriptRecorder(transcript),
+    ...(options.registry === 'wired' ? [registry] : []),
   );
-  const lastOutboundId = jest.fn(newestOutboundId(transcript));
+  const lastOutboundId = jest.fn(
+    options.registry === undefined
+      ? newestOutboundId(transcript)
+      : lastOutboundFirst(registry, newestOutboundId(transcript)),
+  );
   const history = options.history ?? [placedOrder()];
   const api = {
     searchCatalog: jest.fn(() => Promise.resolve([])),
@@ -179,6 +191,18 @@ function setup(
     ),
     getCheckoutStatus: jest.fn(() =>
       Promise.resolve({ status: 'not_observed', checkout: null }),
+    ),
+    // T19e: withdraw an open cancel request (CUSTOMER_WITHDREW).
+    cancelHumanRequest: jest.fn(() =>
+      Promise.resolve({
+        kind: 'ok',
+        response: {
+          id: 'req-1',
+          status: 'CANCELLED',
+          reason: 'CUSTOMER_WITHDREW',
+          cancelledAt: '2026-12-10T18:01:00.000Z',
+        },
+      }),
     ),
   };
   const client = api as unknown as ChatbotApiClient;
@@ -703,5 +727,211 @@ describe('a typed yes cancels only while the question is the last outbound (T19d
       'Listo, cancelé su pedido *A-202612-000046*.',
     );
     expect(h.api.cancelSale).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('cancel phase 2 through the customer turn (T19e)', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  const inReview = (): OrderHistoryResponse =>
+    placedOrder({
+      paidCents: 45900,
+      debtCents: 0,
+      paymentState: 'PAID',
+      cancellable: false,
+      cancelBlockReason: 'CANCEL_PENDING_APPROVAL',
+      pendingCancellation: {
+        requestId: 'req-1',
+        folio: 'S-000241',
+        requestedAt: '2026-12-10T18:00:05.000Z',
+      },
+    });
+
+  it('flag on: yes → 202 → «quedó en revisión (folio S-…)» + the expected net; the placed sale is kept', async () => {
+    const h = setup({
+      history: [
+        placedOrder({ paidCents: 45900, debtCents: 0, paymentState: 'PAID' }),
+      ],
+    });
+    await h.seedPlacedSale();
+    h.api.cancelSale.mockResolvedValueOnce({
+      outcome: 'PENDING_APPROVAL',
+      saleId: SALE,
+      folio: 'A-202612-000046',
+      requestId: 'req-1',
+      requestFolio: 'S-000241',
+      requestedAt: '2026-12-10T18:00:05.000Z',
+      refundPreview: {
+        paidCents: 45900,
+        expectedDeductions: [],
+        expectedNetCents: 45900,
+        destination: null,
+      },
+    } as never);
+    expect(reply(await h.turn('cancela mi pedido A-202612-000046'))).toBe(
+      '¿Cancelo su pedido *A-202612-000046* ($459.00)? Le reembolsamos hasta $459.00.',
+    );
+    expect(reply(await h.turn('sí'))).toBe(
+      'Su solicitud de cancelación del pedido *A-202612-000046* quedó en revisión con el equipo (folio S-000241); le aviso por aquí. Si la aprueban, le reembolsamos $459.00.',
+    );
+    await expect(h.payment.placedSale(SENDER)).resolves.not.toBeNull();
+  });
+
+  it('flag on: «cancela mi pedido» while one is in review → «ya está en revisión», no question, no POST', async () => {
+    const h = setup({ history: [inReview()] });
+    const decision = await h.turn('cancela mi pedido A-202612-000046');
+    expect(reply(decision)).toBe(
+      'Su solicitud de cancelación del pedido *A-202612-000046* ya está en revisión con el equipo; le aviso por aquí.',
+    );
+    expect(buttons(decision)).toEqual([]);
+    expect(h.api.cancelSale).not.toHaveBeenCalled();
+  });
+
+  it('flag on: «ya no quiero cancelarlo» withdraws the request (no model)', async () => {
+    const h = setup({ history: [inReview()] });
+    const decision = await h.turn(
+      'ya no quiero cancelarlo, mejor sí lo quiero',
+    );
+    expect(reply(decision)).toBe(
+      'Listo, retiré su solicitud; su pedido *A-202612-000046* sigue en curso.',
+    );
+    expect(h.api.cancelHumanRequest).toHaveBeenCalledWith(
+      'req-1',
+      expect.objectContaining({ reason: 'CUSTOMER_WITHDREW' }),
+      expect.any(String),
+    );
+    expect(h.seen).toHaveLength(0);
+  });
+
+  it('flag on: «déjalo así» with nothing in review is not a withdraw (routes on as before)', async () => {
+    const h = setup();
+    await h.turn('déjalo así', [say('Perfecto.')]);
+    expect(h.api.cancelHumanRequest).not.toHaveBeenCalled();
+    expect(h.seen).toHaveLength(1);
+  });
+
+  it('flag on: the model sees the cancellation in review and can withdraw it (withdrawMyCancelRequest)', async () => {
+    const h = setup({ history: [inReview()] });
+    const decision = await h.turn(
+      'oigan, mi esposo dice que siempre sí nos quedamos el pedido',
+      [call('withdrawMyCancelRequest', { folio: null }), say('Inventado')],
+    );
+    expect(String(h.seen[0].system)).toContain(
+      'cancelación solicitada, en revisión con el equipo (solicitud S-000241)',
+    );
+    expect(Object.keys(h.seen[0].tools ?? {})).toContain(
+      'withdrawMyCancelRequest',
+    );
+    expect(reply(decision)).toBe(
+      'Listo, retiré su solicitud; su pedido *A-202612-000046* sigue en curso.',
+    );
+  });
+
+  it('flag on: no cancellation in review → no withdraw tool', async () => {
+    const h = setup();
+    await h.turn('¿cómo va mi pedido?', [say('Bien.')]);
+    expect(Object.keys(h.seen[0].tools ?? {})).not.toContain(
+      'withdrawMyCancelRequest',
+    );
+  });
+
+  it('flag off: «ya no quiero cancelarlo» never calls the requests cancel route; no withdraw tool', async () => {
+    const h = setup({ flag: false, history: [inReview()] });
+    await h.turn('ya no quiero cancelarlo', [say('Entendido.')]);
+    expect(h.api.cancelHumanRequest).not.toHaveBeenCalled();
+    expect(Object.keys(h.seen[0].tools ?? {})).not.toContain(
+      'withdrawMyCancelRequest',
+    );
+  });
+
+  it('an open cancel question is spent by a feed notice recorded in the session (recordAssistantNotice)', async () => {
+    const h = setup();
+    expect(reply(await h.turn('cancela mi pedido A-202612-000046'))).toBe(
+      QUESTION,
+    );
+    h.agent.recordAssistantNotice(
+      SENDER,
+      'El equipo no aprobó la cancelación de su pedido *A-202612-000047*: ya salió. Su pedido sigue en curso.',
+    );
+    await h.turn('sí', [say('¿Sí qué?')]);
+    expect(h.api.cancelSale).not.toHaveBeenCalled();
+  });
+});
+
+describe('last outbound: in-process registry first, transcript after a restart (T19e hardening)', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  it('question → a notice whose transcript write fails → «sí» never cancels', async () => {
+    const h = setup({ registry: 'wired' });
+    expect(reply(await h.turn('cancela mi pedido A-202612-000046'))).toBe(
+      QUESTION,
+    );
+    const append = jest
+      .spyOn(h.transcript, 'append')
+      .mockRejectedValueOnce(new Error('db down'));
+    await h.sender.sendText({
+      to: SENDER,
+      text: 'Llegó su pedido BO-000012. ¿Lo confirmamos?',
+    });
+    expect(append).toHaveBeenCalled();
+    await h.turn('sí', [say('¿Sí qué?')]);
+    expect(h.api.cancelSale).not.toHaveBeenCalled();
+  });
+
+  it('question still the last outbound with the registry wired → «sí» cancels once', async () => {
+    const h = setup({ registry: 'wired' });
+    await h.turn('cancela mi pedido A-202612-000046');
+    expect(reply(await h.turn('sí'))).toBe(
+      'Listo, cancelé su pedido *A-202612-000046*.',
+    );
+    expect(h.api.cancelSale).toHaveBeenCalledTimes(1);
+  });
+
+  it('empty registry (restart) → the transcript decides: the question is newest → «sí» cancels', async () => {
+    const h = setup({ registry: 'empty' });
+    await h.turn('cancela mi pedido A-202612-000046');
+    expect(reply(await h.turn('sí'))).toBe(
+      'Listo, cancelé su pedido *A-202612-000046*.',
+    );
+  });
+
+  it('empty registry (restart) → the transcript decides: a newer recorded notice → «sí» never cancels', async () => {
+    const h = setup({ registry: 'empty' });
+    await h.turn('cancela mi pedido A-202612-000046');
+    await h.sender.sendText({ to: SENDER, text: '¿Seguimos con su pedido?' });
+    await h.turn('sí', [say('¿Sí qué?')]);
+    expect(h.api.cancelSale).not.toHaveBeenCalled();
+  });
+});
+
+describe('withdrawMyCancelRequest guard (T19e)', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  it('a clear cancel request is never withdrawn by the model tool', async () => {
+    const h = setup({
+      backorders: [backorder()],
+      history: [
+        placedOrder({
+          paidCents: 45900,
+          debtCents: 0,
+          paymentState: 'PAID',
+          cancellable: false,
+          cancelBlockReason: 'CANCEL_PENDING_APPROVAL',
+          pendingCancellation: {
+            requestId: 'req-1',
+            folio: 'S-000241',
+            requestedAt: null,
+          },
+        }),
+      ],
+    });
+    // Generic wording with an active backorder skips the deterministic
+    // sale route, so the model (and the tool guard) sees it.
+    await h.turn('ya no quiero el pedido, cancélenlo', [
+      call('withdrawMyCancelRequest', { folio: null }),
+      say('Ya está en revisión.'),
+    ]);
+    expect(h.seen).toHaveLength(1);
+    expect(h.api.cancelHumanRequest).not.toHaveBeenCalled();
   });
 });

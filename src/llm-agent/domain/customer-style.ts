@@ -688,6 +688,20 @@ const TU_PHRASES: ReadonlyArray<readonly [string, string]> = [
     'No encuentro ese pedido a su nombre. ¿Me dice el folio?',
     'No encuentro ese pedido a tu nombre. ¿Me dices el folio?',
   ],
+  // natural-language T19e (S23): approval, feed notices, withdraw.
+  ['); le aviso por aquí.', '); te aviso por aquí.'],
+  ['Si la aprueban, le reembolsamos', 'Si la aprueban, te reembolsamos'],
+  [
+    'Su solicitud de cancelación de este pedido está en revisión con el equipo; le aviso por aquí.',
+    'Tu solicitud de cancelación de este pedido está en revisión con el equipo; te aviso por aquí.',
+  ],
+  ['Listo, retiré su solicitud', 'Listo, retiré tu solicitud'],
+  ['No pude retirar su solicitud', 'No pude retirar tu solicitud'],
+  ['ya había revisado su solicitud', 'ya había revisado tu solicitud'],
+  [
+    'Tiene varias solicitudes de cancelación',
+    'Tienes varias solicitudes de cancelación',
+  ],
   // Audit T4: re-select and address-required questions (no command).
   ['o prefiere darme una nueva?', 'o prefieres darme una nueva?'],
   [

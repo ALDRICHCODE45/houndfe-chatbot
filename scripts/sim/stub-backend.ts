@@ -9,6 +9,11 @@
  *
  *   CHATBOT_API_BASE_URL=http://127.0.0.1:3950
  *   OPENAI_BASE_URL=http://127.0.0.1:3950/v1   (only for an offline LLM stub)
+ *   SIM_STUB_DATABASE_URL=postgres://…/houndfe_chatbot_stub   (REQUIRED, T19e)
+ *
+ * T19e: the sim app refuses to start against this stub unless
+ * SIM_STUB_DATABASE_URL names another database than DATABASE_URL: its fake
+ * feed cursor would otherwise stall the real sim's feed (backend 400).
  */
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -28,6 +33,8 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** What the bot reads on boot and on a greeting turn of an unknown customer. */
 const ROUTES: Array<[string, RegExp, Handler]> = [
+  // T19e: the marker the sim bootstrap probes (stub → its own database).
+  ['GET', /^\/__sim-stub$/, () => [200, { simStub: true }]],
   // Feed long-poll: an empty page after a short wait (no busy loop).
   [
     'GET',

@@ -61,6 +61,12 @@ export interface HistoryRow {
   totalCents: number;
   cancellable?: boolean;
   cancelBlockReason?: string | null;
+  /** T19e (backend T2): the open CANCELLATION request. */
+  pendingCancellation?: {
+    requestId: string;
+    folio: string | null;
+    requestedAt: string | null;
+  } | null;
 }
 
 /** The customer's order history from the backend (by phone). */

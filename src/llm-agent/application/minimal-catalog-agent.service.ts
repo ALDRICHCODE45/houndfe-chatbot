@@ -175,8 +175,13 @@ import {
   TALK_TO_HUMAN_RULE,
 } from '../domain/action-tools';
 import { saleCancelV2Enabled } from '../../chatbot-api/domain/sale-cancel-flag';
-import { CANCEL_ORDER_RULE } from '../domain/sale-cancel-copy';
 import {
+  CANCEL_ORDER_RULE,
+  WITHDRAW_CANCEL_RULE,
+} from '../domain/sale-cancel-copy';
+import { hasCancellationInReview } from '../domain/customer-state';
+import {
+  classifySaleCancelWithdraw,
   classifySaleCancelRequest,
   isPlacedOrderCancelAsk,
   saleFolioIn,
@@ -1216,6 +1221,7 @@ const CART_CLOSING_RULE =
 const ACTION_TOOL_RULES: Readonly<Record<string, string>> = Object.freeze({
   cancelMyBackorder: CANCEL_BACKORDER_RULE,
   cancelMyOrder: CANCEL_ORDER_RULE,
+  withdrawMyCancelRequest: WITHDRAW_CANCEL_RULE,
   confirmMyBackorder: CONFIRM_BACKORDER_RULE,
   talkToHuman: TALK_TO_HUMAN_RULE,
   changeAppointment: CHANGE_APPOINTMENT_RULE,
@@ -2366,6 +2372,13 @@ export class MinimalCatalogAgentService
       // *A-…*?» (typed while it is live) or a tap of its buttons / pick.
       if (this.saleCancelOn) {
         const answered = await this.answerSaleCancelReply(input);
+        if (answered !== null) return answered;
+      }
+      // natural-language T19e (S23): «ya no quiero cancelarlo» / «déjalo
+      // así» while a cancel request of the customer is in review withdraws
+      // it (CUSTOMER_WITHDREW). Nothing in review → the turn routes on.
+      if (this.saleCancelOn && input.interactiveReplyId === undefined) {
+        const answered = await this.answerSaleCancelWithdraw(input);
         if (answered !== null) return answered;
       }
       // Restock backorder S1: the reply right after the estimate's offer
@@ -4328,6 +4341,46 @@ export class MinimalCatalogAgentService
     if (turn === 'none') return null;
     traceLog(this.logger, 'minimal_catalog sale_cancel requested');
     return this.presentSaleCancelTurn(input, turn);
+  }
+
+  /**
+   * natural-language T19e (S23): a typed withdraw of a cancel request in
+   * review. `null`: not a withdraw, or nothing in review. Never throws.
+   */
+  private async answerSaleCancelWithdraw(input: {
+    senderId: string;
+    text: string;
+    inboundEvent?: unknown;
+  }): Promise<MinimalCatalogAgentDecision | null> {
+    const request = classifySaleCancelWithdraw(input.text);
+    if (request === null) return null;
+    const turn = await this.withdrawSaleCancel(input, request.folio);
+    if (turn === 'none') return null;
+    traceLog(this.logger, 'minimal_catalog sale_cancel withdrawn');
+    return this.presentSaleCancelTurn(input, turn);
+  }
+
+  /** T19e: the withdraw through the service (route and tool). Never throws:
+   *  a failure is `'none'` (the turn routes on). */
+  private async withdrawSaleCancel(
+    input: { senderId: string; text: string; inboundEvent?: unknown },
+    folio: string | null,
+  ): Promise<MinimalSaleCancelTurn | 'none'> {
+    try {
+      return await this.saleCancel!.withdraw({
+        senderId: input.senderId,
+        text: input.text,
+        folio,
+        triggerWaMessageId:
+          bindExpirationInboundEvent(input.inboundEvent, input.senderId)?.event
+            .messageId ?? '',
+      });
+    } catch (error) {
+      this.logger.warn(
+        `sale cancel withdraw failed: ${error instanceof Error ? error.name : 'unknown'}`,
+      );
+      return 'none';
+    }
   }
 
   /**
@@ -6968,6 +7021,44 @@ export class MinimalCatalogAgentService
             });
             return turn === 'none'
               ? 'no_open_order_to_cancel'
+              : this.presentSaleCancelTurn(input, turn);
+          });
+        },
+      });
+    // natural-language T19e (S23): withdraw a cancel request in review, only
+    // with CHATBOT_API_CANCEL_V2 and while the state shows one.
+    if (
+      saleCancel !== undefined &&
+      this.saleCancelOn &&
+      customerState?.orders?.some(hasCancellationInReview) === true
+    )
+      tools.withdrawMyCancelRequest = tool({
+        description:
+          'Retira la solicitud de cancelación en revisión de un pedido del ' +
+          'cliente cuando dice que ya no quiere cancelarlo (el pedido sigue ' +
+          'en curso). La aplicación la retira y le responde. NO la use si ' +
+          'pide cancelar. folio: el folio A- que dijo el cliente, o null.',
+        inputSchema: z.strictObject({
+          folio: z.string().trim().max(40).nullable(),
+        }),
+        execute: ({ folio }) => {
+          // A clear request to cancel is never read as its withdraw.
+          if (
+            classifySaleCancelRequest(input.text) !== null &&
+            classifySaleCancelWithdraw(input.text) === null
+          )
+            return Promise.resolve(
+              refused('withdrawMyCancelRequest', 'customer_asks_to_cancel'),
+            );
+          // «folio solo si lo dijo»: only the folio the customer wrote.
+          void folio;
+          return act('withdrawMyCancelRequest', async () => {
+            const turn = await this.withdrawSaleCancel(
+              input,
+              saleFolioIn(input.text),
+            );
+            return turn === 'none'
+              ? 'no_cancellation_in_review'
               : this.presentSaleCancelTurn(input, turn);
           });
         },

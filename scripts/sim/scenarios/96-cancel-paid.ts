@@ -9,7 +9,7 @@
  * DB `receipt_media.backend_receipt_id`, read-only) → staff
  * `confirm-receipt <saleId> <receiptId>` → the backend shows it paid →
  * «cancela mi pedido» → «¿Cancelo su pedido *A-…* ($459.00)? Le
- * reembolsamos $459.00.» → [Sí, cancelar] → «Listo, cancelé su pedido
+ * reembolsamos hasta $459.00.» (T19e: «hasta», the branch may deduct) → [Sí, cancelar] → «Listo, cancelé su pedido
  * *A-…*. El equipo le reembolsa $459.00; le aviso cuando quede.» (the v2
  * refund block's refundPendingCents) → the order left the history.
  *
@@ -155,7 +155,7 @@ export default defineScenario({
     {
       expect: {
         regex:
-          '/¿Cancelo (su|tu) pedido \\*A-\\d{6}-\\d{6}\\* \\(\\$459\\.00\\)\\? (Le|Te) reembolsamos \\$459\\.00\\./',
+          '/¿Cancelo (su|tu) pedido \\*A-\\d{6}-\\d{6}\\* \\(\\$459\\.00\\)\\? (Le|Te) reembolsamos hasta \\$459\\.00\\./',
         buttons: ['Sí, cancelar', 'No'],
       },
     },
