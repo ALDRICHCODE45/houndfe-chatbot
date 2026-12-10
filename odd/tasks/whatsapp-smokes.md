@@ -12,6 +12,8 @@ Things the local simulator cannot prove (Meta delivery, templates, real media, p
 - [ ] W8. Store hours (T18): «¿a qué hora me atienden?» → hours first («Hoy abrimos de …») + «¿Te comparto la ubicación?»; reply «sí» → address + a pin that renders on the phone; «¿dónde están?» → address + pin.
 - [ ] W9. Pay offer «sí» (T18): after W2, «sí» → «¿Cuál quieres pagar?» with one button per folio (check they render); tap one → its transfer details.
 - [ ] W10. Arrived backorder (T18): when a backorder arrives, «¿ya llegó lo que aparté?» → status with [Confirmar pedido] [Ya no lo quiero]; tapping Confirmar → existing confirm incl. «¿Te lo enviamos a tu dirección o prefieres recogerlo en tienda?».
+- [ ] W11. Per-presentation restock (T7): on a real product with presentations where one is sold out and others have stock, ask for the sold-out one → «Por ahora no tenemos «… (X)»; sí tengo … ¿Quieres que consulte…?» → «sí» → registered; when the team answers in the POS → notice naming the presentation with [Sí, apártamelo] → tap → BO with the presentation name.
+- [ ] W12. New number restock notice (T7 side fix): a number that never chatted before asks only for a restock of a sold-out product → after the team answers, the estimate notice arrives.
 
 ## Done
 - [x] Steps 1-6, 8-10 of the 2026-12-08/09 live audit (see natural-language.md L13-L23).
