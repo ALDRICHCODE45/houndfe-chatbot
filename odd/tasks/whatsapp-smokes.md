@@ -2,6 +2,7 @@
 Things the local simulator cannot prove (Meta delivery, templates, real media, production backend data). Each item says what to send and what to expect. The agent adds items as work lands; the owner marks them done.
 
 ## Pending
+- [ ] D1. DEPLOY TOGETHER (cancel v2): when the backend cancel v2 (feat/bot-sale-cancel) is deployed, deploy the bot in the same window and set CHATBOT_API_CANCEL_V2=true in Dokploy. Until then leave it false (the current backend rejects the new fields).
 - [ ] W1. Deploy check after `git push` + Dokploy: send «Hola» → greeting reply arrives (Meta delivery with the current build).
 - [ ] W2. Owed list (T13/T14, prod data): «¿tengo algo pendiente de pagar?» → «Tienes 2 pedidos pendientes de pago:» + only unpaid orders + «¿Quieres pagar alguno? Te paso los datos para transferencia.»
 - [ ] W3. Pay a listed order (T17): right after W2, «¿cómo le pago el primero?» → that order's folio and amount + transfer data.
