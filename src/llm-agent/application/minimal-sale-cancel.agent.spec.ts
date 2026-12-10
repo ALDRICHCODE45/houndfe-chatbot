@@ -1124,3 +1124,133 @@ describe('refund account through the customer turn (T19f)', () => {
     expect(h.api.cancelSale).toHaveBeenCalledTimes(1);
   });
 });
+
+/**
+ * natural-language T19g (S23, verify of 081f49d6): separators, the cap,
+ * false positives and the bad-length path through the real customer turn.
+ */
+describe('refund account hardening through the customer turn (T19g)', () => {
+  const CLABE = '012180000000001234';
+  let logs: string[];
+  beforeEach(() => {
+    logs = [];
+    const capture = (...args: unknown[]) => {
+      logs.push(args.map((a) => String(a)).join(' '));
+    };
+    for (const level of ['log', 'warn', 'error', 'debug', 'verbose'] as const)
+      jest.spyOn(Logger.prototype, level).mockImplementation(capture);
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  const PAID = {
+    paidCents: 45900,
+    debtCents: 0,
+    paymentState: 'PAID' as const,
+  };
+  async function toAccountQuestion() {
+    const h = setup({ history: [placedOrder(PAID)] });
+    h.api.cancelSale.mockImplementationOnce(() =>
+      Promise.reject(
+        new ChatbotApiError(
+          'x',
+          422,
+          { error: 'REFUND_DESTINATION_REQUIRED' },
+          'REFUND_DESTINATION_REQUIRED',
+        ),
+      ),
+    );
+    const asked = await h.turn('cancela mi pedido A-202612-000046');
+    await h.turn('SÍ', [say('Inventado')], buttons(asked)[0].id);
+    return h;
+  }
+  const everythingOf = (h: ReturnType<typeof setup>): string =>
+    JSON.stringify({
+      model: h.seen,
+      session: h.sessionStore.read(SENDER),
+      logs,
+    });
+  const digitsOf = (text: string) => text.replace(/\D/g, '');
+
+  it.each([
+    ['double spaces', '0121  8000  0000  0012  34'],
+    ['newline', '0121\n8000\n0000\n0012\n34'],
+    ['spaced dash', '0121 - 8000 - 0000 - 0012 - 34'],
+    ['NBSP', '0121\u00A08000\u00A00000\u00A00012\u00A034'],
+    ['slash', '0121/8000/0000/0012/34'],
+  ])(
+    'regression: a CLABE typed with %s is read back and never reaches the model or the session',
+    async (_label, number) => {
+      const h = await toAccountQuestion();
+      const readBack = await h.turn(`${number} Juan Pérez`);
+      expect(reply(readBack)).toBe(
+        'La cuenta para su reembolso es la CLABE con terminación 1234, a nombre de Juan Pérez. ¿Es correcta?',
+      );
+      expect(h.seen).toHaveLength(0);
+      expect(everythingOf(h)).not.toContain(number);
+      expect(digitsOf(everythingOf(h))).not.toContain('0121800000000');
+    },
+  );
+
+  it('regression: a wrong-length number in the refund step is never recorded raw in the session', async () => {
+    const h = await toAccountQuestion();
+    const turn = await h.turn('mi clabe es 123456789012');
+    expect(reply(turn)).toBe(
+      'La CLABE tiene 18 dígitos (no es el número de tarjeta ni de cuenta). Revísela y mándemela otra vez.',
+    );
+    expect(h.seen).toHaveLength(0);
+    expect(everythingOf(h)).not.toContain('123456789012');
+  });
+
+  it('regression: the account number is redacted BEFORE the 1000-char cap (a CLABE cut by the cap never leaks its digits)', async () => {
+    const h = setup();
+    // 987 chars, then the CLABE: the cap keeps its first 13 digits.
+    const text = `${'hola '.repeat(197)}y ${CLABE}`;
+    await h.turn(text, [say('Inventado')]);
+    expect(digitsOf(everythingOf(h))).not.toContain('0121800000000');
+  });
+
+  it.each([
+    [
+      'payment reference passing the check digit',
+      'ya pagué, referencia 001234567890123450',
+      'ya pagué, referencia [número omitido]',
+    ],
+    [
+      'operation folio',
+      'folio de operación 123456789012345',
+      'folio de operación [número omitido]',
+    ],
+    [
+      'tracking number (22)',
+      'mi guía es 1234567890123456789012, ¿ya salió?',
+      'mi guía es [número omitido], ¿ya salió?',
+    ],
+    [
+      '«deposito» is not an account cue',
+      'le deposito a 4152313123456789 mañana',
+      'le deposito a [número omitido] mañana',
+    ],
+    [
+      'two phones',
+      'mis teléfonos son 5512345678 5587654321',
+      'mis teléfonos son 5512345678 5587654321',
+    ],
+    [
+      'two bare folios',
+      'tengo los pedidos 202612000046 202612000047',
+      'tengo los pedidos 202612000046 202612000047',
+    ],
+  ])(
+    'false positive (%s): the normal route runs (model), never «no guardé ese número»',
+    async (_label, text, modelSees) => {
+      const h = setup();
+      const decision = await h.turn(text, [say('Gracias, lo reviso.')]);
+      expect(reply(decision)).toBe('Gracias, lo reviso.');
+      expect(h.seen).toHaveLength(1);
+      expect(JSON.stringify(h.seen)).toContain(
+        JSON.stringify(modelSees).slice(1, -1),
+      );
+      expect(h.api.cancelSale).not.toHaveBeenCalled();
+    },
+  );
+});

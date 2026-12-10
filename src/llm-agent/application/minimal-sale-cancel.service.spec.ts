@@ -73,6 +73,7 @@ function world(
   const timers: Array<{ fn: () => void; ms: number; cancelled: boolean }> = [];
   let now = T0;
   let attempts = 0;
+  let readBacks = 0;
   let wamids = 0;
   const api = {
     getOrderHistory: jest.fn().mockResolvedValue(history),
@@ -99,6 +100,11 @@ function world(
     newAttemptId: () => {
       attempts += 1;
       return `attempt${attempts}`;
+    },
+    // T19g: each masked read-back gets its own id (rb1, rb2…).
+    newReadBackId: () => {
+      readBacks += 1;
+      return `rb${readBacks}`;
     },
     ...(options.transcript === false ? {} : { lastOutboundId }),
     schedule: (fn: () => void, ms: number) => {
@@ -1166,10 +1172,13 @@ describe('refund account capture (T19f)', () => {
         type: 'buttons',
         buttons: [
           {
-            id: `sale_cancel:account_ok:${SALE}:attempt1`,
+            id: `sale_cancel:account_ok:${SALE}:attempt1:rb1`,
             title: 'Sí, es correcta',
           },
-          { id: `sale_cancel:account_fix:${SALE}:attempt1`, title: 'Corregir' },
+          {
+            id: `sale_cancel:account_fix:${SALE}:attempt1:rb1`,
+            title: 'Corregir',
+          },
         ],
       },
     });
@@ -1186,7 +1195,10 @@ describe('refund account capture (T19f)', () => {
         },
       }),
     );
-    const done = await w.say('Sí', `sale_cancel:account_ok:${SALE}:attempt1`);
+    const done = await w.say(
+      'Sí',
+      `sale_cancel:account_ok:${SALE}:attempt1:rb1`,
+    );
     expect(replyOf(done)).toBe(
       'Listo, cancelé su pedido *A-202612-000046*. El equipo le reembolsa $459.00 a la cuenta terminación 1234; le aviso cuando quede.',
     );
@@ -1275,7 +1287,10 @@ describe('refund account capture (T19f)', () => {
         'CLABE_INVALID',
       ),
     );
-    const again = await w.say('Sí', `sale_cancel:account_ok:${SALE}:attempt1`);
+    const again = await w.say(
+      'Sí',
+      `sale_cancel:account_ok:${SALE}:attempt1:rb1`,
+    );
     expect(replyOf(again)).toBe(
       'Esa CLABE no es válida. Revise los 18 dígitos y mándemela otra vez.',
     );
@@ -1288,7 +1303,7 @@ describe('refund account capture (T19f)', () => {
     await w.say(`${CLABE} Juan Pérez`);
     expect(
       replyOf(
-        await w.say('Corregir', `sale_cancel:account_fix:${SALE}:attempt1`),
+        await w.say('Corregir', `sale_cancel:account_fix:${SALE}:attempt1:rb1`),
       ),
     ).toBe(
       'Va, mándeme otra vez la CLABE (18 dígitos) y el nombre del titular.',
@@ -1342,11 +1357,113 @@ describe('refund account capture (T19f)', () => {
         ...(w.service as unknown as { pending: Map<string, unknown> }).pending,
       ]),
     ).not.toContain(CLABE);
-    const late = await w.say('Sí', `sale_cancel:account_ok:${SALE}:attempt1`);
+    const late = await w.say(
+      'Sí',
+      `sale_cancel:account_ok:${SALE}:attempt1:rb1`,
+    );
     expect(replyOf(late)).toBe(
       `Por seguridad ya no tengo la cuenta que me mandó. ${ASK}`,
     );
     expect(w.api.cancelSale).toHaveBeenCalledTimes(1);
+  });
+
+  /** The service's in-memory map, serialized (to prove no CLABE is left). */
+  const memory = (w: { service: unknown }): string =>
+    JSON.stringify([
+      ...(w.service as { pending: Map<string, unknown> }).pending,
+    ]);
+
+  it.each([
+    ['read-back (confirm stage)', `${CLABE} Juan Pérez`],
+    ['CLABE only (ask stage)', CLABE],
+  ])(
+    'T19g regression: the wipe timer deletes the CLABE in production even after onSent replaced the entry (%s)',
+    async (_label, text) => {
+      const { w } = await toAccountQuestion();
+      // `say` delivers the reply: onSent rebinds the entry to the sent ids.
+      await w.say(text);
+      expect(memory(w)).toContain(CLABE);
+      w.elapse(10 * 60 * 1000);
+      // Checked BEFORE any read (no lazy expiry can hide a missed wipe).
+      expect(memory(w)).not.toContain(CLABE);
+      expect(
+        (w.service as unknown as { pending: Map<string, unknown> }).pending
+          .size,
+      ).toBe(0);
+    },
+  );
+
+  it('T19g: a wipe timer never deletes a newer step of the same sender', async () => {
+    const { w } = await toAccountQuestion();
+    await w.say(CLABE);
+    const firstTimer = w.timers[w.timers.length - 1];
+    await w.say('Juan Pérez');
+    // The old timer (already cancelled by the refresh) firing late is a no-op.
+    firstTimer.fn();
+    expect(memory(w)).toContain(CLABE);
+    expect(w.service.hasRefundStep(SENDER)).toBe(true);
+  });
+
+  it('T19g regression: a tap on an OLDER read-back never POSTs the newer account; it re-shows the current read-back', async () => {
+    const OTHER = '012180001234567899';
+    const { w } = await toAccountQuestion();
+    await w.say(`${CLABE} Juan Pérez`);
+    await w.say('Corregir', `sale_cancel:account_fix:${SALE}:attempt1:rb1`);
+    const second = await w.say(`${OTHER} Ana Gómez`);
+    expect(second).toMatchObject({
+      interactive: {
+        buttons: [
+          { id: `sale_cancel:account_ok:${SALE}:attempt1:rb2` },
+          { id: `sale_cancel:account_fix:${SALE}:attempt1:rb2` },
+        ],
+      },
+    });
+    // The old read-back's [Sí, es correcta] (it showed …1234).
+    const stale = await w.say(
+      'Sí',
+      `sale_cancel:account_ok:${SALE}:attempt1:rb1`,
+    );
+    expect(w.api.cancelSale).toHaveBeenCalledTimes(1);
+    expect(shown(stale)).toBe(
+      'La cuenta para su reembolso es la CLABE con terminación 7899, a nombre de Ana Gómez. ¿Es correcta?',
+    );
+    expect(stale).toMatchObject({
+      interactive: {
+        buttons: [
+          { id: `sale_cancel:account_ok:${SALE}:attempt1:rb2` },
+          { id: `sale_cancel:account_fix:${SALE}:attempt1:rb2` },
+        ],
+      },
+    });
+    // A legacy id without a read-back id (T19f) is not a confirmation either.
+    await w.say('Sí', `sale_cancel:account_ok:${SALE}:attempt1`);
+    expect(w.api.cancelSale).toHaveBeenCalledTimes(1);
+    // The current read-back's tap POSTs the account it showed.
+    await w.say('Sí', `sale_cancel:account_ok:${SALE}:attempt1:rb2`);
+    expect(w.api.cancelSale).toHaveBeenCalledTimes(2);
+    expect(sentDto(w, 1)).toMatchObject({
+      refundDestination: {
+        type: 'BANK_TRANSFER',
+        clabe: OTHER,
+        holderName: 'Ana Gómez',
+      },
+    });
+  });
+
+  it('T19g: an old read-back tap while the corrected account is still being asked re-asks (no POST)', async () => {
+    const { w } = await toAccountQuestion();
+    await w.say(`${CLABE} Juan Pérez`);
+    await w.say('Corregir', `sale_cancel:account_fix:${SALE}:attempt1:rb1`);
+    const stale = await w.say(
+      'Sí',
+      `sale_cancel:account_ok:${SALE}:attempt1:rb1`,
+    );
+    expect(replyOf(stale)).toBe(
+      'Va, mándeme otra vez la CLABE (18 dígitos) y el nombre del titular.',
+    );
+    expect(w.api.cancelSale).toHaveBeenCalledTimes(1);
+    expect(w.service.hasRefundStep(SENDER)).toBe(true);
+    expect(memory(w)).not.toContain(CLABE);
   });
 
   it('dismiss (another flow asked) drops the account', async () => {

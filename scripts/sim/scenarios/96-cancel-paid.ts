@@ -16,7 +16,10 @@
  * «terminación 1234, a nombre de …» [Sí, es correcta] → «Listo, cancelé su
  * pedido *A-…*. El equipo le reembolsa $459.00 a la cuenta terminación 1234;
  * le aviso cuando quede.» → the order left the history → read-only evidence
- * of where the customer's own CLABE message is stored (chatbot DB).
+ * (chatbot DB, T19g): the customer's CLABE message is stored and mirrored
+ * only as «CLABE •••• 1234» (no IN / OUT row and no MESSAGE_MIRROR carries
+ * the full CLABE; MESSAGE_MIRROR rows already purged after delivery are not
+ * counted).
  *
  * Seed state it changes (each run): one new backend Customer, one confirmed
  * TRANSFER payment and its receipt, one CANCELED sale with a PENDING refund
@@ -188,28 +191,54 @@ export default defineScenario({
     {
       run: {
         label:
-          'T19f evidence (chatbot DB, read-only): where the customer’s own CLABE message is stored',
+          'T19g evidence (chatbot DB, read-only): IN rows and MESSAGE_MIRROR hold «CLABE •••• 1234», never the CLABE',
         fn: async ({ waId }: RunContext) => {
           const url = process.env.DATABASE_URL;
           if (!url) throw new Error('DATABASE_URL is not set');
           const db = new Client({ connectionString: url });
           await db.connect();
           try {
-            // Digits only, so spaced / dashed forms count too.
-            const digits = `regexp_replace(coalesce(text, ''), '\\D', '', 'g') LIKE $2`;
-            const transcript = await db.query<{ n: string }>(
+            // Digits only, so spaced / dashed / newline forms count too.
+            const raw = (column: string) =>
+              `regexp_replace(coalesce(${column}, ''), '\\D', '', 'g') LIKE $2`;
+            const count = async (sql: string, params: unknown[]) =>
+              Number(
+                (await db.query<{ n: string }>(sql, params)).rows[0]?.n ?? '0',
+              );
+            const full = `%${TEST_CLABE}%`;
+            const masked = '%CLABE •••• 1234%';
+            const inRaw = await count(
               `SELECT count(*)::text AS n FROM conversation_messages
-                WHERE sender_id = $1 AND direction = 'IN' AND ${digits}`,
-              [waId, `%${TEST_CLABE.slice(0, 16)}%`],
+                WHERE sender_id = $1 AND direction = 'IN' AND ${raw('text')}`,
+              [waId, full],
             );
-            const outbound = await db.query<{ n: string }>(
+            const outRaw = await count(
               `SELECT count(*)::text AS n FROM conversation_messages
-                WHERE sender_id = $1 AND direction = 'OUT' AND ${digits}`,
-              [waId, `%${TEST_CLABE.slice(0, 16)}%`],
+                WHERE sender_id = $1 AND direction = 'OUT' AND ${raw('text')}`,
+              [waId, full],
             );
-            if (outbound.rows[0].n !== '0')
-              throw new Error('a bot message carried the CLABE');
-            return `inbound transcript rows with the CLABE: ${transcript.rows[0].n} (existing infra: S1 transcript + MESSAGE_MIRROR); bot messages with it: 0`;
+            const inMasked = await count(
+              `SELECT count(*)::text AS n FROM conversation_messages
+                WHERE sender_id = $1 AND direction = 'IN' AND text LIKE $2`,
+              [waId, masked],
+            );
+            const mirrorRaw = await count(
+              `SELECT count(*)::text AS n FROM backend_outbox
+                WHERE conversation_ref = 'wa:' || $1 AND kind = 'MESSAGE_MIRROR'
+                  AND ${raw("payload->>'text'")}`,
+              [waId, full],
+            );
+            const mirrorMasked = await count(
+              `SELECT count(*)::text AS n FROM backend_outbox
+                WHERE conversation_ref = 'wa:' || $1 AND kind = 'MESSAGE_MIRROR'
+                  AND payload->>'text' LIKE $2`,
+              [waId, masked],
+            );
+            const summary = `IN raw ${inRaw}, IN masked ${inMasked}; MESSAGE_MIRROR raw ${mirrorRaw}, masked ${mirrorMasked}; OUT raw ${outRaw}`;
+            if (inRaw !== 0 || outRaw !== 0 || mirrorRaw !== 0)
+              throw new Error(`the CLABE was stored: ${summary}`);
+            if (inMasked < 1) throw new Error(`no masked IN row: ${summary}`);
+            return summary;
           } finally {
             await db.end();
           }

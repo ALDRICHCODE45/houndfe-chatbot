@@ -307,8 +307,9 @@ export function giveRefundAccount(): Step[] {
           '/Esa CLABE no es válida\\. (Revise|Revisa) los 18 dígitos y (mándemela|mándamela) otra vez\\./',
       },
     },
-    // Spaces between the digit groups, the holder in a second message.
-    { send: 'mi clabe es 0121 8000 0000 0012 34' },
+    // T19g: double spaces between the digit groups (the T19f reader split
+    // them), the holder in a second message.
+    { send: 'mi clabe es 0121  8000  0000  0012  34' },
     { expect: { regex: '/¿A nombre de quién está la cuenta\\?/' } },
     { send: `a nombre de ${TEST_HOLDER}` },
     {

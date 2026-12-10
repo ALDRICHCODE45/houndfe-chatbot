@@ -14,6 +14,7 @@ import {
   type TranscriptMessage,
 } from '../domain/transcript.port';
 import { describeError, fingerprintMessageId } from '../../common/log-safe';
+import { maskClabes } from '../domain/clabe-mask';
 
 /** DI token the WhatsApp sender records accepted outbound messages through. */
 export const OUTBOUND_TRANSCRIPT_RECORDER = Symbol(
@@ -91,11 +92,16 @@ export class TranscriptRecorder implements OutboundTranscriptRecorder {
   ): Promise<void> {
     const media = inboundMedia(message);
     // T2: the mirror text of a tapped reply is the title the customer saw.
-    const text =
+    // natural-language T19g (S23): a CLABE is masked ONCE here, before the
+    // store, so neither the transcript (12 months) nor its MESSAGE_MIRROR
+    // to the backend POS ever holds it (only «CLABE •••• 1234»). Always on
+    // (not behind CHATBOT_API_CANCEL_V2); other long numbers stay visible.
+    const text = maskClabes(
       message.interactiveReplyId !== undefined &&
-      message.interactiveReplyTitle !== undefined
+        message.interactiveReplyTitle !== undefined
         ? message.interactiveReplyTitle
-        : message.text;
+        : message.text,
+    );
     await this.append('IN', message.senderId, message.messageId, (onInserted) =>
       this.store.append(
         {

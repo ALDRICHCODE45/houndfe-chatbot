@@ -127,10 +127,13 @@ const STOCK_PARTIAL = 'stock_partial';
 // natural-language T19b (S23): cancel a placed order. `yes:<saleId>:<attempt>`
 // (the attempt scopes the backend idempotency key), `no:<saleId>`,
 // `pick:<saleId>`. T19f: the refund account confirmation
-// `account_ok:<saleId>:<attempt>` / `account_fix:<saleId>:<attempt>` (the
-// account itself is never in an id: it lives only in memory).
+// `account_ok:<saleId>:<attempt>:<readBack>` /
+// `account_fix:<saleId>:<attempt>:<readBack>` (T19g: the read-back id, so a
+// tap on an older read-back never confirms a newer account; the account
+// itself is never in an id: it lives only in memory).
 const SALE_CANCEL = 'sale_cancel';
 const SALE_CANCEL_ATTEMPT = /^[A-Za-z0-9]{6,36}$/;
+const SALE_CANCEL_READ_BACK = /^[A-Za-z0-9]{1,16}$/;
 /** `backend:<id>`, `local:<id>`, `other` («Otra mascota» / «Es otra
  *  mascota») or `forgotten` (T4c-2b: a just-forgotten pet). T6b: `legacy`
  *  (the removed single profile pet) still parses, so a tap on an older
@@ -320,6 +323,9 @@ export type InteractiveReplyIntent =
       action: 'yes' | 'no' | 'pick' | 'account_ok' | 'account_fix';
       reference: string;
       attempt: string | null;
+      /** T19g: account_ok / account_fix only: the read-back id (`null` for
+       *  a T19f id without one). */
+      readBack?: string | null;
     };
 
 /** Parse a reply id the bot issued; anything else (unknown, forged) is `null`. */
@@ -409,14 +415,18 @@ export function parseInteractiveReplyId(
       const [action, reference, attempt] = parts;
       if (reference === undefined || !BACKORDER_REFERENCE.test(reference))
         return null;
-      if (
-        action === 'yes' ||
-        action === 'account_ok' ||
-        action === 'account_fix'
-      )
+      if (action === 'yes')
         return parts.length === 3 && SALE_CANCEL_ATTEMPT.test(attempt)
           ? { kind: 'sale_cancel', action, reference, attempt }
           : null;
+      if (action === 'account_ok' || action === 'account_fix') {
+        const readBack = parts.length === 4 ? parts[3] : null;
+        return (parts.length === 3 || parts.length === 4) &&
+          SALE_CANCEL_ATTEMPT.test(attempt) &&
+          (readBack === null || SALE_CANCEL_READ_BACK.test(readBack))
+          ? { kind: 'sale_cancel', action, reference, attempt, readBack }
+          : null;
+      }
       return (action === 'no' || action === 'pick') && parts.length === 2
         ? { kind: 'sale_cancel', action, reference, attempt: null }
         : null;
@@ -748,23 +758,25 @@ export function saleCancelButtons(
 
 /**
  * natural-language T19f (S23): «Sí, es correcta» / «Corregir» under the
- * masked refund account, bound to the sale and the attempt (the account is
- * never in the id). Same titles in usted and tú.
+ * masked refund account, bound to the sale, the attempt and (T19g) the
+ * read-back it is under (the account is never in the id). Same titles in
+ * usted and tú.
  */
 export function refundAccountButtons(
   saleId: string,
   attempt: string,
   prompt: string,
+  readBack: string,
 ): CustomerReplyInteractive {
   return {
     type: 'buttons',
     buttons: [
       {
-        id: `${SALE_CANCEL}:account_ok:${saleId}:${attempt}`,
+        id: `${SALE_CANCEL}:account_ok:${saleId}:${attempt}:${readBack}`,
         title: 'Sí, es correcta',
       },
       {
-        id: `${SALE_CANCEL}:account_fix:${saleId}:${attempt}`,
+        id: `${SALE_CANCEL}:account_fix:${saleId}:${attempt}:${readBack}`,
         title: 'Corregir',
       },
     ],

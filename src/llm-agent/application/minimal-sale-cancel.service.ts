@@ -97,6 +97,8 @@ export interface MinimalSaleCancelDeps {
   /** Test seams. */
   readonly clock?: () => number;
   readonly newAttemptId?: () => string;
+  /** T19g: the id of each masked read-back (its buttons carry it). */
+  readonly newReadBackId?: () => string;
   /**
    * T19f: runs `fn` after `ms` (the refund account's wipe at its expiry);
    * returns a cancel. Default: an unref'd `setTimeout`.
@@ -180,6 +182,15 @@ type Pending =
       readonly attempt: string;
       readonly clabe: string | null;
       readonly holderName: string | null;
+      /**
+       * T19g: the id of the read-back shown for THIS account (`confirm`
+       * only): its [Sí, es correcta] carries it, so a tap on an older
+       * read-back never confirms a newer account.
+       */
+      readonly readBack: string | null;
+      /** T19g: which step this is (the wipe timer deletes only its own;
+       *  `onSent` replaces the object, so identity cannot be used). */
+      readonly step: number;
       readonly expiresAt: number;
       readonly sentIds?: readonly string[];
     };
@@ -238,6 +249,9 @@ export class MinimalSaleCancelService {
   private readonly logger = new Logger(MinimalSaleCancelService.name);
   private readonly clock: () => number;
   private readonly newAttemptId: () => string;
+  private readonly newReadBackId: () => string;
+  /** T19g: the last refund step number handed out. */
+  private refundSteps = 0;
   private readonly pending = new Map<string, Pending>();
   /** T19f: the wipe timer of each sender's refund step. */
   private readonly wipes = new Map<string, () => void>();
@@ -247,6 +261,8 @@ export class MinimalSaleCancelService {
     this.clock = deps.clock ?? (() => Date.now());
     this.newAttemptId =
       deps.newAttemptId ?? (() => randomUUID().replace(/-/g, '').slice(0, 16));
+    this.newReadBackId =
+      deps.newReadBackId ?? (() => randomUUID().replace(/-/g, '').slice(0, 8));
     this.schedule =
       deps.schedule ??
       ((fn, ms) => {
@@ -293,6 +309,7 @@ export class MinimalSaleCancelService {
           action: intent.action,
           saleId: intent.reference,
           attempt: intent.attempt ?? '',
+          readBack: intent.readBack ?? null,
         });
       if (intent.action === 'no')
         return this.reply(
@@ -510,26 +527,47 @@ export class MinimalSaleCancelService {
     this.wipes.delete(senderId);
   }
 
-  /** T19f: open (or refresh) the refund step; its wipe timer restarts. */
+  /** T19f: open (or refresh) the refund step; its wipe timer restarts.
+   *  T19g: `readBack` is kept only in the `confirm` stage. */
   private setRefund(
     senderId: string,
-    step: Omit<Extract<Pending, { kind: 'refund' }>, 'kind' | 'expiresAt'>,
+    step: Omit<
+      Extract<Pending, { kind: 'refund' }>,
+      'kind' | 'expiresAt' | 'step' | 'sentIds' | 'readBack'
+    > & { readonly readBack?: string | null },
   ): Extract<Pending, { kind: 'refund' }> {
     this.drop(senderId);
+    this.refundSteps += 1;
     const pending: Extract<Pending, { kind: 'refund' }> = {
       kind: 'refund',
-      ...step,
+      stage: step.stage,
+      saleId: step.saleId,
+      folio: step.folio,
+      attempt: step.attempt,
+      clabe: step.clabe,
+      holderName: step.holderName,
+      readBack: step.stage === 'confirm' ? (step.readBack ?? null) : null,
+      step: this.refundSteps,
       expiresAt: this.clock() + SALE_CANCEL_REFUND_TTL_MS,
     };
     this.pending.set(senderId, pending);
-    this.wipes.set(
-      senderId,
-      this.schedule(() => {
-        if (this.pending.get(senderId) === pending)
-          this.pending.delete(senderId);
-        this.wipes.delete(senderId);
-      }, SALE_CANCEL_REFUND_TTL_MS),
-    );
+    let done = false;
+    const cancel = this.schedule(() => {
+      if (done) return;
+      done = true;
+      // T19g (verify of 081f49d6): `onSent` replaces the entry with a copy
+      // that carries the sent ids, so the step is matched by its number,
+      // never by object identity (that check never wiped in production).
+      const current = this.pending.get(senderId);
+      if (current?.kind === 'refund' && current.step === pending.step)
+        this.pending.delete(senderId);
+      if (this.wipes.get(senderId) === cancelWipe) this.wipes.delete(senderId);
+    }, SALE_CANCEL_REFUND_TTL_MS);
+    const cancelWipe = (): void => {
+      done = true;
+      cancel();
+    };
+    this.wipes.set(senderId, cancelWipe);
     return pending;
   }
 
@@ -637,26 +675,37 @@ export class MinimalSaleCancelService {
       stage: complete ? 'confirm' : 'ask',
       clabe,
       holderName,
+      // T19g: every read-back of an account gets its own id.
+      readBack: complete ? this.newReadBackId() : null,
     });
-    const onSent = this.armFor(senderId, next);
     if (!complete)
       return {
         kind: 'reply',
         reply: clabe === null ? REFUND_CLABE_ASK : REFUND_HOLDER_ASK,
-        onSent,
+        onSent: this.armFor(senderId, next),
       };
     this.logger.log('sale cancel refund: account read back (masked)');
-    const last4 = clabeLast4(clabe);
+    return this.readBackTurn(senderId, next);
+  }
+
+  /** T19f: the masked read-back of `step` (confirm stage) with its buttons
+   *  (T19g: bound to its own read-back id). */
+  private readBackTurn(
+    senderId: string,
+    step: Extract<Pending, { kind: 'refund' }>,
+  ): MinimalSaleCancelTurn {
+    const last4 = clabeLast4(step.clabe!);
     return {
       kind: 'reply',
       reply: refundAccountConfirm(last4, HOLDER_SLOT),
       interactive: refundAccountButtons(
-        next.saleId,
-        next.attempt,
+        step.saleId,
+        step.attempt,
         refundAccountPrompt(last4),
+        step.readBack ?? '',
       ),
-      onSent,
-      slots: { [HOLDER_SLOT]: holderName },
+      onSent: this.armFor(senderId, step),
+      slots: { [HOLDER_SLOT]: step.holderName! },
     };
   }
 
@@ -669,6 +718,9 @@ export class MinimalSaleCancelService {
       action: 'account_ok' | 'account_fix';
       saleId: string;
       attempt: string;
+      /** T19g: the read-back the tapped buttons were under (`null`: a T19f
+       *  id without one, which matches no read-back). */
+      readBack: string | null;
     },
   ): Promise<MinimalSaleCancelTurn> {
     const live =
@@ -689,12 +741,34 @@ export class MinimalSaleCancelService {
       live.stage === 'confirm' &&
       live.clabe !== null &&
       live.holderName !== null
-    )
-      return this.cancel(senderId, phone, live, {
-        type: 'BANK_TRANSFER',
-        clabe: live.clabe,
-        holderName: live.holderName,
-      });
+    ) {
+      if (tap.readBack !== null && tap.readBack === live.readBack)
+        return this.cancel(senderId, phone, live, {
+          type: 'BANK_TRANSFER',
+          clabe: live.clabe,
+          holderName: live.holderName,
+        });
+      // T19g: a tap under an OLDER read-back (before [Corregir]) never
+      // confirms the account read back since: show the current one again.
+      this.logger.log('sale cancel refund: old read-back tapped, shown again');
+      return this.readBackTurn(senderId, this.setRefund(senderId, live));
+    }
+    if (live !== null) {
+      // T19g: an old read-back tapped while the corrected account is still
+      // being asked: ask for what is missing (nothing is sent).
+      this.logger.log('sale cancel refund: old read-back tapped, asked again');
+      const waiting = this.setRefund(senderId, live);
+      return {
+        kind: 'reply',
+        reply:
+          live.clabe === null && live.holderName === null
+            ? REFUND_ACCOUNT_FIX
+            : live.clabe === null
+              ? REFUND_CLABE_ASK
+              : REFUND_HOLDER_ASK,
+        onSent: this.armFor(senderId, waiting),
+      };
+    }
     // The account is gone (expired, restart, another flow): nothing is sent.
     // The order may have changed meanwhile; re-read it before asking again.
     const history = await this.history(phone);

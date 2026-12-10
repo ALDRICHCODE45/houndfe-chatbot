@@ -8,13 +8,19 @@
  * `CLABE_PLACEHOLDER`).
  */
 
+import {
+  ACCOUNT_DIGITS_MIN,
+  CLABE_LENGTH,
+  clabeCheckDigit,
+  cueNextTo,
+  digitRuns,
+  isValidClabe,
+} from '../../conversation-transcript/domain/clabe-mask';
+
 /** What the model session records instead of a message with a CLABE. */
 export const CLABE_PLACEHOLDER = '[CLABE capturada]';
 
-export const CLABE_LENGTH = 18;
-/** A digit run this long is treated as an account / card number: it never
- *  reaches the model (a phone is 10 digits, a folio 12). */
-export const ACCOUNT_DIGITS_MIN = 15;
+export { CLABE_LENGTH, ACCOUNT_DIGITS_MIN, clabeCheckDigit, isValidClabe };
 /** Shorter runs in a reply to the account question are a wrong number
  *  (account, card, phone): the customer is told the CLABE has 18 digits. */
 const ACCOUNT_CANDIDATE_MIN = 10;
@@ -23,33 +29,24 @@ const HOLDER_MIN = 2;
 const HOLDER_MAX = 120;
 const HOLDER_MAX_WORDS = 8;
 
-/** Digits with single spaces, dots or dashes between them. */
-const DIGIT_RUN = /\d(?:[ \t.-]?\d)+/g;
-
-const digitsOf = (run: string): string => run.replace(/\D/g, '');
-
-/** The 18th digit for the first 17 (`null` when they are not 17 digits). */
-export function clabeCheckDigit(first17: string): number | null {
-  if (!/^\d{17}$/.test(first17)) return null;
-  const weights = [3, 7, 1];
-  let sum = 0;
-  for (let i = 0; i < 17; i += 1)
-    sum += (Number(first17[i]) * weights[i % 3]) % 10;
-  return (10 - (sum % 10)) % 10;
-}
-
-export function isValidClabe(value: string): boolean {
-  if (!/^\d{18}$/.test(value)) return false;
-  return clabeCheckDigit(value.slice(0, 17)) === Number(value[17]);
-}
-
 export const clabeLast4 = (clabe: string): string => clabe.slice(-4);
 
-/** True when the text carries an account-like number (≥ 15 digits). */
+/**
+ * T19g: an account-like number (≥ 15 digits, any separator). Two or more
+ * phones / bare folios typed in a row are not one (they stay separate).
+ */
 export function containsAccountNumber(text: unknown): boolean {
   if (typeof text !== 'string') return false;
-  return (text.match(DIGIT_RUN) ?? []).some(
-    (run) => digitsOf(run).length >= ACCOUNT_DIGITS_MIN,
+  return digitRuns(text).some((run) => run.digits.length >= ACCOUNT_DIGITS_MIN);
+}
+
+/** T19g: a number of 10+ digits: while the account question is open, it is
+ *  the customer's attempt at the CLABE (a card, a typo) and never reaches
+ *  the model or the session. */
+export function containsAccountCandidate(text: unknown): boolean {
+  if (typeof text !== 'string') return false;
+  return digitRuns(text).some(
+    (run) => run.digits.length >= ACCOUNT_CANDIDATE_MIN,
   );
 }
 
@@ -60,28 +57,38 @@ export const ACCOUNT_NUMBER_PLACEHOLDER = '[número omitido]';
 
 /** Every account-like run (≥ 15 digits) replaced by the placeholder. */
 export function redactAccountNumbers(text: string): string {
-  return text.replace(DIGIT_RUN, (run) =>
-    digitsOf(run).length >= ACCOUNT_DIGITS_MIN
-      ? ACCOUNT_NUMBER_PLACEHOLDER
-      : run,
-  );
+  let redacted = text;
+  for (const run of digitRuns(text).reverse())
+    if (run.digits.length >= ACCOUNT_DIGITS_MIN)
+      redacted =
+        redacted.slice(0, run.index) +
+        ACCOUNT_NUMBER_PLACEHOLDER +
+        redacted.slice(run.index + run.text.length);
+  return redacted;
 }
 
+/** T19g: words that make a long number a refund account («deposito» is not
+ *  one: «le deposito a …» is a payment). */
+const ACCOUNT_CUE = /\b(?:clabe|interbancaria|reembols\w*)\b/;
+/** T19g: words that make a long number a reference, not an account. */
+const REFERENCE_CUE =
+  /\b(?:referencia|ref|folio|operacion|rastreo|guia|seguimiento|tracking|autorizacion|ticket|pedido|orden)\b/;
+
 /**
- * An account number meant as a refund account: an 18-digit run (a CLABE)
- * or an account-like number next to «clabe», «cuenta», «reembolso».
+ * T19g: an account number meant as a refund account: a 15+ digit number
+ * next to «clabe» / «interbancaria» / «reembolso», or an 18-digit number
+ * with a valid CLABE check digit that is not next to a reference word
+ * («referencia», «folio», «guía»…). Anything else is not an account.
  */
 export function looksLikeRefundAccount(text: unknown): boolean {
-  if (!containsAccountNumber(text)) return false;
-  const value = text as string;
-  if (
-    (value.match(DIGIT_RUN) ?? []).some(
-      (run) => digitsOf(run).length === CLABE_LENGTH,
-    )
-  )
-    return true;
-  return /\b(?:clabe|cuenta|interbancaria|reembols\w*|deposit\w*)\b/.test(
-    fold(value),
+  if (typeof text !== 'string') return false;
+  return digitRuns(text).some(
+    (run) =>
+      (run.digits.length >= ACCOUNT_DIGITS_MIN &&
+        cueNextTo(text, run, ACCOUNT_CUE)) ||
+      (run.digits.length === CLABE_LENGTH &&
+        isValidClabe(run.digits) &&
+        !cueNextTo(text, run, REFERENCE_CUE)),
   );
 }
 
@@ -285,13 +292,13 @@ function readHolder(rest: string): string | null {
 export function readRefundAccount(text: unknown): RefundAccountRead {
   if (typeof text !== 'string' || text.length > MAX_TEXT)
     return { clabe: null, holderName: null };
-  const runs = (text.match(DIGIT_RUN) ?? []).filter(
-    (run) => digitsOf(run).length >= ACCOUNT_CANDIDATE_MIN,
+  const runs = digitRuns(text).filter(
+    (run) => run.digits.length >= ACCOUNT_CANDIDATE_MIN,
   );
   let clabe: ClabeRead | null = null;
   if (runs.length > 0) {
     const digits = runs
-      .map(digitsOf)
+      .map((run) => run.digits)
       .reduce((a, b) => (b.length > a.length ? b : a));
     clabe =
       digits.length !== CLABE_LENGTH
@@ -301,6 +308,8 @@ export function readRefundAccount(text: unknown): RefundAccountRead {
           : { kind: 'bad_check' };
   }
   let rest = text;
-  for (const run of runs) rest = rest.split(run).join('\n');
+  for (const run of [...runs].reverse())
+    rest =
+      rest.slice(0, run.index) + '\n' + rest.slice(run.index + run.text.length);
   return { clabe, holderName: readHolder(rest) };
 }

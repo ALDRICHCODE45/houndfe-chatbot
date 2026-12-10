@@ -1,5 +1,6 @@
 import {
   ACCOUNT_NUMBER_PLACEHOLDER,
+  containsAccountCandidate,
   CLABE_PLACEHOLDER,
   looksLikeRefundAccount,
   redactAccountNumbers,
@@ -146,5 +147,90 @@ describe('redactAccountNumbers / looksLikeRefundAccount', () => {
     ['mi teléfono es 55 1234 5678', false],
   ])('%j looks like a refund account → %s', (text, expected) => {
     expect(looksLikeRefundAccount(text)).toBe(expected);
+  });
+});
+
+/**
+ * natural-language T19g (S23, verify of 081f49d6): every separator a
+ * customer types inside a CLABE still reads as ONE number (so it never
+ * reaches the model), and only a real refund account (a valid CLABE, or a
+ * long number next to «clabe» / «interbancaria» / «reembolso») is treated
+ * as one: payment references, tracking numbers, phones and folios keep
+ * their normal routes.
+ */
+describe('T19g: separators inside a CLABE', () => {
+  it.each([
+    ['double spaces', '0121  8000  0000  0012  34'],
+    ['spaced dash', '0121 - 8000 - 0000 - 0012 - 34'],
+    ['newline', '0121\n8000\n0000\n0012\n34'],
+    ['slash', '0121/8000/0000/0012/34'],
+    ['underscore', '0121_8000_0000_0012_34'],
+    ['NBSP', '0121 8000 0000 0012 34'],
+    ['thin space', '0121 8000 0000 0012 34'],
+    ['narrow NBSP', '0121 8000 0000 0012 34'],
+    ['en dash', '0121–8000–0000–0012–34'],
+    ['em dash', '0121—8000—0000—0012—34'],
+  ])('%s: read, redacted and seen as an account', (_label, number) => {
+    expect(readRefundAccount(`${number} Juan Pérez`)).toEqual({
+      clabe: { kind: 'valid', digits: VALID },
+      holderName: 'Juan Pérez',
+    });
+    expect(containsAccountNumber(number)).toBe(true);
+    expect(looksLikeRefundAccount(number)).toBe(true);
+    const redacted = redactAccountNumbers(`ahí va ${number} gracias`);
+    expect(redacted).toBe(`ahí va ${ACCOUNT_NUMBER_PLACEHOLDER} gracias`);
+    expect(redacted.replace(/\D/g, '')).toBe('');
+  });
+});
+
+describe('T19g: what counts as a refund account', () => {
+  it.each([
+    [VALID, true],
+    [`mi cuenta es ${VALID}`, true],
+    [`clabe ${WRONG_CHECK}`, true],
+    ['interbancaria 4152313123456789', true],
+    ['cuenta para el reembolso 4152 3131 2345 6789', true],
+    [`${VALID} es para el reembolso`, true],
+    // Not an account: no valid CLABE and no account cue next to the number.
+    [WRONG_CHECK, false],
+    ['le deposito a 4152313123456789', false],
+    ['mi cuenta 4152 3131 2345 6789', false],
+    ['ya pagué, referencia 001234567890123456', false],
+    // A reference that happens to pass the check digit is still a reference.
+    ['ya pagué, referencia 001234567890123450', false],
+    ['folio de operación 123456789012345', false],
+    ['mi guía es 123456789012345', false],
+    ['rastreo 1234567890123456789012', false],
+    ['5512345678 5587654321', false],
+    ['202612000046 202612000047', false],
+  ])('%j → %s', (text, expected) => {
+    expect(looksLikeRefundAccount(text)).toBe(expected);
+  });
+
+  it('two phones / two folios are not account numbers (not redacted)', () => {
+    for (const text of [
+      'mis teléfonos 5512345678 5587654321',
+      '5512345678\n5587654321',
+      'pedidos 202612000046 202612000047',
+    ]) {
+      expect(containsAccountNumber(text)).toBe(false);
+      expect(redactAccountNumbers(text)).toBe(text);
+    }
+  });
+
+  it('payment references and tracking numbers are redacted (never kept), the words stay', () => {
+    expect(
+      redactAccountNumbers('ya pagué, referencia 001234567890123450'),
+    ).toBe(`ya pagué, referencia ${ACCOUNT_NUMBER_PLACEHOLDER}`);
+    expect(redactAccountNumbers('rastreo 1234567890123456789012')).toBe(
+      `rastreo ${ACCOUNT_NUMBER_PLACEHOLDER}`,
+    );
+  });
+
+  it('containsAccountCandidate: 10+ digits (the refund step takes any of them)', () => {
+    expect(containsAccountCandidate('mi cuenta es 12345678901')).toBe(true);
+    expect(containsAccountCandidate('1234  5678  901')).toBe(true);
+    expect(containsAccountCandidate('Juan Pérez')).toBe(false);
+    expect(containsAccountCandidate('quiero 2 de 15 kg')).toBe(false);
   });
 });

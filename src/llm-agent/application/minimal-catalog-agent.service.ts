@@ -182,6 +182,7 @@ import {
 } from '../domain/sale-cancel-copy';
 import {
   CLABE_PLACEHOLDER,
+  containsAccountCandidate,
   containsAccountNumber,
   looksLikeRefundAccount,
   redactAccountNumbers,
@@ -2311,34 +2312,35 @@ export class MinimalCatalogAgentService
      */
     llmAdmitted?: true;
   }): Promise<MinimalCatalogAgentDecision> {
+    // natural-language T19f (S23): a message with an account-like number
+    // (≥ 15 digits: a CLABE, a card) never reaches the model, the session
+    // or the profile. T19g: meant as a refund account (the account question
+    // is open — then any 10+ digit number —, a valid CLABE, or a long number
+    // next to «clabe» / «interbancaria» / «reembolso»): the turn goes on as
+    // «[CLABE capturada]» and only the refund-account capture reads the raw
+    // text (`accountTexts`, this turn only). Anything else (a payment
+    // reference, a tracking number): the number becomes «[número omitido]»
+    // and the turn routes on. Done BEFORE the length cap, so a cut never
+    // leaves part of a number behind.
+    let accountText: string | undefined;
+    if (this.saleCancelOn && input.interactiveReplyId === undefined) {
+      const refundStep = this.saleCancel!.hasRefundStep(input.senderId);
+      if (
+        refundStep
+          ? containsAccountCandidate(input.text)
+          : looksLikeRefundAccount(input.text)
+      ) {
+        accountText = input.text;
+        input = { ...input, text: CLABE_PLACEHOLDER };
+      } else if (containsAccountNumber(input.text))
+        input = { ...input, text: redactAccountNumbers(input.text) };
+    }
     // S4 (cost protection): long text is cut before any LLM use; the
     // transcript/mirror already holds the original (dispatcher step 1b).
     input = {
       ...input,
       text: capInboundText(input.text, this.inboundTextMaxChars),
     };
-    // natural-language T19f (S23): a message with an account-like number
-    // (≥ 15 digits: a CLABE, a card) never reaches the model, the session
-    // or the profile. Meant as a refund account (the account question is
-    // open, an 18-digit run, «clabe» / «cuenta» / «reembolso»): the turn
-    // goes on as «[CLABE capturada]» and only the refund-account capture
-    // reads the raw text (`accountTexts`, this turn only). Anything else (a
-    // payment reference): the number becomes «[número omitido]» and the
-    // turn routes on.
-    let accountText: string | undefined;
-    if (
-      this.saleCancelOn &&
-      input.interactiveReplyId === undefined &&
-      containsAccountNumber(input.text)
-    ) {
-      if (
-        this.saleCancel!.hasRefundStep(input.senderId) ||
-        looksLikeRefundAccount(input.text)
-      ) {
-        accountText = input.text;
-        input = { ...input, text: CLABE_PLACEHOLDER };
-      } else input = { ...input, text: redactAccountNumbers(input.text) };
-    }
     if (this.busy.has(input.senderId)) {
       // Any turn after a summary spends its consent, even a rejected one.
       this.interrupted.add(input.senderId);
@@ -4492,10 +4494,13 @@ export class MinimalCatalogAgentService
     if (turn.kind === 'reply' && turn.slots !== undefined)
       for (const [slot, value] of Object.entries(turn.slots))
         reply = reply.split(slot).join(value);
+    // T19g: the session never records an account number (defense in depth:
+    // `tryHandle` already turned any number typed in the refund step into
+    // the placeholder; a folio is kept).
     this.recordTurn(
       input.senderId,
       [
-        { role: 'user', content: input.text },
+        { role: 'user', content: redactAccountNumbers(input.text) },
         { role: 'assistant', content: reply },
       ],
       [],

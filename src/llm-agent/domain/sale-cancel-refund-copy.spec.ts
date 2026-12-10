@@ -137,23 +137,46 @@ describe('refund account copy (T19f, usted + tú)', () => {
     );
   });
 
-  it('the confirm buttons: [Sí, es correcta] [Corregir], bound to sale + attempt', () => {
+  it('the confirm buttons: [Sí, es correcta] [Corregir], bound to sale + attempt + read-back (T19g)', () => {
     const buttons = refundAccountButtons(
       SALE,
       'attempt1',
       refundAccountPrompt('1234'),
+      'rb1',
     );
     expect(buttons).toEqual({
       type: 'buttons',
       buttons: [
         {
-          id: `sale_cancel:account_ok:${SALE}:attempt1`,
+          id: `sale_cancel:account_ok:${SALE}:attempt1:rb1`,
           title: 'Sí, es correcta',
         },
-        { id: `sale_cancel:account_fix:${SALE}:attempt1`, title: 'Corregir' },
+        {
+          id: `sale_cancel:account_fix:${SALE}:attempt1:rb1`,
+          title: 'Corregir',
+        },
       ],
       prompt: '¿La cuenta terminación 1234 es correcta?',
     });
+    expect(
+      parseInteractiveReplyId(`sale_cancel:account_ok:${SALE}:attempt1:rb1`),
+    ).toEqual({
+      kind: 'sale_cancel',
+      action: 'account_ok',
+      reference: SALE,
+      attempt: 'attempt1',
+      readBack: 'rb1',
+    });
+    expect(
+      parseInteractiveReplyId(`sale_cancel:account_fix:${SALE}:attempt1:rb1`),
+    ).toEqual({
+      kind: 'sale_cancel',
+      action: 'account_fix',
+      reference: SALE,
+      attempt: 'attempt1',
+      readBack: 'rb1',
+    });
+    // T19f ids (no read-back) still parse, as a read-back that matches none.
     expect(
       parseInteractiveReplyId(`sale_cancel:account_ok:${SALE}:attempt1`),
     ).toEqual({
@@ -161,21 +184,20 @@ describe('refund account copy (T19f, usted + tú)', () => {
       action: 'account_ok',
       reference: SALE,
       attempt: 'attempt1',
-    });
-    expect(
-      parseInteractiveReplyId(`sale_cancel:account_fix:${SALE}:attempt1`),
-    ).toEqual({
-      kind: 'sale_cancel',
-      action: 'account_fix',
-      reference: SALE,
-      attempt: 'attempt1',
+      readBack: null,
     });
     expect(
       parseInteractiveReplyId(`sale_cancel:account_ok:${SALE}`),
     ).toBeNull();
     expect(
+      parseInteractiveReplyId(`sale_cancel:account_ok:${SALE}:attempt1:r!`),
+    ).toBeNull();
+    expect(
+      parseInteractiveReplyId(`sale_cancel:yes:${SALE}:attempt1:rb1`),
+    ).toBeNull();
+    expect(
       interactiveReplyText(
-        `sale_cancel:account_fix:${SALE}:attempt1`,
+        `sale_cancel:account_fix:${SALE}:attempt1:rb1`,
         'Corregir',
       ),
     ).toBe('Corregir');

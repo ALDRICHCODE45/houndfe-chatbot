@@ -6,6 +6,7 @@ import {
 } from '../../chatbot-api/domain/dtos/human-requests.dto';
 import { conversationRefFor } from '../../backend-outbox/domain/backend-outbox';
 import { parseMexicanWhatsAppPhone } from '../../sale-flow/domain/mexican-whatsapp-phone';
+import { maskClabes } from '../../conversation-transcript/domain/clabe-mask';
 
 /**
  * UNKNOWN_QUESTION create path (S6, docs/human-request-feed.md): the pure
@@ -84,8 +85,12 @@ export function buildUnknownQuestionRequest(
   options: { sourceRequestId: string; now: Date },
 ): CreateDirectHumanRequestInput | null {
   const phone = parseMexicanWhatsAppPhone(input.senderId);
-  const question = input.question.trim().slice(0, ASK_TEAM_QUESTION_MAX_LENGTH);
-  const summary = input.summary
+  // natural-language T19g (S23): a CLABE never reaches the backend; masked
+  // before the length cap (a cut never leaves part of it).
+  const question = maskClabes(input.question)
+    .trim()
+    .slice(0, ASK_TEAM_QUESTION_MAX_LENGTH);
+  const summary = maskClabes(input.summary)
     .trim()
     .slice(0, HUMAN_REQUEST_SUMMARY_MAX_LENGTH);
   if (phone === null || question === '' || summary === '') return null;
@@ -132,7 +137,11 @@ export function buildTalkToHumanRequest(
 ): CreateDirectHumanRequestInput | null {
   const phone = parseMexicanWhatsAppPhone(input.senderId);
   if (phone === null) return null;
-  const needs = input.text.trim().slice(0, ASK_TEAM_QUESTION_MAX_LENGTH);
+  // natural-language T19g (S23): this route runs before the agent turn with
+  // the customer's raw words; a CLABE is masked before the cap.
+  const needs = maskClabes(input.text)
+    .trim()
+    .slice(0, ASK_TEAM_QUESTION_MAX_LENGTH);
   const trigger = input.triggerWaMessageId;
   return {
     sourceRequestId: options.sourceRequestId,

@@ -412,3 +412,75 @@ describe('TranscriptRecorder mirror DI', () => {
     expect(tokens).toContainEqual({ index: 2, param: BackendOutboxService });
   });
 });
+
+/**
+ * natural-language T19g (S23, verify of 081f49d6): an inbound with a valid
+ * CLABE is masked ONCE before the store (transcript, 12 months) and its
+ * MESSAGE_MIRROR to the backend POS: only «CLABE •••• 1234». Unconditional
+ * (no flag). Payment references stay visible. Synthetic CLABE.
+ */
+describe('TranscriptRecorder masks a CLABE in the inbound (T19g)', () => {
+  const CLABE = '012180000000001234';
+  let store: InMemoryTranscriptStore;
+  let outbox: InMemoryBackendOutboxStore;
+  let recorder: TranscriptRecorder;
+
+  beforeEach(() => {
+    store = new InMemoryTranscriptStore();
+    outbox = new InMemoryBackendOutboxStore();
+    recorder = new TranscriptRecorder(
+      store,
+      () => NOW,
+      new BackendOutboxService(outbox),
+    );
+  });
+
+  it.each([
+    [`mi clabe es ${CLABE} a nombre de Juan Pérez`],
+    ['0121  8000  0000  0012  34 Juan Pérez'],
+    ['0121\n8000\n0000\n0012\n34'],
+  ])(
+    '%j: the stored row and the mirror hold the masked CLABE only',
+    async (text) => {
+      await recorder.recordInbound({ ...inbound, text }, 'text');
+      const rows = await store.listRecent(SENDER, 10);
+      expect(rows).toHaveLength(1);
+      expect(rows[0].text).toContain('CLABE •••• 1234');
+      const payload = mirrors(outbox)[0].payload as { text: string };
+      expect(payload.text).toBe(rows[0].text);
+      for (const stored of [
+        JSON.stringify(rows),
+        JSON.stringify(mirrors(outbox)),
+      ])
+        expect(stored.replace(/\D/g, '')).not.toContain('0121800000000');
+    },
+  );
+
+  it('a payment reference / tracking number stays visible to staff', async () => {
+    const text =
+      'ya pagué, referencia 001234567890123456, guía 123456789012345';
+    await recorder.recordInbound({ ...inbound, text }, 'text');
+    expect((await store.listRecent(SENDER, 1))[0].text).toBe(text);
+    expect((mirrors(outbox)[0].payload as { text: string }).text).toBe(text);
+  });
+
+  it('a media caption with a CLABE is masked too', async () => {
+    await recorder.recordInbound(
+      {
+        ...inbound,
+        text: `clabe ${CLABE}`,
+        media: {
+          kind: 'image',
+          providerMediaId: 'media-1',
+          declaredMimeType: 'image/jpeg',
+          sha256: 'abc',
+          caption: `clabe ${CLABE}`,
+        },
+      },
+      'image',
+    );
+    expect((await store.listRecent(SENDER, 1))[0].text).toBe(
+      'clabe CLABE •••• 1234',
+    );
+  });
+});

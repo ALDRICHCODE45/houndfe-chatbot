@@ -221,3 +221,66 @@ describe('buildTalkToHumanRequest (T8 / S6)', () => {
     );
   });
 });
+
+/**
+ * natural-language T19g (S23, verify of 081f49d6): the customer's own words
+ * sent to the backend as `needs` (TALK_TO_HUMAN runs before the agent turn
+ * with the raw text) never carry a valid CLABE: only «CLABE •••• 1234».
+ * Payment references stay visible to staff. Synthetic CLABE.
+ */
+describe('account numbers in the texts sent to the team (T19g)', () => {
+  const CLABE = '012180000000001234';
+  const options = { sourceRequestId: SOURCE, now: NOW };
+
+  it('TALK_TO_HUMAN needs: a CLABE (any separator) is masked before the length cap', () => {
+    for (const number of [
+      CLABE,
+      '0121  8000  0000  0012  34',
+      '0121\n8000\n0000\n0012\n34',
+    ]) {
+      const request = buildTalkToHumanRequest(
+        {
+          senderId: SENDER,
+          text: `quiero hablar con una persona, mi clabe es ${number}`,
+        },
+        options,
+      );
+      expect(request?.needs).toBe(
+        'quiero hablar con una persona, mi clabe es CLABE •••• 1234',
+      );
+    }
+    // A CLABE cut by the 1000-char cap is masked first, never sliced.
+    const long = buildTalkToHumanRequest(
+      {
+        senderId: SENDER,
+        text: `${'a'.repeat(ASK_TEAM_QUESTION_MAX_LENGTH - 10)} ${CLABE}`,
+      },
+      options,
+    );
+    expect(long?.needs?.replace(/\D/g, '')).not.toContain('0121800');
+  });
+
+  it('TALK_TO_HUMAN needs: a payment reference stays visible to staff', () => {
+    const text =
+      'quiero hablar con alguien, ya pagué, referencia 001234567890123456';
+    expect(
+      buildTalkToHumanRequest({ senderId: SENDER, text }, options)?.needs,
+    ).toBe(text);
+  });
+
+  it('UNKNOWN_QUESTION: question, summary and dedup key never carry the CLABE', () => {
+    const request = buildUnknownQuestionRequest(
+      {
+        senderId: SENDER,
+        question: `¿me depositan a ${CLABE}?`,
+        summary: `Pregunta por un depósito a ${CLABE}`,
+      },
+      options,
+    );
+    expect(request?.needs).toBe('¿me depositan a CLABE •••• 1234?');
+    expect(request?.summary).toBe('Pregunta por un depósito a CLABE •••• 1234');
+    expect(request?.dedupKey).toBe(
+      unknownQuestionDedupKey('¿me depositan a CLABE •••• 1234?'),
+    );
+  });
+});
