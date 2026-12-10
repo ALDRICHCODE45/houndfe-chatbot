@@ -1161,7 +1161,9 @@ export class WebhookDispatcherService {
     // WU-B: arm the RESTOCK pending ONLY after Meta accepted the
     // question, and BEFORE the observational remember/markSeen writes so
     // an observation failure can never undo the accepted send.
-    minimal.onSent?.();
+    // T19d: with the ids Meta accepted (the sale-cancel question binds to
+    // them and later checks it is still the newest outbound).
+    minimal.onSent?.(providerMessageIds);
     for (const id of providerMessageIds) this.recentOutbound.remember(id);
     // T2-fix J1: the text is the turn; it is marked seen (DONE) before the
     // optional pin, so a crash or a hung pin never redelivers (and repeats)

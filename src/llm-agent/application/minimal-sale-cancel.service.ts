@@ -9,6 +9,7 @@ import {
 } from '../../chatbot-api/domain/dtos/sales.dto';
 import { ChatbotApiError } from '../../chatbot-api/domain/errors';
 import { saleCancelIdempotencyKey } from '../../chatbot-api/domain/sale-cancel-idempotency';
+import type { ConversationTranscriptStore } from '../../conversation-transcript/domain/transcript.port';
 import { parseMexicanWhatsAppPhone } from '../../sale-flow/domain/mexican-whatsapp-phone';
 import { classifyConfirmationReply } from '../domain/confirmation-reply';
 import {
@@ -54,6 +55,14 @@ export interface MinimalSaleCancelDeps {
     question: string;
     summary: string;
   }) => Promise<boolean>;
+  /**
+   * T19d (S23, B2): the provider id (wamid) of the NEWEST message the bot
+   * sent to this sender, from the record of every accepted send (the
+   * conversation transcript: `newestOutboundId`); `null` when there is none.
+   * Rejects when it cannot be read. Absent → a typed reply never answers the
+   * question (fail closed; taps still work).
+   */
+  readonly lastOutboundId?: (senderId: string) => Promise<string | null>;
   /** Test seams. */
   readonly clock?: () => number;
   readonly newAttemptId?: () => string;
@@ -67,6 +76,10 @@ export type MinimalSaleCancelTurn =
       /** The sale is cancelled now: the caller cleans the local state that
        *  referenced it (placed sale, payment offer). */
       readonly canceledSaleId?: string;
+      /** T19d: a question (confirm or pick) was asked; the sender calls it
+       *  with the provider ids Meta accepted for it. Until then (and without
+       *  ids) a typed reply cannot answer it. */
+      readonly onSent?: (providerMessageIds?: readonly string[]) => void;
     }
   /** A tapped button that no longer answers anything. */
   | { readonly kind: 'stale' };
@@ -85,12 +98,15 @@ type Pending =
       readonly folio: string | null;
       readonly attempt: string;
       readonly expiresAt: number;
+      /** T19d: the ids Meta accepted for the question (set by `onSent`). */
+      readonly sentIds?: readonly string[];
     }
   | {
       readonly kind: 'pick';
       readonly orders: readonly OrderHistoryResponse[];
       readonly reply: string;
       readonly expiresAt: number;
+      readonly sentIds?: readonly string[];
     };
 
 /** «cancela», «cancélalo», «sí, cancélalo»: a yes to the question (never a
@@ -213,6 +229,10 @@ export class MinimalSaleCancelService {
     if (pending === null) return null;
     // Spent before any await, so a double yes cancels once.
     this.pending.delete(senderId);
+    // T19d (B2): a typed reply answers the question only while it is still
+    // the last message the bot sent; a feed notice, an assistant notice or a
+    // dispatcher reply after it asked something else. Unknown → not ours.
+    if (!(await this.stillLastOutbound(senderId, pending))) return null;
     if (pending.kind === 'confirm') {
       const verdict =
         !/[?¿]/.test(input.text) && BARE_CANCEL.test(fold(input.text))
@@ -284,6 +304,59 @@ export class MinimalSaleCancelService {
     };
   }
 
+  /** `onSent` of the question `asked`: binds it to the ids Meta accepted,
+   *  only while it is still the sender's open question. */
+  private armFor(
+    senderId: string,
+    asked: Pending,
+  ): (providerMessageIds?: readonly string[]) => void {
+    return (providerMessageIds) => {
+      if (this.pending.get(senderId) !== asked) return;
+      const ids = (providerMessageIds ?? []).filter(
+        (id) => typeof id === 'string' && id !== '',
+      );
+      if (ids.length === 0) return;
+      this.pending.set(senderId, { ...asked, sentIds: ids });
+    };
+  }
+
+  /**
+   * T19d (B2): true only when the newest outbound message to the sender is
+   * this question (one of the ids Meta accepted for it). Not sent, no
+   * record, an unreadable record or anything sent after it → false.
+   */
+  private async stillLastOutbound(
+    senderId: string,
+    pending: Pending,
+  ): Promise<boolean> {
+    const reason = await this.unboundReason(senderId, pending);
+    if (reason === null) return true;
+    this.logger.log(`sale cancel question spent: typed reply ${reason}`);
+    return false;
+  }
+
+  /** Why a typed reply is not bound to `pending`, or `null` when it is. */
+  private async unboundReason(
+    senderId: string,
+    pending: Pending,
+  ): Promise<string | null> {
+    const sentIds = pending.sentIds ?? [];
+    if (sentIds.length === 0) return 'not_sent';
+    const read = this.deps.lastOutboundId;
+    if (read === undefined) return 'no_record';
+    let last: string | null;
+    try {
+      last = await read(senderId);
+    } catch (error) {
+      this.logger.warn(
+        `sale cancel outbound record unreadable: ${error instanceof Error ? error.name : 'unknown'}`,
+      );
+      return 'unreadable';
+    }
+    if (last === null) return 'no_outbound';
+    return sentIds.includes(last) ? null : 'newer_outbound';
+  }
+
   private livePending(senderId: string): Pending | null {
     const pending = this.pending.get(senderId);
     if (pending === undefined) return null;
@@ -315,17 +388,24 @@ export class MinimalSaleCancelService {
     const explained = this.explain(senderId, text, order);
     if (explained !== null) return explained;
     const attempt = this.newAttemptId();
-    this.pending.set(senderId, {
+    const asked: Pending = {
       kind: 'confirm',
       saleId: order.saleId,
       folio: order.folio,
       attempt,
       expiresAt: this.clock() + SALE_CANCEL_PENDING_TTL_MS,
-    });
-    return this.reply(
-      saleCancelQuestion(order),
-      saleCancelButtons(order.saleId, attempt, saleCancelPrompt(order.folio)),
-    );
+    };
+    this.pending.set(senderId, asked);
+    return {
+      kind: 'reply',
+      reply: saleCancelQuestion(order),
+      interactive: saleCancelButtons(
+        order.saleId,
+        attempt,
+        saleCancelPrompt(order.folio),
+      ),
+      onSent: this.armFor(senderId, asked),
+    };
   }
 
   /** Why this order cannot be cancelled now (in review, already cancelled,
@@ -364,23 +444,27 @@ export class MinimalSaleCancelService {
     orders: readonly OrderHistoryResponse[],
   ): MinimalSaleCancelTurn {
     const reply = saleCancelPickReply(orders);
-    this.pending.set(senderId, {
+    const asked: Pending = {
       kind: 'pick',
       orders,
       reply,
       expiresAt: this.clock() + SALE_CANCEL_PENDING_TTL_MS,
-    });
-    return this.reply(
-      reply,
-      saleCancelPick(
-        orders.map((order) => ({
-          saleId: order.saleId,
-          folio: order.folio ?? 'Pedido sin folio',
-          amount: money(order.totalCents),
-        })),
-        SALE_CANCEL_PICK_PROMPT,
-      ) ?? undefined,
+    };
+    this.pending.set(senderId, asked);
+    const interactive = saleCancelPick(
+      orders.map((order) => ({
+        saleId: order.saleId,
+        folio: order.folio ?? 'Pedido sin folio',
+        amount: money(order.totalCents),
+      })),
+      SALE_CANCEL_PICK_PROMPT,
     );
+    return {
+      kind: 'reply',
+      reply,
+      ...(interactive === null ? {} : { interactive }),
+      onSent: this.armFor(senderId, asked),
+    };
   }
 
   /** L1: shipped / delivered → explain and pass the case to the team. */
@@ -532,3 +616,27 @@ const isCount = (value: unknown): value is number =>
   typeof value === 'number' && Number.isInteger(value) && value >= 0;
 const textOrNull = (value: unknown): string | null =>
   typeof value === 'string' && value.trim() !== '' ? value : null;
+
+/** How many of the sender's newest transcript rows are searched for the
+ *  newest outbound one (inbound rows interleave; each customer message is a
+ *  turn that already spends the question, so a few rows are enough). */
+export const SALE_CANCEL_OUTBOUND_LOOKBACK = 20;
+
+/**
+ * T19d (S23, B2): `lastOutboundId` over the conversation transcript. The
+ * WhatsApp sender records EVERY message Meta accepted (texts, buttons,
+ * lists, images, templates, staff relays; feed notices and dispatcher
+ * replies included) before its send resolves, so the newest `OUT` row is the
+ * last message the customer got from us. Rejects when the store does.
+ */
+export const newestOutboundId =
+  (transcript: Pick<ConversationTranscriptStore, 'listRecent'>) =>
+  async (senderId: string): Promise<string | null> => {
+    const rows = await transcript.listRecent(
+      senderId,
+      SALE_CANCEL_OUTBOUND_LOOKBACK,
+    );
+    for (let i = rows.length - 1; i >= 0; i -= 1)
+      if (rows[i].direction === 'OUT') return rows[i].waMessageId;
+    return null;
+  };

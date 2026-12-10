@@ -1,5 +1,16 @@
-import type { ConfigService } from '@nestjs/config';
+import { HttpService } from '@nestjs/axios';
+import { ConfigService } from '@nestjs/config';
+import { AxiosHeaders } from 'axios';
+import { of } from 'rxjs';
 import { generateText } from 'ai';
+import {
+  BACKORDER_CONFIRM_QUESTION,
+  backorderConfirmButtons,
+} from '../../backorders/domain/backorder-notices';
+import { TranscriptRecorder } from '../../conversation-transcript/application/transcript-recorder';
+import { InMemoryTranscriptStore } from '../../conversation-transcript/infrastructure/in-memory-transcript.store';
+import { MetaWhatsappSender } from '../../whatsapp/infrastructure/meta-whatsapp.sender';
+import { MinimalBackorderConfirmService } from './minimal-backorder-confirm.service';
 import { MockLanguageModelV4 } from 'ai/test';
 import type {
   BackorderBot,
@@ -19,7 +30,10 @@ import { MinimalBackorderManageService } from './minimal-backorder-manage.servic
 import { MinimalCartService } from './minimal-cart.service';
 import { MinimalCatalogAgentService } from './minimal-catalog-agent.service';
 import { MinimalPaymentService } from './minimal-payment.service';
-import { MinimalSaleCancelService } from './minimal-sale-cancel.service';
+import {
+  MinimalSaleCancelService,
+  newestOutboundId,
+} from './minimal-sale-cancel.service';
 
 /**
  * natural-language T19b (S23) through the real customer turn: with
@@ -114,9 +128,38 @@ function setup(
     backorders?: BackorderBot[];
     /** T19c: the forget-data route (S4a) is on. */
     profiles?: boolean;
+    /** T19d: the RESERVED backorder confirm route is on. */
+    backorderConfirm?: boolean;
   } = {},
 ) {
   const store = new InMemoryConversationStore();
+  // T19d: the real sender records every accepted send in the transcript
+  // (the record the typed yes is checked against).
+  const transcript = new InMemoryTranscriptStore();
+  let wamids = 0;
+  const http = new HttpService();
+  jest.spyOn(http, 'post').mockImplementation(() => {
+    wamids += 1;
+    return of({
+      data: { messages: [{ id: `wamid.out${wamids}` }] },
+      status: 200,
+      statusText: '',
+      headers: {},
+      config: { headers: new AxiosHeaders() },
+    });
+  });
+  const sender = new MetaWhatsappSender(
+    http,
+    new ConfigService({
+      meta: {
+        accessToken: 't',
+        phoneNumberId: '1',
+        graphApiBaseUrl: 'https://graph.facebook.com/v23.0',
+      },
+    }),
+    new TranscriptRecorder(transcript),
+  );
+  const lastOutboundId = jest.fn(newestOutboundId(transcript));
   const history = options.history ?? [placedOrder()];
   const api = {
     searchCatalog: jest.fn(() => Promise.resolve([])),
@@ -192,7 +235,23 @@ function setup(
     api: client,
     cashierUserId: 'cashier',
     team: async (input) => (await team.askTeam(input)).kind !== 'failed',
+    lastOutboundId,
   });
+  const backorderConfirm =
+    options.backorderConfirm === true
+      ? new MinimalBackorderConfirmService({
+          backorders,
+          chatbotApi: {
+            getCustomerCheckoutContext: jest.fn(() =>
+              Promise.reject(new Error('not needed')),
+            ),
+          },
+        })
+      : undefined;
+  const confirmHandle =
+    backorderConfirm === undefined
+      ? undefined
+      : jest.spyOn(backorderConfirm, 'handle');
   const sessionStore = new InMemoryMinimalCatalogSessionStore();
   const agent = new MinimalCatalogAgentService(
     client,
@@ -217,25 +276,60 @@ function setup(
     payment,
     undefined,
     manage,
-    undefined,
+    backorderConfirm,
     undefined,
     undefined,
     customerState,
     undefined,
     saleCancel,
   );
-  const turn = (
+  let inbound = 0;
+  /** Like the dispatcher: the inbound is recorded, the turn runs, its reply
+   *  goes out through the sender, then `onSent(ids)`. */
+  const turn = async (
     text: string,
     script: unknown[] = [say('Inventado')],
     interactiveReplyId?: string,
   ) => {
     steps = script;
-    return agent.tryHandle({
+    inbound += 1;
+    await transcript.append({
+      senderId: SENDER,
+      waMessageId: `wamid.in${inbound}`,
+      direction: 'IN',
+      author: 'CUSTOMER',
+      type: interactiveReplyId === undefined ? 'text' : 'interactive',
+      text,
+      observedAt: new Date(),
+    });
+    const decision = await agent.tryHandle({
       senderId: SENDER,
       text,
       inboundAt: '2026-12-10T18:00:00.000Z',
       ...(interactiveReplyId === undefined ? {} : { interactiveReplyId }),
     });
+    if (decision.kind === 'handled' && decision.silent !== true) {
+      let ids: string[];
+      if (decision.interactive !== undefined) {
+        const { prompt, textFallback, ...controls } = decision.interactive;
+        void textFallback;
+        ids = (
+          await sender.sendInteractive({
+            to: SENDER,
+            body: decision.reply,
+            interactive: controls,
+            ...(prompt === undefined ? {} : { shortBody: prompt }),
+          })
+        ).providerMessageIds;
+      } else {
+        ids = [
+          (await sender.sendText({ to: SENDER, text: decision.reply }))
+            .providerMessageId,
+        ];
+      }
+      decision.onSent?.(ids);
+    }
+    return decision;
   };
   const seedPlacedSale = () =>
     store.create(SENDER, {
@@ -262,6 +356,10 @@ function setup(
     payment,
     backorders,
     seedPlacedSale,
+    sender,
+    transcript,
+    lastOutboundId,
+    confirmHandle,
   };
 }
 
@@ -479,5 +577,131 @@ describe('cancelMyOrder is offered only with something to cancel (T19b)', () => 
     await h.turn('hola, ¿qué croquetas tienen?', [say('Tenemos varias.')]);
     expect(Object.keys(h.seen[0].tools ?? {})).not.toContain('cancelMyOrder');
     expect(String(h.seen[0].system)).not.toContain('cancelMyOrder');
+  });
+});
+
+/**
+ * natural-language T19d (S23, re-verify B2): messages the customer gets
+ * WITHOUT a customer turn (feed notices that ask their own question,
+ * assistant notices, dispatcher replies) must spend «¿Cancelo su pedido
+ * *A-…*?». A typed yes answers it only while it is still the last message
+ * the bot sent (the transcript the real sender writes on every accepted
+ * send); a tap stays bound by sale + attempt.
+ */
+describe('a typed yes cancels only while the question is the last outbound (T19d B2)', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  const reservedBackorder = (): BackorderBot => ({
+    ...backorder(),
+    status: 'RESERVED',
+    reservedAt: '2026-12-10T12:00:00.000Z',
+    reservedUntil: '2099-12-12T23:59:00.000Z',
+    finalPriceCents: 114900,
+    currentPriceCents: 114900,
+  });
+
+  const ask = async (h: ReturnType<typeof setup>) => {
+    expect(reply(await h.turn('cancela mi pedido A-202612-000046'))).toBe(
+      QUESTION,
+    );
+  };
+
+  it('question → backorder arrival notice («¿Lo confirmamos?») sent → «sí» never cancels and reaches the backorder confirm route', async () => {
+    const h = setup({
+      backorders: [reservedBackorder()],
+      backorderConfirm: true,
+    });
+    await ask(h);
+    // The feed delivery sends the notice through the sender port (no turn).
+    await h.sender.sendInteractive({
+      to: SENDER,
+      body: 'Llegó su pedido BO-000012: 2 × Croquetas Adulto 18 kg. Se lo guardamos hasta el 12 de diciembre.',
+      interactive: {
+        type: 'buttons',
+        buttons: backorderConfirmButtons(BACKORDER_ID),
+      },
+      shortBody: BACKORDER_CONFIRM_QUESTION,
+    });
+    await h.turn('sí', [say('¿Confirmo su pedido BO-000012?')]);
+    expect(h.api.cancelSale).not.toHaveBeenCalled();
+    expect(h.confirmHandle).toHaveBeenCalledWith(
+      expect.objectContaining({ senderId: SENDER, text: 'sí' }),
+    );
+  });
+
+  it('question → an assistant notice (recordAssistantNotice: staff cancel, handoff farewell, payment resume) → «sí» never cancels', async () => {
+    const h = setup();
+    await ask(h);
+    h.agent.recordAssistantNotice(
+      SENDER,
+      'El equipo de la tienda canceló su pedido *A-202612-000047*. ¿Le ayudo con algo más?',
+    );
+    await h.turn('sí', [say('¿En qué le ayudo?')]);
+    expect(h.api.cancelSale).not.toHaveBeenCalled();
+  });
+
+  it('question → a dispatcher talk-to-human reply (sent outside the turn) → «sí» never cancels', async () => {
+    const h = setup();
+    await ask(h);
+    await h.sender.sendText({
+      to: SENDER,
+      text: 'Con gusto, ya le pedí a una persona del equipo que le atienda. ¿Le ayudo con algo más mientras?',
+    });
+    await h.turn('sí', [say('¿En qué le ayudo?')]);
+    expect(h.api.cancelSale).not.toHaveBeenCalled();
+  });
+
+  it('question → a dispatcher scheduling reply → «sí» never cancels', async () => {
+    const h = setup();
+    await ask(h);
+    await h.sender.sendText({
+      to: SENDER,
+      text: '¿Le queda bien mañana a las 10:00?',
+    });
+    await h.turn('sí', [say('¿Sí qué?')]);
+    expect(h.api.cancelSale).not.toHaveBeenCalled();
+  });
+
+  it('question → a template notice (window closed) → «sí» never cancels', async () => {
+    const h = setup();
+    await ask(h);
+    await h.sender.sendTemplate({
+      to: SENDER,
+      templateName: 'backorder_reserved',
+      languageCode: 'es_MX',
+      bodyParameters: ['Rosa'],
+      origin: 'TEMPLATE',
+    });
+    await h.turn('sí', [say('¿Sí qué?')]);
+    expect(h.api.cancelSale).not.toHaveBeenCalled();
+  });
+
+  it('the transcript cannot be read → «sí» never cancels (fail closed)', async () => {
+    const h = setup();
+    await ask(h);
+    h.lastOutboundId.mockRejectedValueOnce(new Error('db down'));
+    await h.turn('sí', [say('¿Sí qué?')]);
+    expect(h.api.cancelSale).not.toHaveBeenCalled();
+  });
+
+  it('question still the last outbound → «sí» cancels exactly once', async () => {
+    const h = setup();
+    await ask(h);
+    expect(reply(await h.turn('sí'))).toBe(
+      'Listo, cancelé su pedido *A-202612-000046*.',
+    );
+    await h.turn('sí', [say('¿Sí qué?')]);
+    expect(h.api.cancelSale).toHaveBeenCalledTimes(1);
+  });
+
+  it('question → another outbound → the [Sí, cancelar] tap still cancels', async () => {
+    const h = setup();
+    const asked = await h.turn('cancela mi pedido A-202612-000046');
+    const yes = buttons(asked)[0].id;
+    await h.sender.sendText({ to: SENDER, text: '¿Seguimos con su pedido?' });
+    expect(reply(await h.turn('SÍ', [say('Inventado')], yes))).toBe(
+      'Listo, cancelé su pedido *A-202612-000046*.',
+    );
+    expect(h.api.cancelSale).toHaveBeenCalledTimes(1);
   });
 });

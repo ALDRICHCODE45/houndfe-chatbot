@@ -91,7 +91,15 @@ import { MinimalRestockRequestService } from './application/minimal-restock-requ
 import { BackorderGates } from './application/gates/backorder.gates';
 import { MinimalBackorderConfirmService } from './application/minimal-backorder-confirm.service';
 import { MinimalBackorderManageService } from './application/minimal-backorder-manage.service';
-import { MinimalSaleCancelService } from './application/minimal-sale-cancel.service';
+import {
+  MinimalSaleCancelService,
+  newestOutboundId,
+} from './application/minimal-sale-cancel.service';
+import { ConversationTranscriptModule } from '../conversation-transcript/conversation-transcript.module';
+import {
+  CONVERSATION_TRANSCRIPT,
+  type ConversationTranscriptStore,
+} from '../conversation-transcript/domain/transcript.port';
 import { MinimalBackorderOfferService } from './application/minimal-backorder-offer.service';
 import { CustomerProfileService } from '../customer-profile/application/customer-profile.service';
 import { CustomerPetsService } from '../customer-profile/application/customer-pets.service';
@@ -145,6 +153,8 @@ const PAYMENT_RESUME_STEP_BINDING = Symbol('PAYMENT_RESUME_STEP_BINDING');
     ChatbotApiModule,
     SaleFlowModule,
     HumanHandoffModule,
+    // T19d: the transcript the sale-cancel typed yes is checked against.
+    ConversationTranscriptModule,
     // WU-B: DIRECT import (HumanHandoffModule does not re-export these) so the
     // RESTOCK markers/coordinator/recovery seams are visible for the bounded
     // confirmation service factory. Nest de-duplicates the shared instance.
@@ -436,15 +446,20 @@ const PAYMENT_RESUME_STEP_BINDING = Symbol('PAYMENT_RESUME_STEP_BINDING');
       inject: [
         CHATBOT_API_CLIENT,
         ConfigService,
+        CONVERSATION_TRANSCRIPT,
         { token: HumanRequestCreateService, optional: true },
       ],
       useFactory: (
         api: ChatbotApiClient,
         config: ConfigService,
+        transcript: ConversationTranscriptStore,
         team?: HumanRequestCreateService,
       ) =>
         new MinimalSaleCancelService({
           api,
+          // T19d (B2): a typed yes needs the question to be the newest
+          // outbound in the transcript (every accepted send is recorded).
+          lastOutboundId: newestOutboundId(transcript),
           cashierUserId:
             config.get<string>('chatbotApi.cashierUserId')?.trim() ?? '',
           ...(team === undefined

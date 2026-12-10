@@ -126,6 +126,24 @@ describe('WebhookDispatcherService interactive replies (S4)', () => {
     expect(h.dedup.markSeen).toHaveBeenCalledWith('wamid.in');
   });
 
+  it('T19d: onSent gets the ids Meta accepted for the reply (text + buttons), not the photo', async () => {
+    const h = setup({
+      reply: 'Resumen de su pedido: …',
+      media: [IMAGE],
+      interactive: BUTTONS,
+    });
+    await h.service.dispatch(textEvent('quiero hacer mi pedido'));
+    expect(h.onSent).toHaveBeenCalledTimes(1);
+    expect(h.onSent).toHaveBeenCalledWith(['wamid.long', 'wamid.interactive']);
+  });
+
+  it('T19d: a text fallback reply passes its own id to onSent', async () => {
+    const h = setup({ reply: 'Resumen de su pedido: …', interactive: BUTTONS });
+    delete (h.sender as Partial<typeof h.sender>).sendInteractive;
+    await h.service.dispatch(textEvent('quiero hacer mi pedido'));
+    expect(h.onSent).toHaveBeenCalledWith(['wamid.text']);
+  });
+
   it('passes a list with its button text and rows', async () => {
     const list = {
       type: 'list' as const,

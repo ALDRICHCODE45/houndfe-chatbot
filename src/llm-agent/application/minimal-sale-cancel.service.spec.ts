@@ -62,14 +62,21 @@ const canceled = (patch: Record<string, unknown> = {}) => ({
   ...patch,
 });
 
-function world(history: OrderHistoryResponse[] = [order()]) {
+function world(
+  history: OrderHistoryResponse[] = [order()],
+  options: { transcript?: boolean } = {},
+) {
   let now = T0;
   let attempts = 0;
+  let wamids = 0;
   const api = {
     getOrderHistory: jest.fn().mockResolvedValue(history),
     cancelSale: jest.fn().mockResolvedValue(canceled()),
   };
   const team = jest.fn().mockResolvedValue(true);
+  // T19d: the newest outbound wamid to the sender (the transcript in prod).
+  let lastOutbound: string | null = null;
+  const lastOutboundId = jest.fn(() => Promise.resolve(lastOutbound));
   const service = new MinimalSaleCancelService({
     api,
     cashierUserId: CASHIER,
@@ -79,24 +86,49 @@ function world(history: OrderHistoryResponse[] = [order()]) {
       attempts += 1;
       return `attempt${attempts}`;
     },
+    ...(options.transcript === false ? {} : { lastOutboundId }),
   });
-  const ask = (
+  /** Another message the bot sent to the sender (feed notice, reply…). */
+  const sendOther = (): string => {
+    wamids += 1;
+    lastOutbound = `wamid.other${wamids}`;
+    return lastOutbound;
+  };
+  /** The dispatcher: Meta accepts the turn's reply, then `onSent(ids)`. */
+  const deliver = <T>(turn: T): T => {
+    if (typeof turn !== 'object' || turn === null || !('reply' in turn))
+      return turn;
+    wamids += 1;
+    lastOutbound = `wamid.reply${wamids}`;
+    (turn as { onSent?: (ids?: readonly string[]) => void }).onSent?.([
+      lastOutbound,
+    ]);
+    return turn;
+  };
+  const ask = async (
     text: string,
     folio: string | null = null,
     botTexts: string[] = [],
-  ) => service.requestCancel({ senderId: SENDER, text, folio, botTexts });
-  const say = (text: string, interactiveReplyId?: string) =>
-    service.handle({
-      senderId: SENDER,
-      text,
-      ...(interactiveReplyId === undefined ? {} : { interactiveReplyId }),
-    });
+  ) =>
+    deliver(
+      await service.requestCancel({ senderId: SENDER, text, folio, botTexts }),
+    );
+  const say = async (text: string, interactiveReplyId?: string) =>
+    deliver(
+      await service.handle({
+        senderId: SENDER,
+        text,
+        ...(interactiveReplyId === undefined ? {} : { interactiveReplyId }),
+      }),
+    );
   return {
     api,
     team,
     service,
     ask,
     say,
+    sendOther,
+    lastOutboundId,
     advance: (ms: number) => {
       now += ms;
     },
@@ -118,7 +150,7 @@ describe('MinimalSaleCancelService (T19b)', () => {
   it('asks once with [Sí, cancelar] [No]; nothing is cancelled on the request', async () => {
     const w = world();
     const turn = await w.ask('cancela mi pedido');
-    expect(turn).toEqual({
+    expect({ ...(turn as object), onSent: undefined }).toEqual({
       kind: 'reply',
       reply: '¿Cancelo su pedido *A-202612-000046* ($459.00)?',
       interactive: {
@@ -646,5 +678,149 @@ describe('MinimalSaleCancelService (T19b)', () => {
         botTexts: [],
       }),
     ).resolves.toBe('none');
+  });
+});
+
+/**
+ * natural-language T19d (S23, re-verify B2): a TYPED yes answers «¿Cancelo
+ * su pedido *A-…*?» only while that question is still the last message the
+ * bot sent to the customer (the transcript records every accepted send:
+ * feed notices, dispatcher replies, templates, staff). Anything sent after
+ * it, an unreadable record, or a question Meta never accepted → the typed
+ * reply is not the cancel's (the question is spent, the message routes on).
+ * A tap stays bound by sale + attempt.
+ */
+describe('a typed yes needs the question to be the last outbound (T19d)', () => {
+  beforeEach(() => {
+    jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  it('question → another outbound (feed notice) → «sí» is not ours, nothing is cancelled, the question is spent', async () => {
+    const w = world();
+    await w.ask('cancela mi pedido');
+    w.sendOther();
+    await expect(w.say('sí')).resolves.toBeNull();
+    expect(w.api.cancelSale).not.toHaveBeenCalled();
+    expect(w.service.hasPendingQuestion(SENDER)).toBe(false);
+    await expect(w.say('sí')).resolves.toBeNull();
+    expect(w.api.cancelSale).not.toHaveBeenCalled();
+  });
+
+  it('question → another outbound → «cancélalo» / «no» are not ours either', async () => {
+    const w = world();
+    await w.ask('cancela mi pedido');
+    w.sendOther();
+    await expect(w.say('cancélalo')).resolves.toBeNull();
+    await w.ask('cancela mi pedido');
+    w.sendOther();
+    await expect(w.say('no')).resolves.toBeNull();
+    expect(w.api.cancelSale).not.toHaveBeenCalled();
+  });
+
+  it('an unreadable outbound record fails closed (no cancel, question spent)', async () => {
+    const w = world();
+    await w.ask('cancela mi pedido');
+    w.lastOutboundId.mockRejectedValueOnce(new Error('db down'));
+    await expect(w.say('sí')).resolves.toBeNull();
+    expect(w.api.cancelSale).not.toHaveBeenCalled();
+    expect(w.service.hasPendingQuestion(SENDER)).toBe(false);
+  });
+
+  it('no outbound record wired fails closed', async () => {
+    const w = world([order()], { transcript: false });
+    await w.ask('cancela mi pedido');
+    await expect(w.say('sí')).resolves.toBeNull();
+    expect(w.api.cancelSale).not.toHaveBeenCalled();
+  });
+
+  it('a question Meta never accepted (onSent not called) is not answered by a typed yes', async () => {
+    const w = world();
+    await w.service.requestCancel({
+      senderId: SENDER,
+      text: 'cancela mi pedido',
+      folio: null,
+      botTexts: [],
+    });
+    await expect(w.say('sí')).resolves.toBeNull();
+    expect(w.api.cancelSale).not.toHaveBeenCalled();
+  });
+
+  it('an empty record (no outbound row) fails closed', async () => {
+    const w = world();
+    await w.ask('cancela mi pedido');
+    w.lastOutboundId.mockResolvedValueOnce(null);
+    await expect(w.say('sí')).resolves.toBeNull();
+    expect(w.api.cancelSale).not.toHaveBeenCalled();
+  });
+
+  it('question still the last outbound → «sí» cancels exactly once', async () => {
+    const w = world();
+    await w.ask('cancela mi pedido');
+    expect(replyOf(await w.say('sí'))).toBe(
+      'Listo, cancelé su pedido *A-202612-000046*.',
+    );
+    expect(w.api.cancelSale).toHaveBeenCalledTimes(1);
+    expect(w.lastOutboundId).toHaveBeenCalledWith(SENDER);
+  });
+
+  it('a long question sent as two messages (text + buttons): the buttons message last still binds', async () => {
+    const w = world();
+    const asked = await w.service.requestCancel({
+      senderId: SENDER,
+      text: 'cancela mi pedido',
+      folio: null,
+      botTexts: [],
+    });
+    (asked as { onSent?: (ids?: readonly string[]) => void }).onSent?.([
+      'wamid.long',
+      'wamid.buttons',
+    ]);
+    w.lastOutboundId.mockResolvedValueOnce('wamid.buttons');
+    expect(replyOf(await w.say('sí'))).toBe(
+      'Listo, cancelé su pedido *A-202612-000046*.',
+    );
+  });
+
+  it('a late onSent of an older question never arms the newer one', async () => {
+    const w = world();
+    const first = await w.service.requestCancel({
+      senderId: SENDER,
+      text: 'cancela mi pedido',
+      folio: null,
+      botTexts: [],
+    });
+    await w.ask('cancela mi pedido');
+    (first as { onSent?: (ids?: readonly string[]) => void }).onSent?.([
+      'wamid.first',
+    ]);
+    w.lastOutboundId.mockResolvedValueOnce('wamid.first');
+    await expect(w.say('sí')).resolves.toBeNull();
+    expect(w.api.cancelSale).not.toHaveBeenCalled();
+  });
+
+  it('question → another outbound → the [Sí, cancelar] tap still cancels (bound by sale + attempt)', async () => {
+    const w = world();
+    const asked = await w.ask('cancela mi pedido');
+    const yes = (
+      asked as unknown as { interactive: { buttons: Array<{ id: string }> } }
+    ).interactive.buttons[0].id;
+    w.sendOther();
+    expect(replyOf(await w.say('SÍ', yes))).toBe(
+      'Listo, cancelé su pedido *A-202612-000046*.',
+    );
+    expect(w.api.cancelSale).toHaveBeenCalledTimes(1);
+    expect(w.lastOutboundId).not.toHaveBeenCalled();
+  });
+
+  it('the pick list follows the same rule (typed folio after another outbound is not ours)', async () => {
+    const w = world([
+      order(),
+      order({ saleId: SALE2, folio: 'A-202612-000047', totalCents: 17800 }),
+    ]);
+    await w.ask('cancela mi pedido');
+    w.sendOther();
+    await expect(w.say('el A-202612-000047')).resolves.toBeNull();
   });
 });

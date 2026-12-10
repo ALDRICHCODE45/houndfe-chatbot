@@ -76,10 +76,25 @@ Only with `CHATBOT_API_CANCEL_V2=true` (off: no route, no tool, no staff notice,
 
 The question is process-local (5 min, no gate kind): a restart loses only the typed yes; the tap still works. `sale.cancel_*` / `refund.settled` stay STALE (T2/T3).
 
-## 8. T19c — verify fixes (L53)
+## 8. T19c / T19d — when a reply answers the question (L53, L55)
+
+**Guarantee (T19d, B2).** A *typed* reply («sí», «cancélalo», «no», a folio for the pick list) answers «¿Cancelo su pedido *A-…*?» only when ALL hold:
+
+1. the question is still open (5 min, process-local) and no other turn has spent it (T19c below);
+2. Meta accepted the question: the dispatcher calls the decision's `onSent(providerMessageIds)` after the send, and the service binds the question to those wamids (text + buttons when the body is long). A question whose send failed, or a stale `onSent` of an older question, binds nothing;
+3. the **newest outbound row** for that sender in the conversation transcript (`conversation_messages`, `newestOutboundId` over `listRecent(sender, 20)`) is one of those wamids.
+
+Anything else → the question is spent and the message routes on as if there was no question (e.g. to the backorder confirm route after a «¿Lo confirmamos?» notice). Fail closed: no transcript wired, no `OUT` row in the window, or a read error → never cancels.
+
+Why the transcript: `MetaWhatsappSender.send` records EVERY message Meta accepted to a customer before the send resolves — texts, buttons, lists, images, documents, locations, templates, staff relays — whoever sent it: customer turns, feed notices (backorder, sale cancel, request answers, reminders), `recordAssistantNotice` paths (handoff farewell, staff-cancel notice, payment resume) and dispatcher replies outside the agent (talk-to-human, scheduling, pending marker, audio, receipts, photo). Only sends to the ops phone are not recorded (not a customer chat).
+
+**Taps are unchanged:** [Sí, cancelar] carries `sale + attempt`, so it cancels even after other messages or a restart (re-reading the history when no question is open, T19c).
+
+**Residual gap:** the outbound transcript write is best effort (a failed write only warns). If the row of a message sent AFTER the question fails to be written, the question still looks newest and a typed yes would cancel (the c28fc081 per-turn dismiss and the `recordAssistantNotice` dismiss still apply). If the question's own row fails, the typed yes fails closed. `scripts/eval` calls `onSent()` without ids, so a typed yes never cancels there (no corpus case uses it).
 
 | Fix | Behaviour |
 | --- | --- |
+| B2 newest outbound (T19d) | As above. Also `recordAssistantNotice` dismisses the question (defence in depth). |
 | B1 stale question | The «¿Cancelo su pedido *A-…*?» question lives only until the next turn. Any turn not answered by the sale-cancel flow (another button, an earlier route such as forget-data or cart, the model, a 📍 pin, a failed turn) dismisses it (per-turn flag set by `presentSaleCancelTurn`; a non-cancel tap also dismisses explicitly). A later «sí» never cancels (sim `98-cancel-stale-question`). |
 | «¿cancelar?» | A bare cancel verb counts as yes only without `?` / `¿`. |
 | Unknown folio | A named sale folio that is not in the customer's history → «No encuentro ese pedido a su nombre. ¿Me dice el folio?» (never «the only open order»). |

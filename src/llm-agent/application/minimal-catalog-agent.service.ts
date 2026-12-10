@@ -494,7 +494,9 @@ const INSTRUCTIONS =
 /** S3: the structured customer reply (text + optional media) of one turn. */
 export type MinimalCatalogAgentDecision = CustomerReply & {
   kind: 'handled';
-  onSent?: () => void;
+  /** Called once Meta accepted the reply, with the provider ids of the
+   *  reply's messages (T19d: the sale-cancel question binds to them). */
+  onSent?: (providerMessageIds?: readonly string[]) => void;
   /** Cost protection: send nothing (closing after a closing, a limited
    *  number after its first notice). The inbound is still recorded. */
   silent?: true;
@@ -2889,7 +2891,10 @@ export class MinimalCatalogAgentService
   }
 
   private decision(
-    result: CustomerReply & { onSent?: () => void; silent?: true },
+    result: CustomerReply & {
+      onSent?: MinimalCatalogAgentDecision['onSent'];
+      silent?: true;
+    },
   ): MinimalCatalogAgentDecision {
     return {
       kind: 'handled',
@@ -4353,12 +4358,15 @@ export class MinimalCatalogAgentService
       ],
       [],
     );
+    // T19d (B2): the question binds to the ids Meta accepts for it.
+    const onSent = turn.kind === 'reply' ? turn.onSent : undefined;
     return turn.kind === 'reply' && turn.interactive !== undefined
       ? this.decision({
           reply,
           interactive: styleInteractivePrompt(turn.interactive, style),
+          ...(onSent === undefined ? {} : { onSent }),
         })
-      : this.decision({ reply });
+      : this.decision({ reply, ...(onSent === undefined ? {} : { onSent }) });
   }
 
   private async answerBackorderRequest(input: {
@@ -6451,6 +6459,10 @@ export class MinimalCatalogAgentService
     extras: { paymentOffer?: { saleId: string } } = {},
   ): void {
     if (text.trim().length === 0) return;
+    // T19d (B2, defence in depth): a notice the customer got outside a turn
+    // (handoff farewell, staff cancel, payment resume) spends the
+    // «¿Cancelo su pedido?» question, like any other message.
+    this.saleCancel?.dismiss(senderId);
     const cartContext = this.sessionStore.read(senderId).at(-1)?.cartContext;
     this.recordTurn(
       senderId,
