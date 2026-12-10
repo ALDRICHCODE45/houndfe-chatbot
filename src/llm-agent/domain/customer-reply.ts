@@ -132,6 +132,10 @@ const STOCK_PARTIAL = 'stock_partial';
 // tap on an older read-back never confirms a newer account; the account
 // itself is never in an id: it lives only in memory).
 const SALE_CANCEL = 'sale_cancel';
+// natural-language T19i (S23): «¿Lo usamos en este pedido?» (store credit at
+// checkout): `yes:<offerRef>` / `no:<offerRef>` (the offer's reference).
+const STORE_CREDIT = 'store_credit';
+const STORE_CREDIT_REF = /^[0-9a-f-]{8,36}$/i;
 const SALE_CANCEL_ATTEMPT = /^[A-Za-z0-9]{6,36}$/;
 const SALE_CANCEL_READ_BACK = /^[A-Za-z0-9]{1,16}$/;
 /** `backend:<id>`, `local:<id>`, `other` («Otra mascota» / «Es otra
@@ -320,13 +324,27 @@ export type InteractiveReplyIntent =
       kind: 'sale_cancel';
       /** T19f: `account_ok` / `account_fix` answer «¿Es correcta?» (the
        *  masked refund account). */
-      action: 'yes' | 'no' | 'pick' | 'account_ok' | 'account_fix';
+      action:
+        | 'yes'
+        | 'no'
+        | 'pick'
+        | 'account_ok'
+        | 'account_fix'
+        /** T19i: [Transferencia] / [Saldo a favor] under «¿Cómo prefiere
+         *  su reembolso?» (with the attempt). */
+        | 'dest_bank'
+        | 'dest_credit';
       reference: string;
       attempt: string | null;
       /** T19g: account_ok / account_fix only: the read-back id (`null` for
        *  a T19f id without one). */
       readBack?: string | null;
-    };
+    }
+  /**
+   * natural-language T19i (S23): [Sí, usar saldo] / [No] under «Tiene $X de
+   * saldo a favor. ¿Lo usamos en este pedido?»; the reference is the offer.
+   */
+  | { kind: 'store_credit'; action: 'yes' | 'no'; reference: string };
 
 /** Parse a reply id the bot issued; anything else (unknown, forged) is `null`. */
 export function parseInteractiveReplyId(
@@ -415,7 +433,11 @@ export function parseInteractiveReplyId(
       const [action, reference, attempt] = parts;
       if (reference === undefined || !BACKORDER_REFERENCE.test(reference))
         return null;
-      if (action === 'yes')
+      if (
+        action === 'yes' ||
+        action === 'dest_bank' ||
+        action === 'dest_credit'
+      )
         return parts.length === 3 && SALE_CANCEL_ATTEMPT.test(attempt)
           ? { kind: 'sale_cancel', action, reference, attempt }
           : null;
@@ -429,6 +451,15 @@ export function parseInteractiveReplyId(
       }
       return (action === 'no' || action === 'pick') && parts.length === 2
         ? { kind: 'sale_cancel', action, reference, attempt: null }
+        : null;
+    }
+    case STORE_CREDIT: {
+      const [action, reference, extra] = tail === null ? [] : tail.split(':');
+      return (action === 'yes' || action === 'no') &&
+        reference !== undefined &&
+        extra === undefined &&
+        STORE_CREDIT_REF.test(reference)
+        ? { kind: 'store_credit', action, reference }
         : null;
     }
     case ORDER_PAY:
@@ -750,6 +781,53 @@ export function saleCancelButtons(
       {
         id: `${SALE_CANCEL}:no:${saleId}`,
         title: INTERACTIVE_BACKORDER_KEEP_TEXT,
+      },
+    ],
+    prompt,
+  };
+}
+
+/**
+ * natural-language T19i (S23): [Sí, usar saldo] [No] under the checkout's
+ * store credit offer, bound to the offer. Same titles in usted and tú.
+ */
+export function storeCreditButtons(
+  reference: string,
+  prompt: string,
+): CustomerReplyInteractive {
+  return {
+    type: 'buttons',
+    buttons: [
+      { id: `${STORE_CREDIT}:yes:${reference}`, title: 'Sí, usar saldo' },
+      {
+        id: `${STORE_CREDIT}:no:${reference}`,
+        title: INTERACTIVE_BACKORDER_KEEP_TEXT,
+      },
+    ],
+    prompt,
+  };
+}
+
+/**
+ * natural-language T19i (S23, owner L40-L41): [Transferencia] [Saldo a
+ * favor] under «¿Cómo prefiere su reembolso de $X?», bound to the sale and
+ * the attempt (its idempotency key). Same titles in usted and tú.
+ */
+export function refundDestinationButtons(
+  saleId: string,
+  attempt: string,
+  prompt: string,
+): CustomerReplyInteractive {
+  return {
+    type: 'buttons',
+    buttons: [
+      {
+        id: `${SALE_CANCEL}:dest_bank:${saleId}:${attempt}`,
+        title: 'Transferencia',
+      },
+      {
+        id: `${SALE_CANCEL}:dest_credit:${saleId}:${attempt}`,
+        title: 'Saldo a favor',
       },
     ],
     prompt,

@@ -45,7 +45,7 @@ function serviceKey(): string {
   return readFileSync(file, 'utf8').trim();
 }
 
-function headers(): Record<string, string> {
+export function headers(): Record<string, string> {
   const out: Record<string, string> = {
     Authorization: `Bearer ${serviceKey()}`,
   };
@@ -61,6 +61,8 @@ export interface HistoryRow {
   totalCents: number;
   cancellable?: boolean;
   cancelBlockReason?: string | null;
+  /** T19i: the payments (STORE_CREDIT for store credit applied). */
+  payments?: Array<{ method: string; amountCents: number }>;
   /** T19e (backend T2): the open CANCELLATION request. */
   pendingCancellation?: {
     requestId: string;

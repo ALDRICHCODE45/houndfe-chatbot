@@ -105,6 +105,10 @@ export const CreateCheckoutInputSchema = z
           .min(1),
         expectedTotalCents: cents,
         shipping: shipping.optional(),
+        /** natural-language T19i (sale-cancel contract T4 §8.2): store
+         *  credit applied to this sale (≤ balance, ≤ total). Sent only when
+         *  present (it joins the idempotency hash only then). */
+        storeCreditCents: z.number().int().min(1).max(2147483647).optional(),
       })
       .strict(),
   })
@@ -137,6 +141,10 @@ const saleBase = {
   paidCents: cents,
   debtCents: cents,
   confirmedAt: instant.nullable(),
+  // natural-language T19i (contract T4-7): only when `storeCreditCents` was
+  // sent — what was applied and the balance after.
+  storeCreditAppliedCents: cents.optional(),
+  storeCreditBalanceCents: cents.optional(),
 };
 /** Quote-backed delivery: merchandise subtotal plus the shipping charge. */
 const deliverySale = z
@@ -460,4 +468,50 @@ export function backorderCheckoutFailure(
     default:
       return { code, status };
   }
+}
+
+// ------------------------------------------------------- store credit (T19i)
+
+/**
+ * natural-language T19i (sale-cancel contract T4 §8.2, T4-7): the store
+ * credit refusals of a checkout (nothing was written). The detail is read
+ * from the root or `details`; `null` when absent or malformed.
+ */
+export type StoreCreditCheckoutFailure =
+  | { code: 'STORE_CREDIT_INSUFFICIENT'; availableCents: number | null }
+  | { code: 'STORE_CREDIT_EXCEEDS_TOTAL'; totalCents: number | null };
+
+export function storeCreditCheckoutFailure(
+  error: unknown,
+): StoreCreditCheckoutFailure | null {
+  if (!(error instanceof ChatbotApiError)) return null;
+  const code = error.errorCode;
+  if (
+    code !== 'STORE_CREDIT_INSUFFICIENT' &&
+    code !== 'STORE_CREDIT_EXCEEDS_TOTAL'
+  )
+    return null;
+  const body = error.responseBody;
+  const read = (key: string): number | null => {
+    const sources = [
+      body,
+      typeof body === 'object' && body !== null
+        ? (body as { details?: unknown }).details
+        : undefined,
+    ];
+    for (const source of sources) {
+      if (typeof source !== 'object' || source === null) continue;
+      const value = (source as Record<string, unknown>)[key];
+      if (
+        typeof value === 'number' &&
+        Number.isSafeInteger(value) &&
+        value >= 0
+      )
+        return value;
+    }
+    return null;
+  };
+  return code === 'STORE_CREDIT_INSUFFICIENT'
+    ? { code, availableCents: read('availableCents') }
+    : { code, totalCents: read('totalCents') };
 }

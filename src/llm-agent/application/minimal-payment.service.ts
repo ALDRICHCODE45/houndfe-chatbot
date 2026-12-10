@@ -337,7 +337,7 @@ export class MinimalPaymentService {
     if (sale === undefined || !(await this.showsPayInStore(senderId, sale)))
       return null;
     return {
-      reply: pickupPaymentChoiceReply(sale.folio, sale.totalCents),
+      reply: pickupPaymentChoiceReply(sale.folio, amountDueCents(sale)),
       interactive: paymentMethodButtons(
         sale.saleId,
         MINIMAL_PAYMENT_BUTTONS_PROMPT,
@@ -661,14 +661,22 @@ export class MinimalPaymentService {
 const orderLabel = (sale: PlacedSale) =>
   sale.folio === null ? 'sin folio' : `con folio ${sale.folio}`;
 
+/** natural-language T19i: what is left to pay after the store credit. */
+function amountDueCents(sale: PlacedSale): number {
+  return Math.max(0, sale.totalCents - (sale.storeCreditCents ?? 0));
+}
+
 function paymentLead(sale: PlacedSale): string {
-  return `Pedido ${orderLabel(sale)}. Total a pagar: ${money(sale.totalCents)}.`;
+  // T19i: with store credit applied, what is left to pay (and why).
+  return sale.storeCreditCents !== undefined && sale.storeCreditCents > 0
+    ? `Pedido ${orderLabel(sale)}. Resta por pagar: ${money(amountDueCents(sale))} (ya se aplicaron ${money(sale.storeCreditCents)} de su saldo a favor).`
+    : `Pedido ${orderLabel(sale)}. Total a pagar: ${money(sale.totalCents)}.`;
 }
 
 function pendingQuestion(sale: PlacedSale): string {
   return (
     `El cliente quiere pagar por transferencia el pedido ${orderLabel(sale)} ` +
-    `(total ${money(sale.totalCents)}) y no pude obtener los datos bancarios; ` +
+    `(${sale.storeCreditCents ? 'resta' : 'total'} ${money(amountDueCents(sale))}) y no pude obtener los datos bancarios; ` +
     'necesita que el equipo se los comparta.'
   );
 }

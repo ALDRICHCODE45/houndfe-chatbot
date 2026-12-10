@@ -69,6 +69,8 @@ const snapshot = z.strictObject({
   items: z.array(line).min(1).max(100),
   totalCents: cents,
   shipping: shipping.optional(),
+  // natural-language T19i: absent on summaries without store credit.
+  storeCreditCents: z.number().int().positive().optional(),
 });
 const payloadSchema = z.strictObject({
   reference: z.uuid(),

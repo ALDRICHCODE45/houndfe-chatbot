@@ -9,6 +9,7 @@
  * presented snapshot; the coordinator must recompute a fresh snapshot and
  * require `sameMinimalOrder` before creating the sale.
  */
+import { storeCreditSummaryLines } from './store-credit';
 import { randomUUID } from 'node:crypto';
 import { toMexicanState } from './mexican-state';
 import type { MinimalCheckoutDraft } from '../../conversation/domain/minimal-checkout-draft';
@@ -142,6 +143,12 @@ export interface MinimalOrderSnapshot {
   readonly items: readonly MinimalOrderLine[];
   readonly totalCents: number;
   readonly shipping?: MinimalOrderShipping;
+  /**
+   * natural-language T19i (sale-cancel contract T4 §8.2): store credit the
+   * customer chose to apply (= min(balance, products + shipping)); sent as
+   * `sale.storeCreditCents`. Absent: none (today's order content).
+   */
+  readonly storeCreditCents?: number;
 }
 
 export type MinimalOrderEligibility =
@@ -288,7 +295,24 @@ function canonicalize(snapshot: MinimalOrderSnapshot): string {
                 ]),
           ]
         : [snapshot.shipping.mode],
+    // T19i: only when present, so orders without credit are unchanged.
+    ...(snapshot.storeCreditCents === undefined
+      ? []
+      : [['storeCreditCents', snapshot.storeCreditCents]]),
   ]);
+}
+
+/** T19i: products + the customer's shipping charge (what the credit may
+ *  cover at most). */
+export function minimalOrderPayableCents(
+  snapshot: Pick<MinimalOrderSnapshot, 'totalCents' | 'shipping'>,
+): number {
+  return (
+    snapshot.totalCents +
+    (snapshot.shipping !== undefined && 'quoteId' in snapshot.shipping
+      ? snapshot.shipping.customerChargeCents
+      : 0)
+  );
 }
 
 /** True only when both snapshots carry identical order content. */
@@ -571,6 +595,13 @@ export function renderMinimalOrderSummary(
           '',
         ]),
     ...shippingLines(snapshot),
+    // T19i: the store credit applied and what is left to pay.
+    ...((snapshot.storeCreditCents ?? 0) > 0
+      ? storeCreditSummaryLines(
+          snapshot.storeCreditCents ?? 0,
+          minimalOrderPayableCents(snapshot),
+        )
+      : []),
     '',
     MINIMAL_ORDER_SUMMARY_CLOSING,
   ].join('\n');

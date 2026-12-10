@@ -1,0 +1,66 @@
+import { Logger } from '@nestjs/common';
+import { ChatbotApiError } from '../../chatbot-api/domain/errors';
+import { CustomerStateReader } from './customer-state.reader';
+
+/**
+ * natural-language T19i (S23): with the by-phone port wired (flag on) the
+ * snapshot carries the store credit balance; without it nothing changes.
+ */
+const SENDER = '5215550001111';
+const customer = (extra: Record<string, unknown>) => ({
+  found: true,
+  customer: {
+    customerId: 'c1',
+    firstName: 'Ana',
+    lastName: null,
+    phoneCountryCode: '52',
+    phone: '5550001111',
+    preferredPaymentMethod: null,
+    address: null,
+    ...extra,
+  },
+});
+
+describe('CustomerStateReader store credit (T19i)', () => {
+  beforeEach(() =>
+    jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined),
+  );
+  afterEach(() => jest.restoreAllMocks());
+
+  it('reads the balance by phone (52 + 10 digits)', async () => {
+    const getCustomerByPhone = jest
+      .fn()
+      .mockResolvedValue(customer({ storeCreditBalanceCents: 45900 }));
+    const state = await new CustomerStateReader({
+      customers: { getCustomerByPhone },
+    }).read(SENDER);
+    expect(getCustomerByPhone).toHaveBeenCalledWith('52', '5550001111');
+    expect(state.storeCreditBalanceCents).toBe(45900);
+  });
+
+  it('a customer not found has no balance (0); an older backend (no key) is unknown (null); a failed read is null', async () => {
+    const read = (value: unknown) =>
+      new CustomerStateReader({
+        customers: {
+          getCustomerByPhone: jest.fn(() =>
+            value instanceof Error
+              ? Promise.reject(value)
+              : Promise.resolve(value as never),
+          ),
+        },
+      }).read(SENDER);
+    expect(
+      (await read({ found: false, customer: null })).storeCreditBalanceCents,
+    ).toBe(0);
+    expect((await read(customer({}))).storeCreditBalanceCents).toBeNull();
+    expect(
+      (await read(new ChatbotApiError('x', 503, {}, null)))
+        .storeCreditBalanceCents,
+    ).toBeNull();
+  });
+
+  it('not wired (flag off): no balance key at all (snapshot unchanged)', async () => {
+    const state = await new CustomerStateReader({}).read(SENDER);
+    expect(state).not.toHaveProperty('storeCreditBalanceCents');
+  });
+});

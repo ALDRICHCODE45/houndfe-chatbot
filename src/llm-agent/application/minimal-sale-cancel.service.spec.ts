@@ -1149,11 +1149,16 @@ describe('refund account capture (T19f)', () => {
     const w = world([order(PAID)]);
     w.api.cancelSale.mockRejectedValueOnce(destinationRequired());
     await w.ask('cancela mi pedido');
-    const asked = await w.say('sí');
+    // T19i: the destination choice first; [Transferencia] → the account.
+    await w.say('sí');
+    const asked = await w.say(
+      'Transferencia',
+      `sale_cancel:dest_bank:${SALE}:attempt1`,
+    );
     return { w, asked };
   }
 
-  it('422 REFUND_DESTINATION_REQUIRED asks for the account (no team request, nothing cancelled)', async () => {
+  it('422 REFUND_DESTINATION_REQUIRED → [Transferencia] asks for the account (no team request, nothing cancelled)', async () => {
     const { w, asked } = await toAccountQuestion();
     expect(replyOf(asked)).toBe(ASK);
     expect(asked).not.toHaveProperty('canceledSaleId');

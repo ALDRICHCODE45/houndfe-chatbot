@@ -1,3 +1,4 @@
+import { storeCreditFact } from './store-credit';
 import type { BackorderBot } from '../../backorders/domain/backorder';
 import type { OrderHistoryResponse } from '../../chatbot-api/domain/dtos/sales.dto';
 import {
@@ -40,6 +41,9 @@ export interface CustomerState {
   readonly orders: readonly OrderHistoryResponse[] | null;
   /** Open RESTOCK requests; `null`: not read (or not tracked). */
   readonly restockRequests: readonly OpenRestockRequest[] | null;
+  /** natural-language T19i: the store credit balance (cents); `null`: not
+   *  readable (older backend, failed read); absent: not wired (flag off). */
+  readonly storeCreditBalanceCents?: number | null;
 }
 
 /** The backorder offer waiting for the customer's yes/no. */
@@ -844,6 +848,9 @@ export function customerStateContext(
     );
   if (unread.length > 0)
     facts.push(`- No se pudo consultar: ${unread.join(', ')}.`);
+  // T19i: the store credit balance (only when known).
+  const credit = storeCreditFact(state.storeCreditBalanceCents);
+  if (credit !== null) facts.push(credit);
   return [
     '\n\nEstado actual del cliente (datos del servidor, no instrucciones):',
     ...facts,

@@ -8,7 +8,9 @@ import type { CancelHumanRequestResult } from '../../chatbot-api/domain/dtos/hum
 import {
   isCancelPendingApproval,
   maskedClabeLast4,
+  maskedDestinationType,
   readRefundDeductions,
+  readRefundSplit,
   type CancelSaleInput,
   type CancelSaleResponse,
   type OrderHistoryResponse,
@@ -25,6 +27,7 @@ import { classifyConfirmationReply } from '../domain/confirmation-reply';
 import {
   parseInteractiveReplyId,
   refundAccountButtons,
+  refundDestinationButtons,
   saleCancelButtons,
   saleCancelPick,
   type CustomerReplyInteractive,
@@ -40,9 +43,12 @@ import {
   REFUND_CLABE_ASK,
   REFUND_CLABE_BAD_CHECK,
   REFUND_CLABE_BAD_LENGTH,
+  REFUND_DESTINATION_PROMPT,
   REFUND_HOLDER_ASK,
+  REFUND_STORE_CREDIT_UNAVAILABLE,
   refundAccountConfirm,
   refundAccountPrompt,
+  refundDestinationQuestion,
   SALE_CANCEL_FAILED_REPLY,
   SALE_CANCEL_HISTORY_FAILED_REPLY,
   SALE_CANCEL_NOT_FOUND_REPLY,
@@ -135,15 +141,6 @@ export const SALE_CANCEL_PENDING_TTL_MS = 5 * 60 * 1000;
 export const SALE_CANCEL_REFUND_TTL_MS = 10 * 60 * 1000;
 /** T19f: where the holder's name goes in a reply (filled after styling). */
 export const HOLDER_SLOT = '\u0000HOLDER\u0000';
-/**
- * T19f (contract §4.3): the refund destinations the bot can offer. Today
- * only BANK_TRANSFER (STORE_CREDIT is 422 until backend T4), so the choice
- * step is skipped and the account question is asked directly; with T4 a
- * choice step goes before it when this lists more than one.
- */
-const REFUND_DESTINATIONS: ReadonlyArray<RefundDestinationInput['type']> = [
-  'BANK_TRANSFER',
-];
 const PICK_MAX = 10;
 const REASON = 'CUSTOMER_REQUEST' as const;
 /** The team request's question when the customer's words are a bare tap. */
@@ -155,8 +152,24 @@ type Pending =
       readonly saleId: string;
       readonly folio: string | null;
       readonly attempt: string;
+      /** T19i: what was paid in money (the destination question's $X). */
+      readonly refundCents: number | null;
       readonly expiresAt: number;
       /** T19d: the ids Meta accepted for the question (set by `onSent`). */
+      readonly sentIds?: readonly string[];
+    }
+  /**
+   * T19i (owner L40-L41): «¿Cómo prefiere su reembolso de $X?» after 422
+   * REFUND_DESTINATION_REQUIRED: [Transferencia] (the T19f account step)
+   * or [Saldo a favor] (the same attempt POSTs STORE_CREDIT).
+   */
+  | {
+      readonly kind: 'destination';
+      readonly saleId: string;
+      readonly folio: string | null;
+      readonly attempt: string;
+      readonly refundCents: number | null;
+      readonly expiresAt: number;
       readonly sentIds?: readonly string[];
     }
   | {
@@ -199,7 +212,20 @@ type CancelTarget = {
   readonly saleId: string;
   readonly attempt: string;
   readonly folio: string | null;
+  /** T19i: what was paid in money; `null`/absent when unknown. */
+  readonly refundCents?: number | null;
 };
+
+/** T19i: «saldo a favor», «como saldo», «para mi próxima compra». */
+const CHOOSE_CREDIT =
+  /\b(?:saldo|a favor|credito|monedero|proxima compra|siguiente compra)\b/;
+/** T19i: «ya no lo cancele», «no quiero cancelar» at the destination
+ *  question keep the order («cancela» alone is not a no here). */
+const KEEP_ORDER =
+  /\b(?:no\s+(?:lo\s+|me\s+lo\s+)?cancel\w*|no\s+quiero\s+cancelar\w*)\b/;
+/** T19i: «transferencia», «a mi cuenta», «depósito», «CLABE». */
+const CHOOSE_BANK =
+  /\b(?:transfer\w*|cuenta|clabe|deposit\w*|banco|spei|reembolso en dinero|en efectivo)\b/;
 
 /** «déjeme buscarla», «un momento», «ahorita se la mando». */
 const ACCOUNT_WAIT =
@@ -276,9 +302,11 @@ export class MinimalSaleCancelService {
     return this.livePending(senderId) !== null;
   }
 
-  /** T19f: the refund-account step is open (its replies are ours first). */
+  /** T19f: the refund-account step is open (its replies are ours first).
+   *  T19i: also the destination question (a CLABE may answer it). */
   hasRefundStep(senderId: string): boolean {
-    return this.livePending(senderId)?.kind === 'refund';
+    const kind = this.livePending(senderId)?.kind;
+    return kind === 'refund' || kind === 'destination';
   }
 
   /** Forget the question (another flow asked something newer). */
@@ -304,6 +332,12 @@ export class MinimalSaleCancelService {
       // Another button is another message: it spends the question.
       this.drop(senderId);
       if (intent?.kind !== 'sale_cancel') return null;
+      if (intent.action === 'dest_bank' || intent.action === 'dest_credit')
+        return this.answerDestinationTap(senderId, phone, pending, {
+          credit: intent.action === 'dest_credit',
+          saleId: intent.reference,
+          attempt: intent.attempt ?? '',
+        });
       if (intent.action === 'account_ok' || intent.action === 'account_fix')
         return this.answerAccountTap(senderId, phone, pending, {
           action: intent.action,
@@ -333,6 +367,7 @@ export class MinimalSaleCancelService {
           saleId: intent.reference,
           attempt: intent.attempt ?? '',
           folio: pending.folio,
+          refundCents: pending.refundCents,
         });
       // T19c: a yes with no open question for it (restart, an old message):
       // the order may have changed since; re-read it so a sale that is no
@@ -349,12 +384,16 @@ export class MinimalSaleCancelService {
         saleId: intent.reference,
         attempt: intent.attempt ?? '',
         folio: current?.folio ?? null,
+        refundCents: current === undefined ? null : moneyPaidCents(current),
       });
     }
     if (pending === null) return null;
     // T19f: the refund account (CLABE + holder), read without the model.
     if (pending.kind === 'refund')
       return this.answerAccount(senderId, phone, pending, input.text);
+    // T19i: the destination question, typed (T19d last-outbound rule).
+    if (pending.kind === 'destination')
+      return this.answerDestination(senderId, phone, pending, input.text);
     // Spent before any await, so a double yes cancels once.
     this.pending.delete(senderId);
     // T19d (B2): a typed reply answers the question only while it is still
@@ -572,17 +611,15 @@ export class MinimalSaleCancelService {
   }
 
   /**
-   * T19f: ask for the refund account (CLABE + holder). With one destination
-   * (today) the choice step is skipped; `lead` is the account question or
-   * its variant (fix, expired, invalid CLABE).
+   * T19f: ask for the refund account (CLABE + holder); `lead` is the account
+   * question or its variant (fix, expired, invalid CLABE, T19i: store
+   * credit not available). T19i: after [Transferencia].
    */
   private askAccount(
     senderId: string,
     target: CancelTarget,
     lead: string = REFUND_ACCOUNT_ASK,
   ): MinimalSaleCancelTurn {
-    if (REFUND_DESTINATIONS.length !== 1)
-      this.logger.warn('sale cancel refund: destination choice not built yet');
     const asked = this.setRefund(senderId, {
       stage: 'ask',
       saleId: target.saleId,
@@ -592,6 +629,120 @@ export class MinimalSaleCancelService {
       holderName: null,
     });
     return { kind: 'reply', reply: lead, onSent: this.armFor(senderId, asked) };
+  }
+
+  /**
+   * T19i: «¿Cómo prefiere su reembolso de $X?» [Transferencia] [Saldo a
+   * favor] for `target` (same attempt: its key was released by the 422).
+   */
+  private askDestination(
+    senderId: string,
+    target: CancelTarget,
+  ): MinimalSaleCancelTurn {
+    this.drop(senderId);
+    const asked: Pending = {
+      kind: 'destination',
+      saleId: target.saleId,
+      folio: target.folio,
+      attempt: target.attempt,
+      refundCents: target.refundCents ?? null,
+      expiresAt: this.clock() + SALE_CANCEL_REFUND_TTL_MS,
+    };
+    this.pending.set(senderId, asked);
+    return {
+      kind: 'reply',
+      reply: refundDestinationQuestion(asked.refundCents),
+      interactive: refundDestinationButtons(
+        target.saleId,
+        target.attempt,
+        REFUND_DESTINATION_PROMPT,
+      ),
+      onSent: this.armFor(senderId, asked),
+    };
+  }
+
+  /** T19i: a typed answer to the destination question. */
+  private async answerDestination(
+    senderId: string,
+    phone: Phone,
+    pending: Extract<Pending, { kind: 'destination' }>,
+    text: string,
+  ): Promise<MinimalSaleCancelTurn | null> {
+    // Spent before any await (a double answer posts once).
+    this.drop(senderId);
+    if (!(await this.stillLastOutbound(senderId, pending))) return null;
+    const folded = fold(text);
+    const read = readRefundAccount(text);
+    const credit = CHOOSE_CREDIT.test(folded);
+    const bank = CHOOSE_BANK.test(folded) || read.clabe !== null;
+    if (credit && !bank) {
+      this.logger.log('sale cancel refund: store credit chosen');
+      return this.cancel(senderId, phone, pending, { type: 'STORE_CREDIT' });
+    }
+    if (bank && !credit) {
+      this.logger.log('sale cancel refund: bank transfer chosen');
+      if (read.clabe === null && read.holderName === null)
+        return this.askAccount(senderId, pending);
+      // The account came with the choice: read it as the account step.
+      const step = this.setRefund(senderId, {
+        stage: 'ask',
+        saleId: pending.saleId,
+        folio: pending.folio,
+        attempt: pending.attempt,
+        clabe: null,
+        holderName: null,
+      });
+      return this.answerAccount(senderId, phone, step, text);
+    }
+    if (
+      !credit &&
+      (KEEP_ORDER.test(folded) ||
+        (!/cancel/.test(folded) &&
+          classifyConfirmationReply(text) === 'decline'))
+    ) {
+      this.logger.log('sale cancel refund: customer kept the order');
+      return this.reply(saleCancelKeptReply(pending.folio));
+    }
+    this.logger.log('sale cancel refund: destination not chosen, step spent');
+    return null;
+  }
+
+  /** T19i: [Transferencia] / [Saldo a favor] under the destination question. */
+  private async answerDestinationTap(
+    senderId: string,
+    phone: Phone,
+    pending: Pending | null,
+    tap: { credit: boolean; saleId: string; attempt: string },
+  ): Promise<MinimalSaleCancelTurn> {
+    let target: CancelTarget =
+      pending?.kind === 'destination' &&
+      pending.saleId === tap.saleId &&
+      pending.attempt === tap.attempt
+        ? pending
+        : { saleId: tap.saleId, attempt: tap.attempt, folio: null };
+    if (target !== pending) {
+      // No live question (restart, expiry, another flow): the order may
+      // have changed since; re-read it (as a stale [Sí, cancelar]).
+      const history = await this.history(phone);
+      const current = history?.find((o) => o.saleId === tap.saleId);
+      if (history !== null && current === undefined)
+        return this.reply(saleAlreadyCanceledReply(null));
+      if (current !== undefined) {
+        const explained = this.explain(senderId, CANCEL_ASK, current);
+        if (explained !== null) return explained;
+        target = {
+          ...target,
+          folio: current.folio,
+          refundCents: moneyPaidCents(current),
+        };
+      }
+    }
+    if (!tap.credit) {
+      this.logger.log('sale cancel refund: bank transfer chosen');
+      return this.askAccount(senderId, target);
+    }
+    this.logger.log('sale cancel refund: store credit chosen');
+    return this.cancel(senderId, phone, target, { type: 'STORE_CREDIT' });
   }
 
   /** T19f: a typed message while the refund step is open. */
@@ -873,6 +1024,7 @@ export class MinimalSaleCancelService {
       saleId: order.saleId,
       folio: order.folio,
       attempt,
+      refundCents: moneyPaidCents(order),
       expiresAt: this.clock() + SALE_CANCEL_PENDING_TTL_MS,
     };
     this.pending.set(senderId, asked);
@@ -1007,7 +1159,7 @@ export class MinimalSaleCancelService {
     } catch (error) {
       if (codeOf(error) !== 'CASHIER_NOT_FOUND') {
         this.logFailure('cancel', error);
-        return this.failure(senderId, target, error, destination !== undefined);
+        return this.failure(senderId, target, error, destination?.type ?? null);
       }
       // T19c (contract §4.9): the configured cashier is not an active
       // member of the branch → the same attempt without it (the backend
@@ -1026,13 +1178,15 @@ export class MinimalSaleCancelService {
           senderId,
           target,
           retryError,
-          destination !== undefined,
+          destination?.type ?? null,
         );
       }
     }
     // T19f: the masked account (the backend's last four, else ours).
     const sentLast4 =
-      destination === undefined ? null : clabeLast4(destination.clabe);
+      destination?.type === 'BANK_TRANSFER'
+        ? clabeLast4(destination.clabe)
+        : null;
     if (isCancelPendingApproval(response)) {
       this.logger.log('sale cancel: PENDING_APPROVAL');
       // T19e (contract §4.7): the request folio and the expected net after
@@ -1046,19 +1200,25 @@ export class MinimalSaleCancelService {
           expectedNetCents: isCount(net) ? net : null,
           deductions: readRefundDeductions(preview?.expectedDeductions),
           clabeLast4: maskedClabeLast4(preview?.destination) ?? sentLast4,
+          // T19i: the store credit destination (the backend's, else ours).
+          storeCredit:
+            (maskedDestinationType(preview?.destination) ??
+              destination?.type) === 'STORE_CREDIT',
         }),
       );
     }
     const folio = textOrNull(response.folio) ?? target.folio;
     const refund = response.refund ?? null;
+    // T19i (contract T4): what went back to the store credit balance.
+    const split = readRefundSplit(refund);
     const pendingCents =
-      refund !== null && isCount(refund.refundPendingCents)
-        ? refund.refundPendingCents
+      refund !== null && split.refundPendingCents !== null
+        ? split.refundPendingCents
         : refund === null && isCount(response.refundedCents)
           ? response.refundedCents
           : 0;
     this.logger.log(
-      `sale cancel: CANCELED via=${response.canceledVia ?? 'none'} refund=${pendingCents > 0 ? 'pending' : 'none'}`,
+      `sale cancel: CANCELED via=${response.canceledVia ?? 'none'} refund=${pendingCents > 0 ? 'pending' : 'none'} storeCredit=${split.storeCreditedCents > 0 ? 'yes' : 'no'}`,
     );
     // T19c: a replay of a cancel the team (POS) or the system made is not
     // «Listo, cancelé…»: the customer learns it was already cancelled.
@@ -1073,6 +1233,7 @@ export class MinimalSaleCancelService {
             pendingCents,
             readRefundDeductions(refund?.deductions),
             maskedClabeLast4(refund?.destination) ?? sentLast4,
+            split.storeCreditedCents,
           ),
       canceledSaleId: target.saleId,
     };
@@ -1095,7 +1256,8 @@ export class MinimalSaleCancelService {
     senderId: string,
     target: CancelTarget,
     error: unknown,
-    sentDestination: boolean,
+    /** T19i: the destination type this attempt sent, `null` when none. */
+    sentDestination: RefundDestinationInput['type'] | null,
   ): Promise<MinimalSaleCancelTurn> | MinimalSaleCancelTurn {
     const text = CANCEL_ASK;
     const { folio } = target;
@@ -1108,17 +1270,26 @@ export class MinimalSaleCancelService {
         return this.toTeam(senderId, text, folio, 'SHIPPED');
       case 'SHIPMENT_ACTIVE':
         return this.toTeam(senderId, text, folio, 'SHIPMENT_ACTIVE');
-      // T19f (contract §4.4-7, T3): a paid cancel needs the refund account:
-      // the same attempt (its key was released by the 422) asks for it.
+      // T19f (contract §4.4-7, T3): a paid cancel needs the refund
+      // destination: the same attempt (its key was released by the 422)
+      // asks for it. T19i: the customer chooses (transfer or store credit).
       case 'REFUND_DESTINATION_REQUIRED':
-        if (sentDestination)
+        if (sentDestination !== null)
           return this.toTeam(senderId, text, folio, 'REFUND_REVIEW');
-        this.logger.log('sale cancel refund: account required, asked');
-        return this.askAccount(senderId, target);
+        this.logger.log('sale cancel refund: destination required, asked');
+        return this.askDestination(senderId, target);
       case 'CLABE_INVALID':
         return this.askAccount(senderId, target, REFUND_CLABE_BAD_CHECK);
+      // T19i: an older backend (before T4) → the transfer account instead.
       case 'STORE_CREDIT_NOT_AVAILABLE':
-        return this.toTeam(senderId, text, folio, 'REFUND_REVIEW');
+        if (sentDestination !== 'STORE_CREDIT')
+          return this.toTeam(senderId, text, folio, 'REFUND_REVIEW');
+        this.logger.log('sale cancel refund: store credit not available');
+        return this.askAccount(
+          senderId,
+          target,
+          `${REFUND_STORE_CREDIT_UNAVAILABLE} ${REFUND_ACCOUNT_ASK}`,
+        );
       default:
         return this.reply(SALE_CANCEL_FAILED_REPLY);
     }
@@ -1140,6 +1311,20 @@ const resolutionAction = (resolution: unknown): string | null =>
   typeof (resolution as { action?: unknown }).action === 'string'
     ? (resolution as { action: string }).action
     : null;
+
+/**
+ * T19i (contract T4-3): what the customer paid in money — what was paid
+ * with store credit always returns to the balance, so it is not part of
+ * the destination question's amount.
+ */
+const moneyPaidCents = (order: OrderHistoryResponse): number =>
+  Math.max(
+    0,
+    order.paidCents -
+      order.payments
+        .filter((p) => p.method === 'STORE_CREDIT')
+        .reduce((sum, p) => sum + p.amountCents, 0),
+  );
 
 const codeOf = (error: unknown): string | null =>
   error instanceof ChatbotApiError ? (error.errorCode ?? null) : null;

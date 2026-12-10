@@ -28,11 +28,18 @@ const mask = (text: string): string =>
     .replace(/\s+/g, ' ')
     .trim();
 
-function staffEnv(): NodeJS.ProcessEnv {
-  return {
+/**
+ * The staff CLI's environment: the sim's backend URL, and WITHOUT the sim's
+ * DATABASE_URL (the chatbot DB): the CLI uses the backend's own DB (L70;
+ * a DB-backed command such as remind-cancellation must never get ours).
+ */
+export function staffEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {
     ...process.env,
     CHATBOT_SIM_API_URL: process.env.CHATBOT_API_BASE_URL ?? '',
   };
+  delete env.DATABASE_URL;
+  return env;
 }
 
 /** One staff CLI command; its stdout (unmasked: the caller masks). */
@@ -291,14 +298,29 @@ export const TEST_HOLDER = 'Carla Prueba Sim';
 export const ACCOUNT_ASK =
   '/Para el reembolso necesito una cuenta: (mándeme|mándame) la CLABE \\(18 dígitos\\) y el nombre del titular\\./';
 
+/** T19i: «¿Cómo prefiere su reembolso de $459.00?» (paid in money). */
+export const REFUND_CHOICE =
+  '/¿Cómo (prefiere su|prefieres tu) reembolso de \\$459\\.00\\?/';
+
+/** T19i: the destination choice after [Sí, cancelar] on a paid order. */
+export const REFUND_CHOICE_STEP: Step = {
+  expect: {
+    regex: REFUND_CHOICE,
+    buttons: ['Transferencia', 'Saldo a favor'],
+  },
+};
+
 /**
  * T19f: the refund-account steps after [Sí, cancelar] on a paid order (the
  * backend T3 answers 422 REFUND_DESTINATION_REQUIRED to the first POST): an
  * invalid CLABE is refused locally, the valid one is read back masked and
- * [Sí, es correcta] POSTs it.
+ * [Sí, es correcta] POSTs it. T19i: the destination choice comes first and
+ * [Transferencia] leads to the account question.
  */
 export function giveRefundAccount(): Step[] {
   return [
+    REFUND_CHOICE_STEP,
+    { tap: 'Transferencia' },
     { expect: { regex: ACCOUNT_ASK } },
     { send: TEST_CLABE_BAD_CHECK },
     {

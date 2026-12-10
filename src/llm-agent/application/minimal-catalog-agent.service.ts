@@ -108,6 +108,7 @@ import {
   cartClearButtons,
   partialStockButtons,
   orderConfirmationButtons,
+  storeCreditButtons,
   ORDER_BUTTONS_PROMPT,
   INTERACTIVE_LIMITS,
   orderPayPick,
@@ -188,6 +189,14 @@ import {
   redactAccountNumbers,
 } from '../domain/refund-account';
 import { hasCancellationInReview } from '../domain/customer-state';
+import {
+  STORE_CREDIT_BALANCE_FAILED_REPLY,
+  STORE_CREDIT_OFFER_MARK,
+  STORE_CREDIT_OFFER_PROMPT,
+  isStoreCreditBalanceQuestion,
+  storeCreditBalanceReply,
+} from '../domain/store-credit';
+import { storeCreditBalanceOf } from '../../chatbot-api/domain/dtos/customers.dto';
 import {
   classifySaleCancelWithdraw,
   classifySaleCancelRequest,
@@ -2429,6 +2438,12 @@ export class MinimalCatalogAgentService
         const answered = await this.answerSaleCancelWithdraw(input);
         if (answered !== null) return answered;
       }
+      // natural-language T19i (S23): «¿tengo saldo a favor?» / «¿cuánto
+      // saldo tengo?» → the store credit balance (by phone), no model.
+      if (this.saleCancelOn && input.interactiveReplyId === undefined) {
+        const answered = await this.answerStoreCreditBalance(input);
+        if (answered !== null) return answered;
+      }
       // Restock backorder S1: the reply right after the estimate's offer
       // answers it first (a tap, or a bare yes / no), without the model.
       if (this.backorder !== undefined) {
@@ -3333,6 +3348,46 @@ export class MinimalCatalogAgentService
         // natural-language T19b: reached only with CHATBOT_API_CANCEL_V2 off
         // (or the service failed): nothing is cancelled.
         return answer({ reply: STALE_BUTTON_FALLBACK });
+      case 'store_credit': {
+        // natural-language T19i: [Sí, usar saldo] / [No] under the checkout
+        // offer → the summary (with or without the credit) for a fresh SÍ.
+        if (!this.orderAvailable())
+          return answer({ reply: STALE_BUTTON_FALLBACK });
+        let summary: MinimalCheckoutReply;
+        try {
+          summary = await this.order!.answerStoreCredit(
+            senderId,
+            intent.action === 'yes',
+            intent.reference,
+            input.inboundEvent,
+          );
+        } catch {
+          return answer({ reply: STALE_BUTTON_FALLBACK });
+        }
+        const reply = applyCustomerStyle(summary.reply, style);
+        this.recordTurn(
+          senderId,
+          [
+            { role: 'user', content: input.text },
+            { role: 'assistant', content: reply },
+          ],
+          [],
+        );
+        return {
+          decision: this.decision({
+            reply,
+            ...(summary.onSent === undefined ? {} : { onSent: summary.onSent }),
+            ...(summary.interactive === undefined
+              ? {}
+              : {
+                  interactive: styleInteractivePrompt(
+                    summary.interactive,
+                    style,
+                  ),
+                }),
+          }),
+        };
+      }
       case 'pet_pick':
         return { decision: await this.answerPetChoiceTap(input, intent.ref) };
       case 'pick': {
@@ -4447,6 +4502,52 @@ export class MinimalCatalogAgentService
     return this.presentSaleCancelTurn(input, turn);
   }
 
+  /**
+   * natural-language T19i (S23): a question about the store credit balance
+   * → «Tiene $X de saldo a favor.» / «No tiene saldo a favor por ahora.»
+   * from the by-phone lookup. `null`: not that question, or an older
+   * backend without the balance (the model keeps the turn). Never throws.
+   */
+  private async answerStoreCreditBalance(input: {
+    senderId: string;
+    text: string;
+  }): Promise<MinimalCatalogAgentDecision | null> {
+    if (!isStoreCreditBalanceQuestion(input.text)) return null;
+    const phone = parseMexicanWhatsAppPhone(input.senderId);
+    if (phone === null) return null;
+    let text: string;
+    try {
+      const balance = storeCreditBalanceOf(
+        await this.chatbotApi.getCustomerByPhone(
+          phone.phoneCountryCode,
+          phone.phone,
+        ),
+      );
+      if (balance === null) return null;
+      text = storeCreditBalanceReply(balance);
+    } catch (error) {
+      this.logger.warn(
+        `store credit balance read failed: ${error instanceof ChatbotApiError ? (error.statusCode ?? 'none') : 'none'}`,
+      );
+      text = STORE_CREDIT_BALANCE_FAILED_REPLY;
+    }
+    traceLog(this.logger, 'minimal_catalog store credit balance');
+    this.order?.dismiss(input.senderId);
+    const reply = applyCustomerStyle(
+      text,
+      this.customerStyle(input.senderId, input.text),
+    );
+    this.recordTurn(
+      input.senderId,
+      [
+        { role: 'user', content: input.text },
+        { role: 'assistant', content: reply },
+      ],
+      [],
+    );
+    return this.decision({ reply });
+  }
+
   /** T19e: the withdraw through the service (route and tool). Never throws:
    *  a failure is `'none'` (the turn routes on). */
   private async withdrawSaleCancel(
@@ -5183,7 +5284,15 @@ export class MinimalCatalogAgentService
     const style = this.customerStyle(senderId);
     let interactive: CustomerReplyInteractive | undefined;
     const order = this.order?.offerStatus(senderId) ?? null;
-    if (
+    // natural-language T19i: the store credit offer keeps its buttons on
+    // every path that presents it (some paths carry only text + onSent).
+    const credit = this.order?.storeCreditOfferStatus(senderId) ?? null;
+    if (credit !== null && !credit.armed && presents(STORE_CREDIT_OFFER_MARK)) {
+      interactive = storeCreditButtons(
+        credit.reference,
+        applyCustomerStyle(STORE_CREDIT_OFFER_PROMPT, style),
+      );
+    } else if (
       order !== null &&
       !order.armed &&
       presents(MINIMAL_ORDER_SUMMARY_HEADING)

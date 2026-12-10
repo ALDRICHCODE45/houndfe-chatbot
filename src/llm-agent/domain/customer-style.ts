@@ -721,6 +721,27 @@ const TU_PHRASES: ReadonlyArray<readonly [string, string]> = [
   ],
   ['La cuenta para su reembolso', 'La cuenta para tu reembolso'],
   ['el equipo ya le reembolsó', 'el equipo ya te reembolsó'],
+  // natural-language T19i (S23): store credit (refund choice, balance,
+  // checkout).
+  ['¿Cómo prefiere su reembolso', '¿Cómo prefieres tu reembolso'],
+  ['Elija una opción:', 'Elige una opción:'],
+  ['Le abonamos', 'Te abonamos'],
+  ['Si la aprueban, le abonamos', 'Si la aprueban, te abonamos'],
+  ['Le regresamos', 'Te regresamos'],
+  ['a su saldo a favor', 'a tu saldo a favor'],
+  ['y el equipo le reembolsa', 'y el equipo te reembolsa'],
+  ['el equipo le abonó', 'el equipo te abonó'],
+  [
+    'lo puede usar en su próxima compra.',
+    'lo puedes usar en tu próxima compra.',
+  ],
+  ['No tiene saldo a favor por ahora.', 'No tienes saldo a favor por ahora.'],
+  ['Tiene $', 'Tienes $'],
+  ['de su saldo a favor', 'de tu saldo a favor'],
+  ['con su saldo a favor', 'con tu saldo a favor'],
+  ['No pude revisar su saldo', 'No pude revisar tu saldo'],
+  ['Su saldo a favor cambió', 'Tu saldo a favor cambió'],
+  ['¿Usamos su saldo a favor?', '¿Usamos tu saldo a favor?'],
   // Audit T4: re-select and address-required questions (no command).
   ['o prefiere darme una nueva?', 'o prefieres darme una nueva?'],
   [

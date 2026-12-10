@@ -90,17 +90,52 @@ export function saleCancelPrompt(folio: string | null): string {
     : `¿Cancelo su pedido ${folio}?`;
 }
 
-/** 200 CANCELED: done, plus the refund line when the team owes something. */
+/**
+ * T19i (contract §4.6, T4): the refund sentence of a cancelled sale from its
+ * refund block — only money owed by the team → `saleRefundLine`; only store
+ * credit → «Le abonamos $S como saldo a favor; lo puede usar en su próxima
+ * compra.»; both (a sale paid partly with credit) → «Le regresamos $S a su
+ * saldo a favor y el equipo le reembolsa $P…; le aviso cuando quede.» (the
+ * deductions come off the money part first, T4-3). `''` when nothing.
+ */
+export function refundOutcomeLine(input: {
+  storeCreditedCents: number;
+  refundPendingCents: number;
+  deductions?: readonly RefundDeduction[];
+  clabeLast4?: string | null;
+}): string {
+  const credit = Math.max(0, input.storeCreditedCents);
+  const owed = Math.max(0, input.refundPendingCents);
+  const deductions = input.deductions ?? [];
+  const last4 = input.clabeLast4 ?? null;
+  if (credit === 0)
+    return owed > 0 ? saleRefundLine(owed, deductions, last4) : '';
+  if (owed === 0)
+    return `Le abonamos ${money(credit)} como saldo a favor${deductionNote(deductions, 'applied')}; ${STORE_CREDIT_USE_TAIL}`;
+  return `Le regresamos ${money(credit)} a su saldo a favor y el equipo le reembolsa ${money(owed)}${deductionNote(deductions, 'applied')}${accountPart(last4)}; le aviso cuando quede.`;
+}
+
+/** T19i: how the store credit is used (owner L41: next purchase, never
+ *  expires). */
+export const STORE_CREDIT_USE_TAIL = 'lo puede usar en su próxima compra.';
+
+/** 200 CANCELED: done, plus the refund line when the team owes something
+ *  (T19i: or when part or all of it went back to the store credit). */
 export function saleCanceledReply(
   folio: string | null,
   refundPendingCents: number,
   deductions: readonly RefundDeduction[] = [],
   clabeLast4: string | null = null,
+  storeCreditedCents = 0,
 ): string {
   const done = `Listo, cancelé su pedido${folioPart(folio)}.`;
-  return refundPendingCents > 0
-    ? `${done} ${saleRefundLine(refundPendingCents, deductions, clabeLast4)}`
-    : done;
+  const refund = refundOutcomeLine({
+    storeCreditedCents,
+    refundPendingCents,
+    deductions,
+    clabeLast4,
+  });
+  return refund === '' ? done : `${done} ${refund}`;
 }
 
 /** 202 PENDING_APPROVAL without a folio (legacy sale-flow tool). */
@@ -120,15 +155,19 @@ export function saleCancelPendingReply(input: {
   deductions: readonly RefundDeduction[];
   /** T19f: the masked refund account (last four digits). */
   clabeLast4?: string | null;
+  /** T19i: the destination is the store credit balance. */
+  storeCredit?: boolean;
 }): string {
   const request =
     input.requestFolio === null || input.requestFolio.trim() === ''
       ? ''
       : ` (folio ${input.requestFolio})`;
   const lead = `Su solicitud de cancelación del pedido${folioPart(input.folio)} quedó en revisión con el equipo${request}; le aviso por aquí.`;
-  return input.expectedNetCents !== null && input.expectedNetCents > 0
-    ? `${lead} Si la aprueban, le reembolsamos ${money(input.expectedNetCents)}${deductionNote(input.deductions, 'expected')}${accountPart(input.clabeLast4)}.`
-    : lead;
+  if (input.expectedNetCents === null || input.expectedNetCents <= 0)
+    return lead;
+  return input.storeCredit === true
+    ? `${lead} Si la aprueban, le abonamos ${money(input.expectedNetCents)} como saldo a favor${deductionNote(input.deductions, 'expected')}.`
+    : `${lead} Si la aprueban, le reembolsamos ${money(input.expectedNetCents)}${deductionNote(input.deductions, 'expected')}${accountPart(input.clabeLast4)}.`;
 }
 
 /** T19e feed `sale.cancel_approved`: approved (+ the refund line). */
@@ -137,11 +176,17 @@ export function saleCancelApprovedNotice(
   refundPendingCents: number | null,
   deductions: readonly RefundDeduction[],
   clabeLast4: string | null = null,
+  /** T19i: what went back to the store credit balance. */
+  storeCreditedCents = 0,
 ): string {
   const lead = `El equipo aprobó la cancelación de su pedido${folioPart(folio)}.`;
-  return refundPendingCents !== null && refundPendingCents > 0
-    ? `${lead} ${saleRefundLine(refundPendingCents, deductions, clabeLast4)}`
-    : lead;
+  const refund = refundOutcomeLine({
+    storeCreditedCents,
+    refundPendingCents: refundPendingCents ?? 0,
+    deductions,
+    clabeLast4,
+  });
+  return refund === '' ? lead : `${lead} ${refund}`;
 }
 
 // ------------------------------------------------ T19f: refund account
@@ -152,6 +197,24 @@ export function saleCancelApprovedNotice(
  * only destination is BANK_TRANSFER (CLABE + holder); STORE_CREDIT plugs in
  * as a choice step before this question once the backend offers it (T4).
  */
+/**
+ * T19i (owner L40-L41): «¿Cómo prefiere su reembolso de $X?» with
+ * [Transferencia] [Saldo a favor], asked on 422 REFUND_DESTINATION_REQUIRED.
+ * `$X` is what was paid in money (what was paid with store credit always
+ * returns to the balance); no amount when unknown.
+ */
+export function refundDestinationQuestion(cents: number | null): string {
+  return cents !== null && cents > 0
+    ? `¿Cómo prefiere su reembolso de ${money(cents)}?`
+    : '¿Cómo prefiere su reembolso?';
+}
+/** Short body of the destination buttons (same in usted and tú: the
+ *  styled reply above carries the question). */
+export const REFUND_DESTINATION_PROMPT = 'Elija una opción:';
+/** T19i: STORE_CREDIT_NOT_AVAILABLE (older backend): the CLABE flow. */
+export const REFUND_STORE_CREDIT_UNAVAILABLE =
+  'Por ahora no puedo abonarlo como saldo a favor.';
+
 export const REFUND_ACCOUNT_ASK =
   'Para el reembolso necesito una cuenta: mándeme la CLABE (18 dígitos) y el nombre del titular.';
 /** A valid CLABE arrived without the holder. */
@@ -199,12 +262,17 @@ export function refundSettledNotice(
   folio: string | null,
   amountCents: number,
   clabeLast4: string | null,
+  /** T19i (contract T4-5): the team moved the refund to the store credit
+   *  balance. */
+  toStoreCredit = false,
 ): string {
   const order =
     folio === null || folio.trim() === ''
       ? 'de su pedido'
       : `de su pedido ${bold(folio)}`;
-  return `Listo, el equipo ya le reembolsó ${money(amountCents)} ${order}${accountPart(clabeLast4)}.`;
+  return toStoreCredit
+    ? `Listo, el equipo le abonó ${money(amountCents)} ${order} como saldo a favor; ${STORE_CREDIT_USE_TAIL}`
+    : `Listo, el equipo ya le reembolsó ${money(amountCents)} ${order}${accountPart(clabeLast4)}.`;
 }
 
 /**
@@ -367,11 +435,15 @@ export function teamReasonOf(
 export function saleCanceledByStaffNotice(
   folio: string | null,
   refundPendingCents: number | null,
+  /** T19i: what went back to the store credit balance. */
+  storeCreditedCents = 0,
 ): string {
   const lead = `El equipo canceló su pedido${folioPart(folio)}.`;
-  return refundPendingCents !== null && refundPendingCents > 0
-    ? `${lead} ${saleRefundLine(refundPendingCents)}`
-    : lead;
+  const refund = refundOutcomeLine({
+    storeCreditedCents,
+    refundPendingCents: refundPendingCents ?? 0,
+  });
+  return refund === '' ? lead : `${lead} ${refund}`;
 }
 
 /**

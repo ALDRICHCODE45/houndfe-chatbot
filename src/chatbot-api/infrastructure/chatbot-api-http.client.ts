@@ -439,7 +439,7 @@ export class ChatbotApiHttpClient
     cc: string,
     phone: string,
   ): Promise<CustomerLookupResponse> {
-    const lookup = await this.request<CustomerLookupResponse>(
+    let lookup = await this.request<CustomerLookupResponse>(
       {
         method: 'GET',
         url: '/chatbot-api/customers/by-phone',
@@ -450,16 +450,32 @@ export class ChatbotApiHttpClient
       },
       { retryable: true },
     );
-    const customer = lookup?.customer as
+    let customer = lookup?.customer as
       | (Record<string, unknown> & CustomerLookupResponse['customer'])
       | null
       | undefined;
-    if (
-      typeof customer !== 'object' ||
-      customer === null ||
-      !('pets' in customer)
-    )
-      return lookup;
+    if (typeof customer !== 'object' || customer === null) return lookup;
+    // natural-language T19i (contract T4 §8.1): a malformed store credit
+    // balance reads as absent (unknown), never as 0 nor a failed lookup.
+    if ('storeCreditBalanceCents' in customer) {
+      const balance: unknown = customer.storeCreditBalanceCents;
+      if (
+        !(
+          typeof balance === 'number' &&
+          Number.isSafeInteger(balance) &&
+          balance >= 0
+        )
+      ) {
+        new Logger(ChatbotApiHttpClient.name).warn(
+          'Chatbot API customer lookup store credit balance was invalid; treating it as absent',
+        );
+        // eslint-disable-next-line @typescript-eslint/no-unused-vars
+        const { storeCreditBalanceCents: _invalid, ...rest } = customer;
+        customer = rest;
+        lookup = { ...lookup, customer };
+      }
+    }
+    if (!('pets' in customer)) return lookup;
     const pets = parseCustomerPetList(customer.pets);
     if (pets === null) {
       new Logger(ChatbotApiHttpClient.name).warn(

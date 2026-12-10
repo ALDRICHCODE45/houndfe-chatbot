@@ -3,6 +3,7 @@ import type { ExpirationIntakeInput } from './human-decisions-expiration.dto';
 import type { RestockIntakeInput } from './human-decisions.dto';
 import {
   maskedClabeLast4,
+  maskedDestinationType,
   readRefundDeductions,
   type RefundDeduction,
 } from './sales.dto';
@@ -716,6 +717,9 @@ export interface SaleCanceledByStaffPayload {
   /** `refund.refundPendingCents` (what the team owes); `null` when the
    *  refund is `null` (nothing paid) or the member is missing. */
   refundPendingCents: number | null;
+  /** T19i (contract T4): `refund.storeCreditedCents`, present only when
+   *  something went back to the store credit balance (> 0). */
+  storeCreditedCents?: number;
 }
 
 export type SaleCanceledByStaffItem = SaleFeedItemEnvelope & {
@@ -759,6 +763,9 @@ export interface SaleCancelDecisionPayload {
   /** T19f approved: `refund.destination.clabeLast4` (BANK_TRANSFER only);
    *  `null` otherwise. The holder and the bank are not kept. */
   clabeLast4: string | null;
+  /** T19i (contract T4) approved: `refund.storeCreditedCents`, present only
+   *  when something went back to the store credit balance (> 0). */
+  storeCreditedCents?: number;
 }
 
 export type SaleCancelDecisionItem = SaleFeedItemEnvelope & {
@@ -794,6 +801,10 @@ export interface RefundSettledPayload {
   /** `destination.clabeLast4` when the final destination is a bank
    *  account; `null` otherwise (none, store credit). */
   clabeLast4: string | null;
+  /** T19i (contract T4-5): the team moved the refund to the store credit
+   *  balance (`method` or final `destination` STORE_CREDIT); present only
+   *  when true. */
+  toStoreCredit?: true;
 }
 
 export type RefundSettledItem = SaleFeedItemEnvelope & {
@@ -2210,9 +2221,21 @@ function parseSaleCanceledByStaffItem(
         refund !== null && isCount(refund.refundPendingCents)
           ? refund.refundPendingCents
           : null,
+      ...storeCredited(refund),
     },
   };
 }
+
+/** T19i: `{storeCreditedCents}` when the refund returned something to the
+ *  store credit balance; `{}` otherwise (older payloads unchanged). */
+const storeCredited = (
+  refund: Record<string, unknown> | null,
+): { storeCreditedCents?: number } =>
+  refund !== null &&
+  isCount(refund.storeCreditedCents) &&
+  refund.storeCreditedCents > 0
+    ? { storeCreditedCents: refund.storeCreditedCents }
+    : {};
 
 /** `sale.cancel_*` (T19e): the `sale.canceled_by_staff` envelope rules; a
  *  nullable folio, request id/folio read loosely, `refund` an object or
@@ -2275,6 +2298,7 @@ function parseSaleCancelDecisionItem(
       deductions: readRefundDeductions(refund?.deductions),
       customerReason: text(payload.customerReason),
       clabeLast4: maskedClabeLast4(refund?.destination),
+      ...storeCredited(refund),
     },
   };
 }
@@ -2323,6 +2347,10 @@ function parseRefundSettledItem(
       refundId: isText(payload.refundId) ? payload.refundId : null,
       amountCents: payload.amountCents,
       clabeLast4: maskedClabeLast4(payload.destination),
+      ...(payload.method === 'STORE_CREDIT' ||
+      maskedDestinationType(payload.destination) === 'STORE_CREDIT'
+        ? { toStoreCredit: true as const }
+        : {}),
     },
   };
 }

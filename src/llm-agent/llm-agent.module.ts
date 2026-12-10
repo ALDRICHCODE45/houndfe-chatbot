@@ -1,3 +1,4 @@
+import { saleCancelV2Enabled } from '../chatbot-api/domain/sale-cancel-flag';
 import { WhatsappSenderModule } from '../whatsapp/whatsapp-sender.module';
 import {
   LAST_OUTBOUND_REGISTRY,
@@ -274,11 +275,12 @@ const PAYMENT_RESUME_STEP_BINDING = Symbol('PAYMENT_RESUME_STEP_BINDING');
       // only; the human-decisions store is not exported, so a read-only
       // instance over the same pool is built here).
       provide: CustomerStateReader,
-      inject: [BACKORDER_CLIENT, CHATBOT_API_CLIENT, PG_POOL],
+      inject: [BACKORDER_CLIENT, CHATBOT_API_CLIENT, PG_POOL, ConfigService],
       useFactory: (
         backorders: BackorderClient,
         orders: ChatbotApiClient,
         pool: Pool,
+        config: ConfigService,
       ) =>
         new CustomerStateReader({
           backorders,
@@ -286,6 +288,9 @@ const PAYMENT_RESUME_STEP_BINDING = Symbol('PAYMENT_RESUME_STEP_BINDING');
           restockRequests: new RecordedRestockRequests(
             new PostgresRestockApplicationContextStore(pool),
           ),
+          // natural-language T19i: the store credit balance (by phone),
+          // only with CHATBOT_API_CANCEL_V2 (+1 GET per model turn).
+          ...(saleCancelV2Enabled(config) ? { customers: orders } : {}),
         }),
     },
     // Multi-pet T4b: backend pets / local prospect pets for the agent and

@@ -123,6 +123,7 @@ export class SaleCancelNoticeService implements SaleCancelHandler {
           saleCanceledByStaffNotice(
             item.payload.folio,
             item.payload.refundPendingCents,
+            item.payload.storeCreditedCents ?? 0,
           ),
           style,
         );
@@ -133,6 +134,7 @@ export class SaleCancelNoticeService implements SaleCancelHandler {
             item.payload.refundPendingCents,
             item.payload.deductions,
             item.payload.clabeLast4,
+            item.payload.storeCreditedCents ?? 0,
           ),
           style,
         );
@@ -160,6 +162,7 @@ export class SaleCancelNoticeService implements SaleCancelHandler {
             item.payload.folio,
             item.payload.amountCents,
             item.payload.clabeLast4,
+            item.payload.toStoreCredit === true,
           ),
           style,
         );

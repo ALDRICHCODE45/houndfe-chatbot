@@ -38,11 +38,16 @@ export const CancelSaleInputSchema = z.object({
    *  only with the flag. The CLABE is validated (18 digits) before; it is
    *  financial data: never logged, never in an error message. */
   refundDestination: z
-    .object({
-      type: z.literal('BANK_TRANSFER'),
-      clabe: z.string().regex(/^\d{18}$/),
-      holderName: z.string().trim().min(2).max(120),
-    })
+    .discriminatedUnion('type', [
+      z.object({
+        type: z.literal('BANK_TRANSFER'),
+        clabe: z.string().regex(/^\d{18}$/),
+        holderName: z.string().trim().min(2).max(120),
+      }),
+      // T19i (contract §4.3, T4): the refund goes to the customer's store
+      // credit balance (no other member).
+      z.object({ type: z.literal('STORE_CREDIT') }).strict(),
+    ])
     .optional(),
   /** T19a: `X-Idempotency-Key` (1-128 printable). Sent only with the flag. */
   idempotencyKey: z
@@ -71,17 +76,54 @@ export interface CancelSaleInput {
   /** T19a: deterministic key (`saleCancelIdempotencyKey`); sent as
    *  `X-Idempotency-Key` only with `CHATBOT_API_CANCEL_V2` on. */
   idempotencyKey?: string;
-  /** T19f: BANK_TRANSFER refund account (sent only with the flag on).
-   *  STORE_CREDIT joins this union with backend T4. */
+  /** T19f: BANK_TRANSFER refund account; T19i: or STORE_CREDIT (sent only
+   *  with the flag on). */
   refundDestination?: RefundDestinationInput;
 }
 
 /** T19f (contract §4.3): what the bot sends as `refundDestination`. */
-export interface RefundDestinationInput {
-  type: 'BANK_TRANSFER';
-  /** 18 digits, check digit validated before the call. Never logged. */
-  clabe: string;
-  holderName: string;
+export type RefundDestinationInput =
+  | {
+      type: 'BANK_TRANSFER';
+      /** 18 digits, check digit validated before the call. Never logged. */
+      clabe: string;
+      holderName: string;
+    }
+  /** T19i (contract §4.3, T4): to the customer's store credit balance. */
+  | { type: 'STORE_CREDIT' };
+
+/**
+ * T19i: the type of a masked destination (`refund.destination`,
+ * `refundPreview.destination`, feed payloads); `null` when absent or
+ * unknown to this bot.
+ */
+export function maskedDestinationType(
+  destination: unknown,
+): 'BANK_TRANSFER' | 'STORE_CREDIT' | null {
+  if (typeof destination !== 'object' || destination === null) return null;
+  const { type } = destination as Record<string, unknown>;
+  return type === 'BANK_TRANSFER' || type === 'STORE_CREDIT' ? type : null;
+}
+
+/**
+ * T19i (contract §4.6, T4): what a refund block returned to the store credit
+ * balance now (`storeCreditedCents`, `0` when absent: before T4) and what
+ * the team still owes in money (`refundPendingCents`, `null` when absent).
+ */
+export function readRefundSplit(refund: unknown): {
+  storeCreditedCents: number;
+  refundPendingCents: number | null;
+} {
+  if (!isRecord(refund))
+    return { storeCreditedCents: 0, refundPendingCents: null };
+  const count = (value: unknown): number | null =>
+    typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+      ? value
+      : null;
+  return {
+    storeCreditedCents: count(refund.storeCreditedCents) ?? 0,
+    refundPendingCents: count(refund.refundPendingCents),
+  };
 }
 
 /**

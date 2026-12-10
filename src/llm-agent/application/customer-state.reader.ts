@@ -1,6 +1,7 @@
 import { Logger } from '@nestjs/common';
 import type { BackorderClient } from '../../backorders/domain/backorder';
 import type { ChatbotApiClient } from '../../chatbot-api/domain/chatbot-api.client';
+import { storeCreditBalanceOf } from '../../chatbot-api/domain/dtos/customers.dto';
 import { ChatbotApiError } from '../../chatbot-api/domain/errors';
 import { parseMexicanWhatsAppPhone } from '../../sale-flow/domain/mexican-whatsapp-phone';
 import { isActiveBackorder } from '../domain/backorder-copy';
@@ -22,6 +23,10 @@ export interface CustomerStateReaderPorts {
   orders?: Pick<ChatbotApiClient, 'getOrderHistory'>;
   /** Absent: the bot tracks no restock request (none is reported). */
   restockRequests?: OpenRestockRequestsPort;
+  /** natural-language T19i: `GET /chatbot-api/customers/by-phone` for the
+   *  store credit balance; wired only with CHATBOT_API_CANCEL_V2 (absent:
+   *  no balance in the snapshot). */
+  customers?: Pick<ChatbotApiClient, 'getCustomerByPhone'>;
   clock?: () => Date;
 }
 
@@ -46,8 +51,8 @@ export class CustomerStateReader {
   async read(senderId: string): Promise<CustomerState> {
     const readAt = this.clock();
     const phone = parseMexicanWhatsAppPhone(senderId);
-    const { backorders, orders, restockRequests } = this.ports;
-    const [active, open, restock] = await Promise.all([
+    const { backorders, orders, restockRequests, customers } = this.ports;
+    const [active, open, restock, credit] = await Promise.all([
       this.part('backorders', async () => {
         if (backorders === undefined || phone === null) return null;
         const items = await backorders.listBackorders({
@@ -70,12 +75,23 @@ export class CustomerStateReader {
           ? []
           : [...(await restockRequests.openFor(senderId))],
       ),
+      this.part('store credit', async () =>
+        customers === undefined || phone === null
+          ? null
+          : storeCreditBalanceOf(
+              await customers.getCustomerByPhone(
+                phone.phoneCountryCode,
+                phone.phone,
+              ),
+            ),
+      ),
     ]);
     return {
       readAt,
       backorders: active,
       orders: open,
       restockRequests: restock,
+      ...(customers === undefined ? {} : { storeCreditBalanceCents: credit }),
     };
   }
 

@@ -122,6 +122,7 @@ describe('sim example scenarios', () => {
       'cancel-by-staff',
       'cancel-paid',
       'cancel-stale-question',
+      'cancel-to-store-credit',
       'cancel-unpaid',
       'clear-cart',
       'forget-data-no',
@@ -129,10 +130,12 @@ describe('sim example scenarios', () => {
       'owed-list',
       'owed-yes',
       'partial-stock',
+      'refund-settled',
       'reserved-status',
       'slot-then-new-intent',
       'store-hours',
       'talk-to-human',
+      'use-store-credit',
       'variant-restock',
     ]);
     for (const s of seeded) {

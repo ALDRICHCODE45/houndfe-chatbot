@@ -138,6 +138,8 @@ function setup(
      *  sender writes it and the check reads it first; `empty`: the check
      *  reads an empty one (a restart) and falls back to the transcript. */
     registry?: 'wired' | 'empty';
+    /** T19i: the by-phone store credit balance (`absent`: older backend). */
+    balance?: number | 'absent' | 'error';
   } = {},
 ) {
   const store = new InMemoryConversationStore();
@@ -177,6 +179,26 @@ function setup(
   const history = options.history ?? [placedOrder()];
   const api = {
     searchCatalog: jest.fn(() => Promise.resolve([])),
+    // T19i: the store credit balance (by phone).
+    getCustomerByPhone: jest.fn(() =>
+      options.balance === 'error'
+        ? Promise.reject(new ChatbotApiError('x', 503, {}, null))
+        : Promise.resolve({
+            found: true,
+            customer: {
+              customerId: 'c1',
+              firstName: 'Rosa',
+              lastName: null,
+              phoneCountryCode: '52',
+              phone: '5550001111',
+              preferredPaymentMethod: null,
+              address: null,
+              ...(options.balance === 'absent'
+                ? {}
+                : { storeCreditBalanceCents: options.balance ?? 0 }),
+            },
+          }),
+    ),
     getOrderHistory: jest.fn(() => Promise.resolve(history)),
     cancelSale: jest.fn(() =>
       Promise.resolve({
@@ -971,10 +993,12 @@ describe('refund account through the customer turn (T19f)', () => {
       ),
     );
     const asked = await h.turn('cancela mi pedido A-202612-000046');
+    // T19i: «¿Cómo prefiere su reembolso de $X?» → [Transferencia].
+    const choice = await h.turn('SÍ', [say('Inventado')], buttons(asked)[0].id);
     const accountAsk = await h.turn(
-      'SÍ',
+      'Transferencia',
       [say('Inventado')],
-      buttons(asked)[0].id,
+      buttons(choice)[0].id,
     );
     return { h, accountAsk };
   }
@@ -1063,7 +1087,11 @@ describe('refund account through the customer turn (T19f)', () => {
       ),
     );
     await h.turn('oye, cancela mi pedido porfa');
+    // T19i: the destination choice, typed in tú.
     expect(reply(await h.turn('sí'))).toBe(
+      '¿Cómo prefieres tu reembolso de $459.00?',
+    );
+    expect(reply(await h.turn('por transferencia'))).toBe(
       'Para el reembolso necesito una cuenta: mándame la CLABE (18 dígitos) y el nombre del titular.',
     );
     expect(reply(await h.turn(`${CLABE} Juan Pérez`))).toBe(
@@ -1160,7 +1188,9 @@ describe('refund account hardening through the customer turn (T19g)', () => {
       ),
     );
     const asked = await h.turn('cancela mi pedido A-202612-000046');
-    await h.turn('SÍ', [say('Inventado')], buttons(asked)[0].id);
+    // T19i: the destination choice first; [Transferencia] → the account.
+    const choice = await h.turn('SÍ', [say('Inventado')], buttons(asked)[0].id);
+    await h.turn('Transferencia', [say('Inventado')], buttons(choice)[0].id);
     return h;
   }
   const everythingOf = (h: ReturnType<typeof setup>): string =>
@@ -1277,4 +1307,64 @@ describe('refund account hardening through the customer turn (T19g)', () => {
       expect(h.api.cancelSale).not.toHaveBeenCalled();
     },
   );
+});
+
+/**
+ * natural-language T19i (S23): «¿tengo saldo a favor?» / «¿cuánto saldo
+ * tengo?» answered from the by-phone balance without the model (flag on).
+ */
+describe('store credit balance through the customer turn (T19i)', () => {
+  beforeEach(() => {
+    jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  it('a balance: «Tiene $X de saldo a favor.» (no model)', async () => {
+    const h = setup({ balance: 45900 });
+    expect(reply(await h.turn('¿tengo saldo a favor?'))).toBe(
+      'Tiene $459.00 de saldo a favor.',
+    );
+    expect(h.seen).toHaveLength(0);
+    expect(h.api.getCustomerByPhone).toHaveBeenCalledWith('52', '5550001111');
+  });
+
+  it('no balance: «No tiene saldo a favor por ahora.»; tú customer in tú', async () => {
+    const h = setup({ balance: 0 });
+    expect(reply(await h.turn('¿cuánto saldo tengo?'))).toBe(
+      'No tiene saldo a favor por ahora.',
+    );
+    const t = setup({ balance: 45900 });
+    expect(reply(await t.turn('oye, ¿tengo saldo a favor? porfa'))).toBe(
+      'Tienes $459.00 de saldo a favor.',
+    );
+  });
+
+  it('older backend (no balance key): the model keeps the turn', async () => {
+    const h = setup({ balance: 'absent' });
+    await h.turn('¿tengo saldo a favor?', [say('Déjeme revisar.')]);
+    expect(h.seen).toHaveLength(1);
+  });
+
+  it('a failed read says so (no invented balance, no model)', async () => {
+    const h = setup({ balance: 'error' });
+    expect(reply(await h.turn('¿tengo saldo a favor?'))).toBe(
+      'No pude revisar su saldo a favor por ahora. Intente de nuevo en unos minutos.',
+    );
+    expect(h.seen).toHaveLength(0);
+  });
+
+  it('flag off: no balance route (the model keeps the turn, by-phone not read)', async () => {
+    const h = setup({ flag: false, balance: 45900 });
+    await h.turn('¿tengo saldo a favor?', [say('Déjeme revisar.')]);
+    expect(h.seen).toHaveLength(1);
+    expect(h.api.getCustomerByPhone).not.toHaveBeenCalled();
+  });
+
+  it('«¿tengo saldo pendiente?» is not the balance (owed orders stay as before)', async () => {
+    const h = setup({ balance: 45900 });
+    const decision = await h.turn('¿tengo saldo pendiente?', [
+      say('Déjeme revisar.'),
+    ]);
+    expect(reply(decision)).not.toContain('saldo a favor');
+  });
 });
