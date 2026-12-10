@@ -43,7 +43,7 @@ Owner request 2026-12-08 after the live audit (audit-fixes.md L43-L44). The mode
 - T17 [S20] Fix simulator-found bugs and align scenarios with the seed. Route: gentle-ai-worker. Commit: 27cf31f9
 - T18 [S21, S22] Noted UX improvements, verified in the simulator. Route: gentle-ai-worker. Commit: —
 - T19 [S23] Cancel placed orders (unpaid; paid not shipped → refund by team), with confirmation. Route: backend coordination, then gentle-ai-worker. Commit: —
-- T20 [S23] Design exploration: card payment link + cash on delivery. Route: gentle-ai-explore (read-only + web), doc for the owner. Commit: —
+- T20 [S23] Design exploration: card payment link + cash on delivery. Route: gentle-ai-explore (read-only + web), doc for the owner. Commit: (docs/proposals/payment-methods-card-cod.md)
 - T21 [S24] Bot-only quick wins (location pin reply, clear cart, available quantity). Route: gentle-ai-worker (after T18, with sim). Commit: —
 - T7 [S8] Per-presentation restock and backorder (chatbot + backend contract). Route: backend coordination first, then gentle-ai-worker. Commit: —
 - T8 [S9] Investigation of capability limits that would raise the bot's level. Route: gentle-ai-explore (read-only), then discuss with the owner. Commit: —
@@ -88,3 +88,4 @@ Owner request 2026-12-08 after the live audit (audit-fixes.md L43-L44). The mode
 - L35 (2026-12-10): T8 investigation → odd/tasks/capability-limits.md (18 limits ranked; top 5: per-presentation + partial-stock backorder, voice notes, location pin reply, cancel placed order, shipping tracking).
 - L36 (2026-12-10): backend: S8 already supported server-side (no parent_not_depleted / unexpected_variant in the backend; RESTOCK intake validates shape only; backorders check only that variant's stock; queue per product+variant; notices carry variantName; codes unchanged: STOCK_AVAILABLE_NOW, VARIANT_REQUIRED, VARIANT_NOT_FOUND, VARIANT_NOT_OF_PRODUCT, SOURCE_DECISION_NOT_FOUND, BACKORDER_DUPLICATE). Bulk: variants work the same (quantities in grams for RESTOCK base unit); BulkPresentation never depletes alone → restock the parent. Backend adds an integration test, contract line, and (accepted) 422 VARIANT_NOT_OF_PRODUCT at RESTOCK intake. T7 becomes bot-only; stable sim backend port :3013 (23b633d2).
 - L37 (2026-12-10): owner decisions S23. Sim backend moved to :3013 (23b633d2 stable) in scripts/sim/out/sim.env.
+- L38 (2026-12-10): T20 design exploration → docs/proposals/payment-methods-card-cod.md (recommend Mercado Pago behind a backend port; card via CTA URL link + webhook → sale.payment_confirmed feed; COD v1 only on own routes FREE/SURCHARGE; 9 owner decisions; phased P0-P4).
