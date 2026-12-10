@@ -3,7 +3,7 @@ Things the local simulator cannot prove (Meta delivery, templates, real media, p
 
 ## Pending
 - [ ] D2. CLABE cleanup (optional, after deploying the bot): review and run docs/ops/clabe-cleanup.sql on the chatbot production DB (pause the outbox drain or accept the IN_FLIGHT risk); ask the backend to clean the POS copies of already delivered mirror messages.
-- [ ] D1. DEPLOY TOGETHER (cancel v2 — chatbot ready since e5ad0ff9; backend branch feat/bot-sale-cancel T1-T3 must be merged to backend main): when the backend cancel v2 (feat/bot-sale-cancel) is deployed, deploy the bot in the same window and set CHATBOT_API_CANCEL_V2=true in Dokploy. Until then leave it false (the current backend rejects the new fields).
+- [ ] D1. DEPLOY TOGETHER (cancel v2 + store credit — chatbot ready since a40decf9; backend branches feat/bot-sale-cancel (T1-T4) and feat/store-credit-reads must be merged to backend main): when the backend cancel v2 (feat/bot-sale-cancel) is deployed, deploy the bot in the same window and set CHATBOT_API_CANCEL_V2=true in Dokploy. Until then leave it false (the current backend rejects the new fields).
 - [ ] W1. Deploy check after `git push` + Dokploy: send «Hola» → greeting reply arrives (Meta delivery with the current build).
 - [ ] W2. Owed list (T13/T14, prod data): «¿tengo algo pendiente de pagar?» → «Tienes 2 pedidos pendientes de pago:» + only unpaid orders + «¿Quieres pagar alguno? Te paso los datos para transferencia.»
 - [ ] W3. Pay a listed order (T17): right after W2, «¿cómo le pago el primero?» → that order's folio and amount + transfer data.
