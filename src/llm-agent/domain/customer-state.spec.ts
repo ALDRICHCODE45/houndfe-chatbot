@@ -8,6 +8,7 @@ import {
   customerStateContext,
   isOpenOrder,
   myOrdersReply,
+  statedOrderCopy,
   type CustomerState,
 } from './customer-state';
 import { applyCustomerStyle, detectCustomerStyle } from './customer-style';
@@ -850,5 +851,172 @@ describe('myOrdersReply: the next step after what is owed (T14, S16)', () => {
     expect(myOrdersReply(state({ backorders: [backorder()] }))).toBe(
       CANONICAL_BO,
     );
+  });
+});
+
+describe('myOrdersReply: a folio the bot listed is always found (T17, S20)', () => {
+  // Live sim 2026-12-10: the model passed the folio of the owed list WITH a
+  // kind that does not fit it (payment on an unpaid order; backorder on a
+  // sale) and the kind filter dropped the folio match → «No encontré el
+  // pedido A-202612-000046».
+  const unpaid = order({
+    saleId: 's-46',
+    folio: 'A-202612-000046',
+    paymentState: 'PENDING',
+    totalCents: 45900,
+    debtCents: 45900,
+  });
+  const inReview = order({
+    saleId: 's-47',
+    folio: 'A-202612-000047',
+    paymentState: 'RECEIPT_PENDING',
+    totalCents: 45900,
+    debtCents: 45900,
+  });
+  const state: CustomerState = {
+    readAt: NOW,
+    backorders: [backorder()],
+    orders: [inReview, unpaid],
+    restockRequests: [],
+  };
+
+  it.each(['payment', 'backorder', 'delivery', 'latest'] as const)(
+    'folio + kind %s → that order’s detail',
+    (kind) => {
+      const reply = myOrdersReply(state, { folio: 'A-202612-000046', kind });
+      expect(reply).not.toContain('No encontré');
+      expect(reply).toContain('Su pedido *A-202612-000046*: pendiente de pago');
+    },
+  );
+
+  it('existing behavior: a folio that is not open still says so', () => {
+    expect(
+      myOrdersReply(state, { folio: 'A-202612-000099', kind: 'payment' }),
+    ).toBe(
+      'No encontré el pedido A-202612-000099. ¿Me dice el folio o qué compró?',
+    );
+  });
+
+  it('existing behavior: product + kind still narrows when the kind fits', () => {
+    const reply = myOrdersReply(state, { product: 'peces', kind: 'backorder' });
+    expect(reply).toContain('BO-000002');
+    expect(reply).not.toContain('A-202612-000046');
+  });
+});
+
+describe('a partial folio and a model-written status (T17, S20)', () => {
+  const reserved = backorder({
+    id: 'bo-10',
+    folio: 'BO-000010',
+    status: 'RESERVED',
+    productName: 'Arena Aglomerante Lavanda 10 kg (sim)',
+    quantity: 2,
+    referencePriceCents: 21900,
+    finalPriceCents: 21900,
+    reservedUntil: '2026-12-09T18:00:00.000Z',
+  });
+  const waiting = backorder({
+    id: 'bo-11',
+    folio: 'BO-000011',
+    productName: 'Alimento Húmedo Gato Salmón 12 latas (sim)',
+    referencePriceCents: 39900,
+  });
+  const owedA = order({
+    saleId: 's-46',
+    folio: 'A-202612-000046',
+    paymentState: 'PENDING',
+  });
+  const owedB = order({
+    saleId: 's-43',
+    folio: 'A-202612-000043',
+    paymentState: 'PENDING',
+  });
+  const state: CustomerState = {
+    readAt: NOW,
+    backorders: [reserved, waiting],
+    orders: [owedA, owedB],
+    restockRequests: [],
+  };
+
+  // Live sim 2026-12-10: the model passed folio "000011" for BO-000011.
+  it.each(['000011', '11', 'bo11', 'BO 000011'])(
+    'folio %s → BO-000011',
+    (folio) => {
+      const reply = myOrdersReply(state, { folio });
+      expect(reply).toContain('*BO-000011*');
+      expect(reply).not.toContain('BO-000010');
+    },
+  );
+
+  it('existing behavior: an unknown folio still says so', () => {
+    expect(myOrdersReply(state, { folio: '000099' })).toContain(
+      'No encontré el pedido 000099.',
+    );
+  });
+
+  // Live sim 2026-12-10: «¿y la arena ya llegó?» → the model wrote its own
+  // status with an invented price («2 × $129.00 = *$258.00*»).
+  it('a model text naming ONE open folio with an amount → the server copy for it', () => {
+    const copy = statedOrderCopy(
+      state,
+      'Sí, su pedido de arena ya llegó.\n\n*BO-000010* está apartado.\n• Arena\n   2 × $129.00 = *$258.00*',
+    );
+    expect(copy).toContain('¡Ya llegó su pedido *BO-000010*!');
+    expect(copy).toContain('2 × $219.00 = *$438.00*');
+    expect(copy).not.toContain('$129.00');
+  });
+
+  it('a model text listing only owed orders with amounts → the owed list', () => {
+    const copy = statedOrderCopy(
+      state,
+      'Tiene dos pedidos pendientes de pago:\n1. *A-202612-000046*: total *$267.00*\n2. *A-202612-000043*: total *$267.00*',
+    );
+    expect(copy).toContain('Tiene 2 pedidos pendientes de pago:');
+  });
+
+  it.each([
+    ['no amount', 'Su pedido BO-000010 ya llegó; ¿quiere que se lo confirme?'],
+    ['no folio of the state', 'El arnés cuesta $289.00.'],
+    [
+      'a backorder and a sale with amounts (no single answer)',
+      'BO-000010 ya llegó y A-202612-000046 son $267.00.',
+    ],
+  ])('%s → null (the model text stays)', (_label, text) => {
+    expect(statedOrderCopy(state, text)).toBeNull();
+  });
+});
+
+describe('a folio without digits is no folio (T17, S20)', () => {
+  // Live sim 2026-12-10: «¿tengo algo pendiente de pagar?» → the model sent
+  // folio "/" with the owed kind → «No encontré el pedido /.».
+  const state: CustomerState = {
+    readAt: NOW,
+    backorders: [],
+    orders: [
+      order({
+        saleId: 's-46',
+        folio: 'A-202612-000046',
+        paymentState: 'PENDING',
+      }),
+      order({
+        saleId: 's-43',
+        folio: 'A-202612-000043',
+        paymentState: 'PENDING',
+      }),
+    ],
+    restockRequests: [],
+  };
+
+  it.each(['/', ' - ', 'el primero', 'n/a'])(
+    'folio %j + kind unpaid → the owed list',
+    (folio) => {
+      const reply = myOrdersReply(state, { folio, kind: 'unpaid' });
+      expect(reply).toContain('Tiene 2 pedidos pendientes de pago:');
+      expect(reply).not.toContain('No encontré');
+    },
+  );
+
+  it('folio "/" alone → the summary, never «No encontré el pedido /»', () => {
+    expect(myOrdersReply(state, { folio: '/' })).not.toContain('No encontré');
   });
 });

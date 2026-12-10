@@ -93,12 +93,12 @@ Reports: `scripts/sim/out/<timestamp>-<name>.md` (steps + transcript) and `.json
 | file                     | needs                     | what                                                                                           |
 | ------------------------ | ------------------------- | ---------------------------------------------------------------------------------------------- |
 | `00-greeting.ts`         | a reachable backend + LLM | a new customer greets (no seed)                                                                |
-| `10-backorder-status.ts` | **backend seed**          | «¿cómo va lo de los peces?» + «¿qué productos son de ese pedido?» (S12/S14)                    |
-| `20-owed-list.ts`        | **backend seed**          | «¿tengo algo pendiente de pagar?» → pay → «y el otro, ¿lo puedo pagar en la tienda?» (S15-S18) |
+| `10-backorder-status.ts` | **backend seed**          | BO-000011 status + «¿qué productos son de ese pedido?» + the RESERVED BO-000010 (S11-S14)      |
+| `20-owed-list.ts`        | **backend seed**          | owed list → «¿cómo le pago el primero?» → «y el otro, ¿lo puedo pagar en la tienda?» (S15-S20) |
 | `30-talk-to-human.ts`    | **backend seed**          | «prefiero que me atienda alguien de la tienda, porfa»                                          |
 | `40-forget-data-no.ts`   | **backend seed**          | forget my data → No (S4a)                                                                      |
 
-The seeded scenarios assume what the live steps had: a WAITING backorder of «[PRUEBA] Alimento para Peces Tropicales 100 g», two unpaid orders (one delivery, one pickup) plus paid ones, and a saved profile. Adjust the expectations if the seed differs.
+The seeded scenarios use the houndfe-backend `pnpm seed:chatbot-sim` data (`houndfe-backend/.tmp/chatbot-sim.json`, read-only): customer Mariana, BO-000011 WAITING (3 × «Alimento Húmedo Gato Salmón 12 latas (sim)»), BO-000010 RESERVED (2 × «Arena Aglomerante Lavanda 10 kg (sim)»), and the latest 5 orders of the order history: A-202612-000046 and A-202612-000043 unpaid PICKUP ($459.00 each), A-202612-000047 with a receipt in review, two paid. The pay-in-store step needs a backend whose order history carries `fulfillmentMode` (houndfe-backend 8427c480+); an older build answers that it cannot tell pickup from delivery. Adjust the expectations if the seed changes (new sales push older ones out of the latest 5).
 
 ### Options (`.env.sim`)
 

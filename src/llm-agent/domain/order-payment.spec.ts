@@ -313,3 +313,43 @@ describe('natural-language T14: payment copy (usted and tú)', () => {
     );
   });
 });
+
+describe('natural-language T17 (S20): «el otro» after a list of three owed orders', () => {
+  // Live sim 2026-12-10: owed list A-…046, A-…043 (unpaid) and A-…047
+  // (receipt in review); the payment of A-…046 was shown; «y el otro» is
+  // the other order that can still be paid.
+  const first = order({ saleId: 's-46', folio: 'A-202612-000046' });
+  const second = order({ saleId: 's-43', folio: 'A-202612-000043' });
+  const review = order({
+    saleId: 's-47',
+    folio: 'A-202612-000047',
+    paymentState: 'RECEIPT_PENDING',
+  });
+  const list =
+    'Tiene 3 pedidos pendientes de pago:\n\n• A-202612-000046 · Croquetas: $459.00 por pagar.\n• A-202612-000043 · Croquetas: $459.00 por pagar.\n• A-202612-000047 · Croquetas: $459.00; estamos revisando su comprobante.';
+  const paid =
+    'Su pedido *A-202612-000046* ($459.00) es para recoger en tienda: …';
+
+  it('→ the other order that can still be paid', () => {
+    expect(
+      referencedOrder(
+        'y el otro, ¿lo puedo pagar en la tienda?',
+        [review, first, second],
+        [paid, list],
+      ),
+    ).toBe(second);
+  });
+
+  it('two others that can both be paid stay ambiguous (null)', () => {
+    const third = order({ saleId: 's-48', folio: 'A-202612-000048' });
+    const four =
+      'Tiene 3 pedidos pendientes de pago:\n\n• A-202612-000046 · x\n• A-202612-000043 · x\n• A-202612-000048 · x';
+    expect(
+      referencedOrder(
+        'y el otro, ¿lo puedo pagar en la tienda?',
+        [first, second, third],
+        [paid, four],
+      ),
+    ).toBeNull();
+  });
+});

@@ -391,14 +391,62 @@ export function orderMatchesProductWords(
 const present = (text: string | null | undefined): text is string =>
   typeof text === 'string' && text.trim() !== '';
 
+/** The last number of a folio, no leading zeros: «BO-000011» → «11». */
+const folioNumber = (folio: string): string | null => {
+  const last = /(\d+)\D*$/.exec(folio);
+  return last === null ? null : last[1].replace(/^0+(?=\d)/, '');
+};
+
+/**
+ * T17 (S20): a partial folio the model passed («000011», «11», «bo11» for
+ * BO-000011): same last number, and the letters, when given, start the
+ * folio. Only used when no folio matches exactly.
+ */
+function partialFolioMatch(folio: string, given: string): boolean {
+  const number = folioNumber(given);
+  if (number === null || number !== folioNumber(folio)) return false;
+  const letters = /^[a-z]*/.exec(folioKey(given))?.[0] ?? '';
+  return folioKey(folio).startsWith(letters);
+}
+
+/**
+ * T17 (S20): the orders of `orders` a folio the model passed names: exact
+ * (case, spaces and dashes ignored), else the partial match (same last
+ * number). A folio without digits names none.
+ */
+export function ordersWithFolio<T extends { readonly folio: string | null }>(
+  orders: readonly T[],
+  given: string,
+): T[] {
+  if (!/\d/.test(given)) return [];
+  const key = folioKey(given);
+  const exact = orders.filter(
+    (order) => order.folio !== null && folioKey(order.folio) === key,
+  );
+  return exact.length > 0
+    ? exact
+    : orders.filter(
+        (order) =>
+          order.folio !== null && partialFolioMatch(order.folio, given),
+      );
+}
+
 function applyFocus(entries: readonly Entry[], focus: MyOrdersFocus): Entry[] {
   let out = [...entries];
   if (present(focus.folio)) {
-    const key = folioKey(focus.folio);
-    out = out.filter((e) => {
+    const given = focus.folio;
+    const key = folioKey(given);
+    const exact = out.filter((e) => {
       const folio = entryFolio(e);
       return folio !== null && folioKey(folio) === key;
     });
+    out =
+      exact.length > 0
+        ? exact
+        : out.filter((e) => {
+            const folio = entryFolio(e);
+            return folio !== null && partialFolioMatch(folio, given);
+          });
   }
   if (present(focus.product)) {
     const wanted = wordForms(focus.product, true);
@@ -412,7 +460,16 @@ function applyFocus(entries: readonly Entry[], focus: MyOrdersFocus): Entry[] {
           );
   }
   const kind = focus.kind ?? 'all';
-  return kind === 'all' ? out : byKind(out, kind);
+  if (kind === 'all') return out;
+  const narrowed = byKind(out, kind);
+  // T17 (S20): a folio (or product) the customer named wins over a kind
+  // that does not fit it — live, the model sent the folio of the owed list
+  // with kind payment (an unpaid order is in no payment tier) and the bot
+  // answered «No encontré el pedido A-…». The kind only narrows.
+  return narrowed.length === 0 &&
+    (present(focus.folio) || present(focus.product))
+    ? out
+    : narrowed;
 }
 
 /**
@@ -420,7 +477,14 @@ function applyFocus(entries: readonly Entry[], focus: MyOrdersFocus): Entry[] {
  * («¿tengo algo pendiente de pagar?»): treated as 'unpaid', so a wrong kind
  * can never list paid orders. Paid orders only answer a named order.
  */
-function normalizeFocus(focus: MyOrdersFocus): MyOrdersFocus {
+function normalizeFocus(requested: MyOrdersFocus): MyOrdersFocus {
+  // T17 (S20): every folio carries digits; «/», «el primero» or «n/a» from
+  // the model is no folio (live: «No encontré el pedido /.» for an owed
+  // question).
+  const focus =
+    present(requested.folio) && !/\d/.test(requested.folio)
+      ? { ...requested, folio: null }
+      : requested;
   return focus.kind === 'payment' &&
     !present(focus.folio) &&
     !present(focus.product)
@@ -728,6 +792,48 @@ export function customerStateContext(
 
 const escapeRegExp = (text: string): string =>
   text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** A money amount as the copy writes it («$129.00», «$ 2,318»). */
+const AMOUNT_IN_TEXT = /\$\s?\d/;
+
+/**
+ * natural-language T17 (S20), live sim 2026-12-10: the model answered «¿y la
+ * arena ya llegó?» with its own status text and an invented price («2 ×
+ * $129.00»; the snapshot has no backorder price). A model text that states
+ * an amount about the customer's open orders is replaced by the server
+ * copy: ONE open folio named → its getMyOrders answer; several, all of
+ * them orders that owe → the owed list. Anything else (no amount, no folio
+ * of the state, a mix) → `null`: the model text stays.
+ */
+export function statedOrderCopy(
+  state: CustomerState,
+  modelText: string,
+): string | null {
+  if (!AMOUNT_IN_TEXT.test(modelText)) return null;
+  const entries: Entry[] = [
+    ...(state.backorders ?? []).map(
+      (backorder) => ({ type: 'backorder', backorder }) as const,
+    ),
+    ...(state.orders ?? []).map((order) => ({ type: 'order', order }) as const),
+  ];
+  const named = entries.filter((entry) => {
+    const folio = entryFolio(entry);
+    return (
+      folio !== null &&
+      new RegExp(`(?<![\\w-])${escapeRegExp(folio)}(?![\\w-])`, 'i').test(
+        modelText,
+      )
+    );
+  });
+  if (named.length === 1)
+    return myOrdersReply(state, { folio: entryFolio(named[0]) });
+  if (
+    named.length >= 2 &&
+    named.every((entry) => entry.type === 'order' && owes(entry.order))
+  )
+    return myOrdersReply(state, { kind: 'unpaid' });
+  return null;
+}
 
 /**
  * natural-language T11 (S12): «¿qué productos son?», «¿cuánto era?» right

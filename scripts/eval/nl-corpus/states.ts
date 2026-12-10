@@ -7,7 +7,12 @@
 import type { BackorderBot } from '../../../src/backorders/domain/backorder';
 import type { OrderHistoryResponse } from '../../../src/chatbot-api/domain/dtos/sales.dto';
 import type { SchedulingAppointment } from '../../../src/conversation/domain/scheduling-state';
+import { parseOrderHistoryResponse } from '../../../src/chatbot-api/domain/dtos/sales.dto';
 import type { OpenRestockRequest } from '../../../src/llm-agent/domain/customer-state';
+import {
+  ORDER_HISTORY_SIM_RAW,
+  orderHistorySimRawWithoutMode,
+} from '../../../test/fixtures/order-history-sim';
 import type { NlStateName } from './types';
 
 const DAY = 24 * 60 * 60_000;
@@ -345,6 +350,16 @@ function owedTwo(
   };
 }
 
+/**
+ * natural-language T17 (S20): the simulator customer's history, through the
+ * bot's real order-history parser (unknown keys such as `pet` stripped).
+ */
+function simHistory(raw: unknown): OrderHistoryResponse[] {
+  const read = parseOrderHistoryResponse(raw);
+  if (read === null) throw new Error('nl states: sim order history rejected');
+  return read.value;
+}
+
 export function stateFixture(name: NlStateName, now: number): NlStateFixture {
   const placed = (over: Partial<NlPlacedSale> = {}): NlPlacedSale => ({
     saleId: SALE_ID,
@@ -453,6 +468,13 @@ export function stateFixture(name: NlStateName, now: number): NlStateFixture {
       return owedTwo(now, 'unknown', 'PICKUP');
     case 'owed_two_mode_delivery':
       return owedTwo(now, 'unknown', 'DELIVERY');
+    case 'owed_sim':
+      return { ...EMPTY, history: simHistory(ORDER_HISTORY_SIM_RAW) };
+    case 'owed_sim_no_mode':
+      return {
+        ...EMPTY,
+        history: simHistory(orderHistorySimRawWithoutMode()),
+      };
     case 'restock_open':
       return {
         ...EMPTY,

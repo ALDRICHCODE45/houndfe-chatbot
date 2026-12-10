@@ -194,6 +194,8 @@ import {
   MY_ORDERS_KINDS,
   myOrdersReply,
   orderDetailFollowUpReply,
+  ordersWithFolio,
+  statedOrderCopy,
   type CustomerState,
   type PendingBackorderOffer,
 } from '../domain/customer-state';
@@ -202,7 +204,10 @@ import {
   asksTransferDetails,
   deliveryPayInStoreLead,
   deliveryPaymentLead,
+  earlierPickupPaymentLead,
+  isOrderPaymentQuestion,
   isOrderPayInStoreQuestion,
+  orderPaymentLead,
   isPayInStoreStatement,
   orderAlreadyPaidReply,
   orderFulfilment,
@@ -328,6 +333,7 @@ import {
   truncateOnWord,
 } from '../domain/whatsapp-format';
 import type { BranchInfo } from '../../chatbot-api/domain/dtos/branch.dto';
+import type { OrderHistoryResponse } from '../../chatbot-api/domain/dtos/sales.dto';
 import { ChatbotApiError } from '../../chatbot-api/domain/errors';
 import { sanitizeErrorText } from '../../common/log-safe';
 import {
@@ -928,6 +934,18 @@ const PAYMENT_INSTRUCTIONS_FRAGMENT =
   'los datos de pago, llame getPaymentDetails sin argumentos. La aplicación ' +
   'responde con los datos; nunca los escriba ni los invente, y nunca use ' +
   'askTeam para esto.';
+
+// natural-language T17 (S20): no order placed in this chat, earlier orders
+// to pay (backend history): the tool takes the folio of the one meant.
+const PAYMENT_EARLIER_ORDERS_FRAGMENT =
+  '\n\nHerramienta getPaymentDetails: solo da los datos para pagar UN pedido. ' +
+  'Si pide cómo pagar un pedido concreto, a qué cuenta transferir, la CLABE, ' +
+  'el banco o los datos de pago, llame getPaymentDetails con folio = el folio ' +
+  'de ese pedido (el que escribió o el de la lista que acaba de mostrar: «el ' +
+  'primero» = el primer folio de la lista); si no queda claro cuál, ' +
+  'pregúntele cuál. Qué debe, qué tiene pendiente o el estado de sus ' +
+  'pedidos lo responde getMyOrders, nunca usted. La aplicación responde con ' +
+  'los datos; nunca los escriba ni los invente, y nunca use askTeam para esto.';
 
 // S6: the registered order is already paid; nothing to offer or escalate.
 const PAID_ORDER_INSTRUCTIONS_FRAGMENT =
@@ -2217,6 +2235,17 @@ export class MinimalCatalogAgentService
         input.interactiveReplyId === undefined
       ) {
         const answered = await this.answerOrderPayInStore(input);
+        if (answered !== null) return answered;
+      }
+      // natural-language T17 (S20): «¿cómo le pago el primero?» about ONE
+      // earlier order the bot's last messages named (not this chat's placed
+      // order: the payment tools answer that one) gets THAT order's payment.
+      if (
+        this.customerState !== undefined &&
+        this.payment !== undefined &&
+        input.interactiveReplyId === undefined
+      ) {
+        const answered = await this.answerOrderPayment(input);
         if (answered !== null) return answered;
       }
       // Restock backorder S6: a tap of the notice's Confirm button (or of the
@@ -3752,6 +3781,96 @@ export class MinimalCatalogAgentService
     };
   }
 
+  /**
+   * natural-language T17 (S20), first simulator run: after the owed list,
+   * «¿cómo le pago el primero?» answered «No encontré el pedido A-…»: the
+   * payment path only knew this chat's placed order, and none was placed
+   * here. A how-to-pay question that refers to ONE open order the bot's
+   * last messages named (position, folio, amount, product, «el otro»)
+   * answers THAT order's payment (`orderPaymentAnswer`). This chat's own
+   * placed order, no reference, ambiguous or unreadable → `null` (the
+   * model and the payment tools answer as before).
+   */
+  private async answerOrderPayment(input: {
+    senderId: string;
+    text: string;
+    inboundEvent?: unknown;
+    inboundAt?: string;
+  }): Promise<MinimalCatalogAgentDecision | null> {
+    const payment = this.payment;
+    if (payment === undefined || !isOrderPaymentQuestion(input.text))
+      return null;
+    const botTexts = recentAssistantTexts(
+      this.sessionStore.read(input.senderId),
+      3,
+    );
+    if (botTexts.length === 0) return null;
+    const orders = (await this.readCustomerState(input.senderId)).orders;
+    if (orders === null) return null;
+    const order = referencedOrder(input.text, orders, botTexts);
+    if (order === null) return null;
+    let answer: MinimalPlacedOrderStatus | null;
+    try {
+      const placed = await payment.placedSale(input.senderId);
+      if (placed?.saleId === order.saleId) return null;
+      answer = await this.orderPaymentAnswer(input, order, placed);
+    } catch (error) {
+      this.logger.warn(
+        `order payment failed: ${error instanceof Error ? error.name : 'unknown'}`,
+      );
+      return null;
+    }
+    traceLog(this.logger, 'minimal_catalog order_payment answered');
+    this.order?.dismiss(input.senderId);
+    const reply = applyCustomerStyle(
+      answer.reply,
+      this.customerStyle(input.senderId, input.text),
+    );
+    this.recordTurn(
+      input.senderId,
+      [
+        { role: 'user', content: input.text },
+        { role: 'assistant', content: reply },
+      ],
+      [],
+    );
+    return this.decision({ reply });
+  }
+
+  /**
+   * natural-language T17 (S20): the payment of ONE open order that is NOT
+   * this chat's placed order (the bank details are the same; folio and
+   * amount are that order's): paid → it is paid; a receipt in review → the
+   * in-review text; delivery (fulfillmentMode or address) → why transfer,
+   * then the details; PICKUP (backend fulfillmentMode) → both ways, then
+   * the transfer details (no buttons: the method step and the hold support
+   * only this chat's order); unknown (an older backend, no address) →
+   * folio and amount, then the details — never a pickup claim.
+   */
+  private async orderPaymentAnswer(
+    input: { senderId: string; inboundEvent?: unknown; inboundAt?: string },
+    order: OrderHistoryResponse,
+    placed: Awaited<ReturnType<MinimalPaymentService['placedSale']>>,
+  ): Promise<MinimalPlacedOrderStatus> {
+    if (orderPaid(order)) return { reply: orderAlreadyPaidReply(order.folio) };
+    if (order.paymentState === 'RECEIPT_PENDING')
+      return { reply: minimalReceiptInReviewReply(order.folio) };
+    const owed = owedCents(order);
+    const fulfilment = orderFulfilment(order, placed);
+    const lead =
+      fulfilment === 'delivery'
+        ? deliveryPaymentLead(order.folio, owed)
+        : fulfilment === 'pickup'
+          ? earlierPickupPaymentLead(order.folio, owed)
+          : orderPaymentLead(order.folio, owed);
+    return this.payment!.orderTransferDetails(
+      input.senderId,
+      order.saleId,
+      lead,
+      this.paymentTrigger(input),
+    );
+  }
+
   private async answerBackorderRequest(input: {
     senderId: string;
     text: string;
@@ -4650,10 +4769,6 @@ export class MinimalCatalogAgentService
     const cartEmptyNow = paidPlaced && (await this.cartIsEmpty(input.senderId));
     const paidOrder = paidPlaced && cartEmptyNow;
     const paidOrderNewCart = paidPlaced && !cartEmptyNow;
-    const paymentRun: PaymentRun | null =
-      placed !== null && placed.paid !== true
-        ? { attempted: false, value: null }
-        : null;
     // T2 H2: offered whenever the client can read the branch (T2-fix-2
     // K1: on every turn again).
     const storeInfoRun = this.storeInfoRunFor();
@@ -4667,6 +4782,19 @@ export class MinimalCatalogAgentService
       this.customerState === undefined
         ? null
         : { state: await this.readCustomerState(input.senderId), value: null };
+    // natural-language T17 (S20): no order placed in this chat, but an
+    // earlier order can be paid now (backend history): the payment tool is
+    // offered too, with the folio of the order the customer means.
+    const payableEarlier =
+      placed === null &&
+      (stateRun?.state.orders ?? []).some(
+        (order) =>
+          !orderPaid(order) && order.paymentState !== 'RECEIPT_PENDING',
+      );
+    const paymentRun: PaymentRun | null =
+      (placed !== null && placed.paid !== true) || payableEarlier
+        ? { attempted: false, value: null }
+        : null;
     const customerStateSection =
       stateRun === null
         ? ''
@@ -4858,7 +4986,11 @@ export class MinimalCatalogAgentService
                 ASK_TEAM_PAYMENTS_TAIL,
                 ASK_TEAM_PAYMENTS_TAIL_WITH_STATE,
               )) +
-        (paymentRun === null ? '' : PAYMENT_INSTRUCTIONS_FRAGMENT) +
+        (paymentRun === null
+          ? ''
+          : payableEarlier
+            ? PAYMENT_EARLIER_ORDERS_FRAGMENT
+            : PAYMENT_INSTRUCTIONS_FRAGMENT) +
         (storeInfoRun === null
           ? ''
           : storeInfoInstructions(askTeamRun !== null)) +
@@ -4912,6 +5044,9 @@ export class MinimalCatalogAgentService
           checkoutRun === null ? null : input.senderId,
         ),
         ...this.paymentTools(input, paymentRun, traceId, {
+          // T17 (S20): the open orders a folio may name, and this chat's.
+          orders: stateRun?.state.orders ?? null,
+          placed,
           // T14 (S17): a delivery order says why transfer is its method.
           deliveryLead:
             placed !== null &&
@@ -5574,6 +5709,18 @@ export class MinimalCatalogAgentService
         decision: { reply: styled(EMPTY_REPLY_FALLBACK) },
         store: 'replace',
       });
+    }
+    // natural-language T17 (S20), live sim: the model wrote an order status
+    // with an amount of its own (an invented backorder price): the server
+    // copy of that order (or the owed list) goes instead.
+    const stated =
+      stateRun === null ? null : statedOrderCopy(stateRun.state, text);
+    if (stated !== null) {
+      traceLog(
+        this.logger,
+        `minimal_catalog model_stated_order replaced=server_copy trace=${traceId}`,
+      );
+      return finish({ decision: { reply: styled(stated) } });
     }
     // Same carry when the model wrote the offer itself (a stock check after
     // the search skips the rendered options): exactly one product presented
@@ -6718,10 +6865,42 @@ export class MinimalCatalogAgentService
     context: {
       deliveryLead?: string | null;
       previousAssistant?: string | null;
+      /** T17 (S20): the open orders of the live state (`null`: unread). */
+      orders?: readonly OrderHistoryResponse[] | null;
+      /** T17 (S20): this chat's placed order (`null`: none). */
+      placed?: Awaited<ReturnType<MinimalPaymentService['placedSale']>>;
     } = {},
   ): ToolSet {
     const payment = this.payment;
     if (payment === undefined || run === null) return {};
+    const placed = context.placed ?? null;
+    const orders = context.orders ?? [];
+    /**
+     * T17 (S20): the earlier open order this call is about (not this chat's
+     * placed order): the named folio, or — no order placed here and no
+     * folio — the single order that can be paid now. `'own'`: this chat's
+     * order (today's path); `null`: none fits.
+     */
+    const target = (
+      folio: string | undefined,
+    ): OrderHistoryResponse | 'own' | null => {
+      // A folio always has digits («/», «el primero» are none).
+      const named =
+        folio === undefined || !/\d/.test(folio)
+          ? null
+          : ordersWithFolio(orders, folio);
+      if (named !== null) {
+        const hit = named.length === 1 ? named[0] : null;
+        if (hit === null) return placed === null ? null : 'own';
+        return hit.saleId === placed?.saleId ? 'own' : hit;
+      }
+      if (placed !== null) return 'own';
+      const open = orders.filter(
+        (order) =>
+          !orderPaid(order) && order.paymentState !== 'RECEIPT_PENDING',
+      );
+      return open.length === 1 ? open[0] : null;
+    };
     const transferOffered = /paso los datos para (?:la )?transferencia/i.test(
       context.previousAssistant ?? '',
     );
@@ -6730,11 +6909,38 @@ export class MinimalCatalogAgentService
         description:
           'Datos de pago (transferencia) del pedido ya registrado del cliente. ' +
           'Llámela cuando pregunte cómo pagar o por la cuenta, CLABE o banco. ' +
-          'La aplicación responde al cliente.',
-        inputSchema: z.strictObject({}),
-        execute: async () => {
+          'folio (opcional): el folio del pedido que quiere pagar, si se ' +
+          'refiere a uno de sus pedidos pendientes. La aplicación responde al cliente.',
+        inputSchema: z.strictObject({
+          folio: z.string().max(40).optional(),
+        }),
+        execute: async ({ folio }) => {
           if (run.attempted) return toolError('payment_details_settled');
+          const order = target(folio);
+          if (order === null) {
+            // T17 (S20): nothing to bind the details to; the model asks.
+            traceLog(
+              this.logger,
+              `minimal_catalog tool getPaymentDetails result=which_order trace=${traceId}`,
+            );
+            return {
+              ...toolError('which_order'),
+              instruction:
+                'No queda claro qué pedido quiere pagar: pregúntele cuál (folio o el de la lista) sin dar datos de pago.',
+            };
+          }
           run.attempted = true;
+          if (order !== 'own') {
+            run.value = await this.orderPaymentAnswer(input, order, placed);
+            traceLog(
+              this.logger,
+              `minimal_catalog tool getPaymentDetails result=earlier_order trace=${traceId}`,
+            );
+            return {
+              ok: true as const,
+              presentedByApplication: true as const,
+            };
+          }
           // T14 (S17): an unpaid pickup order asks how to pay first, unless
           // the customer asks for the transfer itself.
           const choice =

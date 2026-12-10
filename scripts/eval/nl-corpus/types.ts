@@ -65,7 +65,18 @@ export type NlStateName =
    * order — this chat's order is the $178 one): `PICKUP` / `DELIVERY`.
    */
   | 'owed_two_mode_pickup'
-  | 'owed_two_mode_delivery';
+  | 'owed_two_mode_delivery'
+  /**
+   * natural-language T17 (S20): the simulator's seeded customer, history in
+   * the real backend shape (test/fixtures/order-history-sim.ts, parsed by
+   * the real parser): A-202612-000047 receipt in review, A-202612-000046
+   * and A-202612-000043 unpaid PICKUP ($459.00 each), two paid orders; no
+   * placed order in this chat. `_no_mode`: the same body from a backend
+   * without `fulfillmentMode` (no address either: pickup or delivery
+   * cannot be told).
+   */
+  | 'owed_sim'
+  | 'owed_sim_no_mode';
 
 /** T14: the tool call of a case's `before` turn in the oracle dry run. */
 export interface NlBeforeOracle {

@@ -115,6 +115,32 @@ export function refersToOrderPayment(text: string): boolean {
 const TRANSFER_ASK =
   /\b(?:transfer\w*|clabe|cuenta|banco|bancari\w*|deposit\w*|spei|datos)\b/;
 
+const PAY_NOW =
+  /\b(?:pag(?:o|ar|arlo|arla|arle|arles|amos|a|ue|ues)|liquid(?:o|ar|arlo|arla)|transferir(?:le|les)?|deposit(?:o|ar|arle|arles))\b/;
+const PAY_HOW =
+  /\b(?:como|donde|datos|cuenta|clabe|transfer\w*|deposit\w*|quiero|quisiera|voy a|puedo|podria|me pasa\w*|pasame|pase|paso|mand\w*)\b/;
+/** Already paid / asking whether it is paid: the report or status paths. */
+const PAID_ALREADY =
+  /\b(?:ya (?:lo |la |le )?(?:pague|transferi|deposite)|pagado|pagada|pague ya)\b/;
+const OTHER_METHOD = /\b(?:tarjeta|efectivo|credito|debito|meses)\b/;
+
+/**
+ * T17 (S20): how to pay ONE order («¿cómo le pago el primero?», «quiero
+ * pagar el A-202612-000043, ¿me pasa los datos?»). Not a pay-in-store
+ * question (that route answers it), not «ya lo pagué» or «¿ya quedó
+ * pagado?», not another method (card, cash) the model answers.
+ */
+export function isOrderPaymentQuestion(text: string): boolean {
+  const own = fold(text);
+  return (
+    PAY_NOW.test(own) &&
+    PAY_HOW.test(own) &&
+    !IN_STORE.test(own) &&
+    !PAID_ALREADY.test(own) &&
+    !OTHER_METHOD.test(own)
+  );
+}
+
 /** S17: the customer asks for the transfer itself (CLABE, cuenta, datos…). */
 export function asksTransferDetails(text: string): boolean {
   return TRANSFER_ASK.test(fold(text));
@@ -202,6 +228,10 @@ const RECENT_BOT_MESSAGES = 3;
 const single = <T>(items: readonly T[]): T | null =>
   items.length === 1 ? items[0] : null;
 
+/** Can be paid now: not paid and no receipt waiting for review. */
+const payable = (order: OrderHistoryResponse): boolean =>
+  !orderPaid(order) && order.paymentState !== 'RECEIPT_PENDING';
+
 /**
  * S18: the ONE open order the customer's words refer to, resolved against
  * the orders the bot's last messages (`botTexts`, newest first) named:
@@ -236,7 +266,10 @@ export function referencedOrder(
     case 'other': {
       const discussed = single(newest);
       if (discussed === null || list === undefined) return null;
-      return single(list.filter((order) => order !== discussed));
+      const others = list.filter((order) => order !== discussed);
+      // T17 (S20): a list of three owed orders (one with a receipt in
+      // review): «el otro» is the other one that can still be paid.
+      return single(others) ?? single(others.filter(payable));
     }
     case 'this':
       return single(newest);
@@ -267,6 +300,27 @@ export function deliveryPaymentLead(
   cents: number,
 ): string {
   return `Su pedido${folioPart(folio)} es con envío a domicilio, así que el pago es por transferencia (${money(cents)}):`;
+}
+
+/**
+ * T17 (S20): the payment of an earlier order whose pickup or delivery cannot
+ * be told (no fulfillmentMode, no address): folio and amount only, never a
+ * claim about how it is received (the placed-order lead wording).
+ */
+export function orderPaymentLead(folio: string | null, cents: number): string {
+  return `Pedido ${folio === null ? 'sin folio' : `con folio ${folio}`}. Total a pagar: ${money(cents)}.`;
+}
+
+/**
+ * T17 (S20): the payment of an earlier PICKUP order (backend
+ * fulfillmentMode; not this chat's order, so no method buttons): both
+ * ways, then the transfer data.
+ */
+export function earlierPickupPaymentLead(
+  folio: string | null,
+  cents: number,
+): string {
+  return `Su pedido${folioPart(folio)} (${money(cents)}) es para recoger en tienda: puede pagarlo por transferencia o en la tienda al recogerlo. Estos son los datos para transferencia:`;
 }
 
 /** S17: an unpaid pickup order asks how to pay (with the method buttons). */

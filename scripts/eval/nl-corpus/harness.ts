@@ -116,6 +116,8 @@ const AGENT_ROUTES: Record<string, (text: string) => string> = {
   answerOrderDetail: () => 'order.detail',
   // natural-language T14 (S18): «y el otro, ¿lo puedo pagar en la tienda?».
   answerOrderPayInStore: () => 'order.pay-in-store',
+  // natural-language T17 (S20): «¿cómo le pago el primero?» (earlier order).
+  answerOrderPayment: () => 'order.payment',
   answerBackorderConfirm: () => 'backorder.confirm',
   consumeInteractive: () => 'interactive',
   answerPetChoiceText: () => 'pet-choice',
