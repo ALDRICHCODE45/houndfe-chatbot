@@ -18,6 +18,7 @@ import { InMemoryConversationStore } from '../../conversation/infrastructure/in-
 import { MinimalCartSelections } from '../domain/minimal-cart-selections';
 import { MinimalCartService } from './minimal-cart.service';
 import { buildProductImageTurnText } from '../../product-image/domain/product-image';
+import { offeredTools, unavailableTools } from './offered-tools.fixtures';
 
 const SENDER = '5215550001111';
 const OTHER = '5215550002222';
@@ -1189,14 +1190,19 @@ describe('MinimalCatalogAgentService (minimal SDK route)', () => {
         expect(system).not.toContain(
           'Oferta de reposición del mensaje anterior',
         );
-        // Deterministic: the restock tool is not exposed for that turn, so
+        // Deterministic: the restock tool is not callable for that turn, so
         // the model cannot prepare a restock from a cart "sí"; cart tools are.
-        const tools = Object.keys(captured[1].tools!);
+        // llm-cost-caching S2(2): it stays declared (stable prefix), its
+        // static rule too; the turn context says it is unavailable now.
+        const tools = offeredTools(captured[1]);
         expect(tools).not.toContain('prepareRestock');
         expect(tools).toEqual(
           expect.arrayContaining(['adjustCartItem', 'setCartItem']),
         );
-        expect(system).not.toContain('Herramienta prepareRestock');
+        expect(unavailableTools(captured[1])).toContain('prepareRestock');
+        expect(system).toMatch(
+          /Herramientas no disponibles en este turno[^\n]*prepareRestock[^\n]*No prometa registro, contacto ni reservación de reposición\./,
+        );
         expect(second.reply).toMatch(/agregué 1 unidad/i);
         expect(second.reply).not.toContain(`«${LATA}»`);
         expect(second.onSent).toBeUndefined();
@@ -2597,25 +2603,29 @@ describe('MinimalCatalogAgentService (minimal SDK route)', () => {
       });
 
       // Tool inventory, not just the prompt, must match the capability.
+      // llm-cost-caching S2(2): wired but unbound = declared, not callable;
+      // the instructions are static for the wired capability and the turn
+      // context names the tool as unavailable.
       expect(Object.keys(off.captured[0].tools!)).not.toContain(
         'prepareRestock',
       );
-      expect(Object.keys(unbound.captured[0].tools!)).not.toContain(
+      expect(Object.keys(unbound.captured[0].tools!)).toContain(
         'prepareRestock',
       );
-      expect(Object.keys(bound.captured[0].tools!)).toContain('prepareRestock');
-      // The natural-date instruction reaches generateText ONLY when available.
+      expect(offeredTools(unbound.captured[0])).not.toContain('prepareRestock');
+      expect(offeredTools(bound.captured[0])).toContain('prepareRestock');
+      expect(String(unbound.captured[0].system)).toMatch(
+        /Herramientas no disponibles en este turno[^\n]*prepareRestock/,
+      );
+      expect(String(bound.captured[0].system)).not.toContain(
+        'Herramientas no disponibles en este turno',
+      );
+      // The natural-date instruction reaches generateText ONLY when wired.
       expect(String(off.captured[0].system)).not.toContain('¿cuándo vuelve?');
-      expect(String(unbound.captured[0].system)).not.toContain(
-        '¿cuándo vuelve?',
-      );
+      expect(String(unbound.captured[0].system)).toContain('¿cuándo vuelve?');
       expect(String(bound.captured[0].system)).toContain('¿cuándo vuelve?');
-      // The proactive post-confirmation trigger reaches generateText ONLY when
-      // the tool is actually exposed.
+      // The proactive post-confirmation trigger: static once wired.
       expect(String(off.captured[0].system)).not.toContain(
-        'por iniciativa propia',
-      );
-      expect(String(unbound.captured[0].system)).not.toContain(
         'por iniciativa propia',
       );
       expect(String(bound.captured[0].system)).toContain(

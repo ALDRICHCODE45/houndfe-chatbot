@@ -571,6 +571,24 @@ export interface ScenarioReport {
   steps: StepReport[];
   transcript: string[];
   events: GraphEvent[];
+  /**
+   * llm-cost-caching S3: LLM input / cached input tokens booked by the app
+   * during this scenario (only when the runtime has a usage probe).
+   */
+  llmUsage?: LlmTokenUsage & { turns: Array<LlmTokenUsage & { step: number }> };
+}
+
+/** llm-cost-caching S3: input tokens and the cached part of them. */
+export interface LlmTokenUsage {
+  inputTokens: number;
+  cachedInputTokens: number;
+}
+
+/** `cached/input (ratio%)`, or `-` without input. */
+export function formatCacheRatio(usage: LlmTokenUsage): string {
+  if (usage.inputTokens <= 0) return 'no LLM input';
+  const ratio = (100 * usage.cachedInputTokens) / usage.inputTokens;
+  return `cached ${usage.cachedInputTokens}/${usage.inputTokens} input tokens (${ratio.toFixed(1)}%)`;
 }
 
 export interface ScenarioRuntime {
@@ -582,6 +600,13 @@ export interface ScenarioRuntime {
   /** Default `wait` timeout. */
   waitTimeoutMs?: number;
   log?: (line: string) => void;
+  /**
+   * llm-cost-caching S3: running totals of the app's LLM input tokens
+   * (CostGuardService.usageTotals summed); per-turn deltas go to the
+   * report, and to the transcript when `printUsage` is set.
+   */
+  llmUsage?: () => LlmTokenUsage;
+  printUsage?: boolean;
 }
 
 export function stepLabel(step: Step): string {
@@ -630,6 +655,10 @@ export async function runScenario(
   const scenarioStartSeq = graph.lastSeq();
   let turnStartSeq = scenarioStartSeq;
   const steps: StepReport[] = [];
+  const probe = runtime.llmUsage;
+  const usageStart = probe?.();
+  let turnUsageStart = usageStart;
+  const turnUsage: Array<LlmTokenUsage & { step: number }> = [];
 
   const off = graph.onEvent((e) => say(formatEvent(e)));
   say(`# ${scenario.name} (customer ${waId})`);
@@ -658,11 +687,26 @@ export async function runScenario(
           );
           return false;
         }
-        finish('pass', `${result.durationMs} ms`);
+        let usage = '';
+        if (probe !== undefined && turnUsageStart !== undefined) {
+          const now = probe();
+          const delta = {
+            step: index + 1,
+            inputTokens: now.inputTokens - turnUsageStart.inputTokens,
+            cachedInputTokens:
+              now.cachedInputTokens - turnUsageStart.cachedInputTokens,
+          };
+          turnUsage.push(delta);
+          if (delta.inputTokens > 0) usage = `; ${formatCacheRatio(delta)}`;
+          if (runtime.printUsage && delta.inputTokens > 0)
+            say(`   llm ${formatCacheRatio(delta)}`);
+        }
+        finish('pass', `${result.durationMs} ms${usage}`);
         return true;
       };
       const customerStep = (send: () => Promise<TurnResult>) => {
         turnStartSeq = graph.lastSeq();
+        turnUsageStart = probe?.();
         return send();
       };
 
@@ -851,6 +895,21 @@ export async function runScenario(
     steps,
     transcript,
     events: graph.eventsSince(scenarioStartSeq),
+    ...(probe === undefined || usageStart === undefined
+      ? {}
+      : { llmUsage: usageSince(probe(), usageStart, turnUsage) }),
+  };
+}
+
+function usageSince(
+  now: LlmTokenUsage,
+  start: LlmTokenUsage,
+  turns: Array<LlmTokenUsage & { step: number }>,
+): NonNullable<ScenarioReport['llmUsage']> {
+  return {
+    inputTokens: now.inputTokens - start.inputTokens,
+    cachedInputTokens: now.cachedInputTokens - start.cachedInputTokens,
+    turns,
   };
 }
 
@@ -864,6 +923,9 @@ export function reportMarkdown(report: ScenarioReport): string {
     `- started: ${report.startedAt}`,
     `- duration: ${report.durationMs} ms`,
     ...(report.waId ? [`- customer wa_id: ${report.waId}`] : []),
+    ...(report.llmUsage
+      ? [`- LLM prompt cache: ${formatCacheRatio(report.llmUsage)}`]
+      : []),
     '',
     '## Steps',
     '',

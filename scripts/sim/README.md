@@ -48,6 +48,7 @@ pnpm sim:run                  # every scenario in scripts/sim/scenarios
 pnpm sim:run greeting owed-list
 pnpm sim:run path/to/x.json   # a scenario file by path (.ts or .json)
 pnpm sim:run --list           # scenarios + requirements (+ why skipped)
+pnpm sim:run --cache          # also print per-turn LLM cached/input tokens (on with SIM_LOG=1)
 pnpm sim:graph                # fake Graph API alone (for a separately started app)
 ```
 
@@ -91,6 +92,8 @@ Scenario-level (TS only, T19e): `teardown: async (ctx) => …` runs after the st
 Steps: `send`, `tap`, `template`, `image`, `document`, `location`, `wait`, `expect` (`contains`, `regex`, `not`, `buttons`, `ops`, `location: true | false` (a store pin was / was not sent), `scope: 'turn' | 'scenario'`), `note`. TS scenarios can also use `run: { label, fn }`: an async side step (a staff CLI action, a read-only chatbot-DB check, a backend read) that gets `{ waId, events, log }`; a throw fails the step and stops the scenario, a returned string goes to the transcript. A plain string pattern matches as a case- and accent-insensitive substring. `'/.../flags'` is a regex. By default, `expect` checks the messages sent since the last customer step.
 
 Reports: `scripts/sim/out/<timestamp>-<name>.md` (steps + transcript) and `.json` (with every Graph event). Exit code is `1` if any scenario fails.
+
+Prompt cache (llm-cost-caching S3): every scenario line, its report and the run summary show the cached share of the app's LLM input tokens (`cached N/M input tokens (x%)`), read from the in-process `CostGuardService` usage counters (all call sources). Each customer step's detail carries its own delta; `--cache` or `SIM_LOG=1` also prints it in the transcript. With `SIM_LOG=1` the app logs `llm_usage source=… input=… cached=… output=…` per call and `minimal_catalog prompt static_chars=… turn_chars=…` per agent turn (counts only).
 
 | file                     | needs                     | what                                                                                           |
 | ------------------------ | ------------------------- | ---------------------------------------------------------------------------------------------- |

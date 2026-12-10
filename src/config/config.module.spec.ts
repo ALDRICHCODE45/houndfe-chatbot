@@ -113,6 +113,7 @@ describe('AppConfigModule integration', () => {
       expect(config.get<number>('llm.inboundTextMaxChars')).toBe(1000);
       expect(config.get('llm.costGuard')).toEqual({
         priceInputUsdPerMtok: 0.15,
+        priceCachedInputUsdPerMtok: 0.075,
         priceOutputUsdPerMtok: 0.6,
         dailyBudgetUsd: 10,
         monthlyBudgetUsd: 200,

@@ -38,6 +38,8 @@ import {
 import { InMemoryLastOutboundRegistry } from '../../whatsapp/infrastructure/in-memory-last-outbound.registry';
 import { Logger } from '@nestjs/common';
 import { ChatbotApiError } from '../../chatbot-api/domain/errors';
+import { offeredTools } from './offered-tools.fixtures';
+import { CANCEL_ORDER_RULE } from '../domain/sale-cancel-copy';
 
 /**
  * natural-language T19b (S23) through the real customer turn: with
@@ -474,7 +476,7 @@ describe('cancel a placed order through the customer turn (T19b)', () => {
       [call('cancelMyOrder', { folio: null }), say('Inventado')],
     );
     expect(reply(decision)).toBe(QUESTION);
-    expect(Object.keys(h.seen[0].tools ?? {})).toContain('cancelMyOrder');
+    expect(offeredTools(h.seen[0])).toContain('cancelMyOrder');
     expect(String(h.seen[0].system)).toContain('cancelMyOrder:');
     expect(h.api.cancelSale).not.toHaveBeenCalled();
   });
@@ -519,7 +521,7 @@ describe('cancel a placed order through the customer turn (T19b)', () => {
     const h = setup({ flag: false });
     await h.turn('cancela mi pedido A-202612-000046', [say('Inventado')]);
     expect(h.seen).toHaveLength(1);
-    expect(Object.keys(h.seen[0].tools ?? {})).not.toContain('cancelMyOrder');
+    expect(offeredTools(h.seen[0])).not.toContain('cancelMyOrder');
     expect(String(h.seen[0].system)).not.toContain('cancelMyOrder');
     await h.turn('SÍ', [say('Inventado')], `sale_cancel:yes:${SALE}:abcdef12`);
     expect(h.api.cancelSale).not.toHaveBeenCalled();
@@ -621,11 +623,18 @@ describe('the cancel question never outlives the turn that asked it (T19c B1)', 
 });
 
 describe('cancelMyOrder is offered only with something to cancel (T19b)', () => {
-  it('flag on, no placed order and an empty history: no tool, no rule', async () => {
+  it('flag on, no placed order and an empty history: not callable, no rule', async () => {
     const h = setup({ history: [] });
     await h.turn('hola, ¿qué croquetas tienen?', [say('Tenemos varias.')]);
-    expect(Object.keys(h.seen[0].tools ?? {})).not.toContain('cancelMyOrder');
-    expect(String(h.seen[0].system)).not.toContain('cancelMyOrder');
+    expect(offeredTools(h.seen[0])).not.toContain('cancelMyOrder');
+    // llm-cost-caching S2(2): declared on every turn (stable prefix), named
+    // as unavailable in the turn context, without its action rule.
+    expect(h.seen[0].tools).toHaveProperty('cancelMyOrder');
+    const system = String(h.seen[0].system);
+    expect(system).not.toContain(CANCEL_ORDER_RULE);
+    expect(system).toMatch(
+      /Herramientas no disponibles en este turno[^\n]*cancelMyOrder/,
+    );
   });
 });
 
@@ -844,9 +853,7 @@ describe('cancel phase 2 through the customer turn (T19e)', () => {
     expect(String(h.seen[0].system)).toContain(
       'cancelación solicitada, en revisión con el equipo (solicitud S-000241)',
     );
-    expect(Object.keys(h.seen[0].tools ?? {})).toContain(
-      'withdrawMyCancelRequest',
-    );
+    expect(offeredTools(h.seen[0])).toContain('withdrawMyCancelRequest');
     expect(reply(decision)).toBe(
       'Listo, retiré su solicitud; su pedido *A-202612-000046* sigue en curso.',
     );
@@ -855,18 +862,14 @@ describe('cancel phase 2 through the customer turn (T19e)', () => {
   it('flag on: no cancellation in review → no withdraw tool', async () => {
     const h = setup();
     await h.turn('¿cómo va mi pedido?', [say('Bien.')]);
-    expect(Object.keys(h.seen[0].tools ?? {})).not.toContain(
-      'withdrawMyCancelRequest',
-    );
+    expect(offeredTools(h.seen[0])).not.toContain('withdrawMyCancelRequest');
   });
 
   it('flag off: «ya no quiero cancelarlo» never calls the requests cancel route; no withdraw tool', async () => {
     const h = setup({ flag: false, history: [inReview()] });
     await h.turn('ya no quiero cancelarlo', [say('Entendido.')]);
     expect(h.api.cancelHumanRequest).not.toHaveBeenCalled();
-    expect(Object.keys(h.seen[0].tools ?? {})).not.toContain(
-      'withdrawMyCancelRequest',
-    );
+    expect(offeredTools(h.seen[0])).not.toContain('withdrawMyCancelRequest');
   });
 
   it('an open cancel question is spent by a feed notice recorded in the session (recordAssistantNotice)', async () => {

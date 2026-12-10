@@ -6,6 +6,7 @@ import {
   noticeKeyOf,
   type LlmBudgetPeriod,
   type LlmCallSource,
+  type LlmCallUsage,
   type LlmRecordResult,
   type LlmSpendPeriods,
   type LlmSpendStore,
@@ -16,6 +17,11 @@ import {
 export interface CostGuardSettings {
   /** USD per million input tokens (default: gpt-4o-mini list price). */
   priceInputUsdPerMtok: number;
+  /**
+   * llm-cost-caching S2(7): USD per million input tokens read from the
+   * provider's prompt cache (default: gpt-4o-mini, 50% of input).
+   */
+  priceCachedInputUsdPerMtok: number;
   /** USD per million output tokens (default: gpt-4o-mini list price). */
   priceOutputUsdPerMtok: number;
   /** Cap per calendar day in America/Mexico_City. */
@@ -31,12 +37,21 @@ export interface CostGuardSettings {
 export const DEFAULT_COST_GUARD_SETTINGS: Readonly<CostGuardSettings> =
   Object.freeze({
     priceInputUsdPerMtok: 0.15,
+    priceCachedInputUsdPerMtok: 0.075,
     priceOutputUsdPerMtok: 0.6,
     dailyBudgetUsd: 10,
     monthlyBudgetUsd: 200,
     senderLimitPerHour: 40,
     senderLimitPerDay: 120,
   });
+
+/** llm-cost-caching S3: the token counts of one call source. */
+export interface LlmSourceUsage {
+  calls: number;
+  inputTokens: number;
+  cachedInputTokens: number;
+  outputTokens: number;
+}
 
 export type CostGuardOptions = Partial<CostGuardSettings> & {
   /** The shared ledger; absent (test harnesses) = allow all, count tokens. */
@@ -88,6 +103,8 @@ export class CostGuardService {
   private readonly store?: LlmSpendStore;
   private readonly clock: () => Date;
   private aggregate = 0;
+  /** llm-cost-caching S3: per-source token counts of this process. */
+  private readonly usage = new Map<LlmCallSource, LlmSourceUsage>();
   private readonly pending = new Set<Promise<void>>();
   /** Period keys (`day:…` / `month:…`) this process saw spent. */
   private readonly spent = new Set<string>();
@@ -120,15 +137,23 @@ export class CostGuardService {
   }
 
   /** Books one call. Never throws and never delays the caller. */
-  record(
-    usage: { promptTokens: number; completionTokens: number },
-    source: LlmCallSource = 'agent_turn',
-  ): void {
+  record(usage: LlmCallUsage, source: LlmCallSource = 'agent_turn'): void {
     const inputTokens = safeTokens(usage.promptTokens);
     const outputTokens = safeTokens(usage.completionTokens);
+    // llm-cost-caching S2(7): the cached part of the input (never more).
+    const cachedInputTokens = Math.min(
+      safeTokens(usage.cachedPromptTokens ?? 0),
+      inputTokens,
+    );
     this.aggregate += inputTokens + outputTokens;
+    this.count(source, inputTokens, cachedInputTokens, outputTokens);
     if (this.store === undefined) return;
-    const write = this.persist(source, inputTokens, outputTokens);
+    const write = this.persist(
+      source,
+      inputTokens,
+      outputTokens,
+      cachedInputTokens,
+    );
     this.pending.add(write);
     void write.finally(() => this.pending.delete(write));
   }
@@ -136,6 +161,43 @@ export class CostGuardService {
   /** Waits for the ledger writes started so far (tests, shutdown). */
   async flush(): Promise<void> {
     await Promise.all([...this.pending]);
+  }
+
+  /**
+   * llm-cost-caching S3: token counts per call source booked by this
+   * process (the simulator reports the cached-token ratio from them).
+   */
+  usageTotals(): Partial<Record<LlmCallSource, LlmSourceUsage>> {
+    return Object.fromEntries(
+      [...this.usage].map(([source, totals]) => [source, { ...totals }]),
+    );
+  }
+
+  /** Counts only (never content): one log line per call. */
+  private count(
+    source: LlmCallSource,
+    inputTokens: number,
+    cachedInputTokens: number,
+    outputTokens: number,
+  ): void {
+    const totals = this.usage.get(source) ?? {
+      calls: 0,
+      inputTokens: 0,
+      cachedInputTokens: 0,
+      outputTokens: 0,
+    };
+    totals.calls += 1;
+    totals.inputTokens += inputTokens;
+    totals.cachedInputTokens += cachedInputTokens;
+    totals.outputTokens += outputTokens;
+    this.usage.set(source, totals);
+    try {
+      this.logger.log(
+        `llm_usage source=${source} input=${inputTokens} cached=${cachedInputTokens} output=${outputTokens}`,
+      );
+    } catch {
+      // observational only
+    }
   }
 
   /** Tokens booked by this process (diagnostics and tests). */
@@ -255,6 +317,7 @@ export class CostGuardService {
     source: LlmCallSource,
     inputTokens: number,
     outputTokens: number,
+    cachedInputTokens: number,
   ): Promise<void> {
     const at = this.clock();
     const periods = llmSpendPeriods(at);
@@ -265,9 +328,10 @@ export class CostGuardService {
         inputTokens,
         outputTokens,
         usd: estimateLlmUsd(
-          { inputTokens, outputTokens },
+          { inputTokens, outputTokens, cachedInputTokens },
           {
             inputUsdPerMtok: this.settings.priceInputUsdPerMtok,
+            cachedInputUsdPerMtok: this.settings.priceCachedInputUsdPerMtok,
             outputUsdPerMtok: this.settings.priceOutputUsdPerMtok,
           },
         ),

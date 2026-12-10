@@ -46,6 +46,7 @@ describe('CostGuardService (persistent spend cap)', () => {
   it('defaults to the documented caps and gpt-4o-mini prices', () => {
     expect(new CostGuardService().settings).toEqual({
       priceInputUsdPerMtok: 0.15,
+      priceCachedInputUsdPerMtok: 0.075,
       priceOutputUsdPerMtok: 0.6,
       dailyBudgetUsd: 10,
       monthlyBudgetUsd: 200,
@@ -254,6 +255,45 @@ describe('CostGuardService (persistent spend cap)', () => {
       kind: 'allowed',
     });
     await expect(g.llmAllowed()).resolves.toBe(true);
+  });
+
+  it('llm-cost-caching S2(7): books cached input at the cached price, logs counts and keeps per-source totals', async () => {
+    const log = jest
+      .spyOn(Logger.prototype, 'log')
+      .mockImplementation(() => undefined);
+    const store = new InMemoryLlmSpendStore();
+    const record = jest.spyOn(store, 'record');
+    const g = guard(store, { priceCachedInputUsdPerMtok: 0.25 });
+    g.record(
+      {
+        promptTokens: 100_000,
+        completionTokens: 50_000,
+        cachedPromptTokens: 80_000,
+      },
+      'agent_turn',
+    );
+    g.record({ promptTokens: 1000, completionTokens: 0 }, 'agent_turn');
+    await g.flush();
+    // 20k uncached × $1 + 80k cached × $0.25 + 50k out × $2 (per Mtok).
+    expect(record.mock.calls[0][0].usd).toBeCloseTo(0.02 + 0.02 + 0.1, 10);
+    expect(record.mock.calls[0][0].inputTokens).toBe(100_000);
+    expect(log).toHaveBeenCalledWith(
+      'llm_usage source=agent_turn input=100000 cached=80000 output=50000',
+    );
+    expect(g.usageTotals()).toEqual({
+      agent_turn: {
+        calls: 2,
+        inputTokens: 101_000,
+        cachedInputTokens: 80_000,
+        outputTokens: 50_000,
+      },
+    });
+  });
+
+  it('llm-cost-caching S2(7): defaults the cached price to gpt-4o-mini (50% of input)', () => {
+    expect(new CostGuardService().settings.priceCachedInputUsdPerMtok).toBe(
+      0.075,
+    );
   });
 
   it('is NaN-safe', async () => {

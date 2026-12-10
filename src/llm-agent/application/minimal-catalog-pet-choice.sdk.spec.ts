@@ -22,6 +22,7 @@ import { CostGuardService } from './cost-guard.service';
 import { MinimalCartService } from './minimal-cart.service';
 import { MinimalCatalogAgentService } from './minimal-catalog-agent.service';
 import { MINIMAL_PET_CHOICE_TTL_MS } from './gates/pet-choice.gate';
+import { offeredTools } from './offered-tools.fixtures';
 
 /**
  * T4c-2a (S3, S12, S13): the which-pet question on the real customer route.
@@ -223,7 +224,7 @@ function world(lookup: {
         .at(-1)
         ?.messages?.filter((m) => m.role === 'user')
         .at(-1)?.content;
-    const tools = () => Object.keys(seen.at(-1)?.tools ?? {});
+    const tools = () => offeredTools(seen.at(-1));
     const toolOutputs = (name: string) =>
       outputs.filter((o) => o.toolName === name).map((o) => o.output);
     return { agent, seen, system, lastUser, tools, turn, toolOutputs };

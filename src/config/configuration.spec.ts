@@ -26,6 +26,7 @@ describe('configuration()', () => {
     'LLM_HISTORY_TURNS',
     'LLM_MONTHLY_TOKEN_CEILING',
     'LLM_PRICE_INPUT_USD_PER_MTOK',
+    'LLM_PRICE_CACHED_INPUT_USD_PER_MTOK',
     'LLM_PRICE_OUTPUT_USD_PER_MTOK',
     'LLM_DAILY_BUDGET_USD',
     'LLM_MONTHLY_BUDGET_USD',
@@ -129,6 +130,7 @@ describe('configuration()', () => {
     it('reads the cost guard knobs, with documented defaults', () => {
       for (const key of [
         'LLM_PRICE_INPUT_USD_PER_MTOK',
+        'LLM_PRICE_CACHED_INPUT_USD_PER_MTOK',
         'LLM_PRICE_OUTPUT_USD_PER_MTOK',
         'LLM_DAILY_BUDGET_USD',
         'LLM_MONTHLY_BUDGET_USD',
@@ -143,6 +145,7 @@ describe('configuration()', () => {
       expect(llm.inboundTextMaxChars).toBe(1000);
       expect(llm.costGuard).toEqual({
         priceInputUsdPerMtok: 0.15,
+        priceCachedInputUsdPerMtok: 0.075,
         priceOutputUsdPerMtok: 0.6,
         dailyBudgetUsd: 10,
         monthlyBudgetUsd: 200,
@@ -151,6 +154,7 @@ describe('configuration()', () => {
       });
       Object.assign(process.env, {
         LLM_PRICE_INPUT_USD_PER_MTOK: '2.5',
+        LLM_PRICE_CACHED_INPUT_USD_PER_MTOK: '1.25',
         LLM_PRICE_OUTPUT_USD_PER_MTOK: '10',
         LLM_DAILY_BUDGET_USD: '3.5',
         LLM_MONTHLY_BUDGET_USD: '90',
@@ -164,6 +168,7 @@ describe('configuration()', () => {
       expect(custom.inboundTextMaxChars).toBe(800);
       expect(custom.costGuard).toEqual({
         priceInputUsdPerMtok: 2.5,
+        priceCachedInputUsdPerMtok: 1.25,
         priceOutputUsdPerMtok: 10,
         dailyBudgetUsd: 3.5,
         monthlyBudgetUsd: 90,

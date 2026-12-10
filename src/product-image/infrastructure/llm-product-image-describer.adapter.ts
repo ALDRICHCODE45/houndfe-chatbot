@@ -11,6 +11,8 @@ import type {
   ProductImageRecognition,
 } from '../domain/product-image';
 import { describeError } from '../../common/log-safe';
+import { llmCallUsage } from '../../llm-agent/domain/llm-spend';
+import { PRODUCT_IMAGE_CACHE_KEY } from '../../llm-agent/domain/prompt-cache';
 
 export const DEFAULT_PRODUCT_IMAGE_TIMEOUT_MS = 15_000;
 /** Cost protection S3: LLM_MAX_OUTPUT_TOKENS default when none is wired. */
@@ -179,16 +181,12 @@ export class LlmProductImageDescriberAdapter implements ProductImageDescriberPor
       output: Output.object({ schema: descriptionSchema }),
       abortSignal: controller.signal,
       maxOutputTokens: this.maxOutputTokens,
+      // llm-cost-caching S2(3): its own fixed prompt, its own cache key.
+      providerOptions: { openai: { promptCacheKey: PRODUCT_IMAGE_CACHE_KEY } },
     });
     try {
       const result = await Promise.race([call, timeout]);
-      this.costGuard?.record(
-        {
-          promptTokens: result.usage?.inputTokens ?? 0,
-          completionTokens: result.usage?.outputTokens ?? 0,
-        },
-        'product_image',
-      );
+      this.costGuard?.record(llmCallUsage(result.usage), 'product_image');
       return result.output;
     } catch (error) {
       if (controller.signal.aborted) throw new DescriberTimeoutError();

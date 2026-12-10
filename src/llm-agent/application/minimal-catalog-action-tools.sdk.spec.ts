@@ -1,6 +1,6 @@
 import { Logger } from '@nestjs/common';
 import type { ConfigService } from '@nestjs/config';
-import { generateText } from 'ai';
+import { asSchema, generateText, type Tool } from 'ai';
 import { MockLanguageModelV4 } from 'ai/test';
 import type {
   BackorderBot,
@@ -76,6 +76,12 @@ import {
   BO_SENDER,
   reservedBackorder,
 } from './minimal-backorder-checkout.fixtures';
+import { offeredTools, unavailableTools } from './offered-tools.fixtures';
+import {
+  AGENT_PROMPT_CACHE_KEY,
+  TOOL_NOT_AVAILABLE_NOW,
+  TURN_CONTEXT_HEADER,
+} from '../domain/prompt-cache';
 
 /**
  * natural-language T3 (S1, S3): action tools for the model. Each tool calls
@@ -381,7 +387,8 @@ function setup(options: Options = {}) {
       ...extra,
     });
   };
-  const toolsOf = (index = 0) => Object.keys(seen[index]?.tools ?? {});
+  // llm-cost-caching S2(2): the tools the model can call (all declared).
+  const toolsOf = (index = 0) => offeredTools(seen[index]);
   const systemOf = (index = 0) => {
     const value = seen[index]?.system;
     if (typeof value !== 'string') throw new Error('no system prompt');
@@ -1235,5 +1242,148 @@ describe('natural-language T3: action tools for the model', () => {
       ]);
       expect((await h.store.get(SENDER))?.data.minimalCart).toBeUndefined();
     });
+  });
+});
+
+/**
+ * llm-cost-caching S2 (T1): the request prefix OpenAI caches (tools, then
+ * the system prompt) is byte-identical whatever the customer's state; only
+ * the final turn-context block and the callable subset change.
+ */
+describe('llm-cost-caching S2: stable prompt prefix across customer states', () => {
+  beforeEach(() => {
+    jest.useFakeTimers({
+      now: BO_NOW,
+      doNotFake: [
+        'nextTick',
+        'queueMicrotask',
+        'setImmediate',
+        'clearImmediate',
+        'setTimeout',
+        'clearTimeout',
+        'setInterval',
+        'clearInterval',
+        'performance',
+        'hrtime',
+      ],
+    });
+    jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
+  });
+  afterEach(() => {
+    jest.useRealTimers();
+    jest.restoreAllMocks();
+  });
+
+  const TEXT = 'oigan, ¿qué croquetas manejan para perro adulto?';
+  type Seen = { system?: unknown; tools?: Record<string, unknown> };
+  const states = (): Array<[string, Options]> => [
+    ['nothing open', { actions: fakeActions().port }],
+    [
+      'open appointment',
+      { actions: fakeActions().port, appointmentContext: APPOINTMENT_CONTEXT },
+    ],
+    ['placed unpaid order', { actions: fakeActions().port, placed: {} }],
+    [
+      'waiting backorder',
+      { actions: fakeActions().port, backorders: [waiting()] },
+    ],
+    [
+      'reserved backorder',
+      { actions: fakeActions().port, backorders: [reservedBackorder()] },
+    ],
+  ];
+  const firstCall = async (options: Options): Promise<Seen> => {
+    const h = setup(options);
+    await h.turn(TEXT, [say('Tenemos varias.')]);
+    expect(h.seen).toHaveLength(1);
+    return h.seen[0];
+  };
+  const systemText = (seen: Seen): string => {
+    if (typeof seen.system !== 'string') throw new Error('no system prompt');
+    return seen.system;
+  };
+  const staticPrefix = (seen: Seen): string => {
+    const system = systemText(seen);
+    const at = system.indexOf(TURN_CONTEXT_HEADER);
+    expect(at).toBeGreaterThan(0);
+    return system.slice(0, at);
+  };
+  /** What the provider receives for each tool, in order. */
+  const declared = async (seen: Seen) =>
+    Promise.all(
+      Object.entries(seen.tools ?? {}).map(async ([name, definition]) => {
+        const t = definition as Tool;
+        return {
+          name,
+          description: t.description,
+          strict: t.strict,
+          schema: await asSchema(t.inputSchema).jsonSchema,
+        };
+      }),
+    );
+
+  it('the static system prefix and the declared tools (names, order, descriptions, schemas) are byte-identical across states', async () => {
+    const seen: Seen[] = [];
+    for (const [, options] of states()) seen.push(await firstCall(options));
+    const prefixes = seen.map(staticPrefix);
+    for (const prefix of prefixes) expect(prefix).toBe(prefixes[0]);
+    const tools = await Promise.all(seen.map(declared));
+    for (const shape of tools)
+      expect(JSON.stringify(shape)).toBe(JSON.stringify(tools[0]));
+    // Every state-gated action of this harness is declared every time.
+    expect(tools[0].map((t) => t.name)).toEqual(
+      expect.arrayContaining([
+        'getPaymentDetails',
+        'confirmMyBackorder',
+        'changeAppointment',
+        'cancelAppointment',
+        'choosePayInStore',
+        'reportPayment',
+      ]),
+    );
+    // What changes: the callable subset and the turn context.
+    expect(offeredTools(seen[0])).not.toContain('changeAppointment');
+    expect(offeredTools(seen[1])).toContain('changeAppointment');
+    expect(offeredTools(seen[0])).not.toContain('reportPayment');
+    expect(offeredTools(seen[2])).toContain('reportPayment');
+    expect(systemText(seen[1]).slice(prefixes[1].length)).toContain(
+      APPOINTMENT_CONTEXT,
+    );
+    expect(prefixes[0]).not.toContain(APPOINTMENT_CONTEXT);
+    for (const s of seen)
+      expect(
+        (s as { providerOptions?: { openai?: { promptCacheKey?: string } } })
+          .providerOptions?.openai?.promptCacheKey,
+      ).toBe(AGENT_PROMPT_CACHE_KEY);
+    // The style directive (per customer) is the last datum.
+    expect(systemText(seen[0])).toMatch(/Estilo del cliente: [^\n]*$/);
+  });
+
+  it('a tool that does not apply is declared but not callable, named in the turn context, and refused server-side without running', async () => {
+    const actions = fakeActions();
+    const h = setup({ actions: actions.port });
+    await h.turn(TEXT, [say('Tenemos varias.')]);
+    const seen = h.seen[0];
+    expect(unavailableTools(seen)).toEqual(
+      expect.arrayContaining(['changeAppointment', 'cancelAppointment']),
+    );
+    expect(systemText(seen)).toMatch(
+      /Herramientas no disponibles en este turno[^\n]*changeAppointment/,
+    );
+    // The model cannot call it (allowed_tools); a call anyway is refused.
+    const change = seen.tools!.changeAppointment as Tool;
+    await expect(
+      change.execute!({}, {
+        toolCallId: 'c1',
+        messages: [],
+        context: {},
+      } as never),
+    ).resolves.toEqual({
+      ok: false,
+      error: TOOL_NOT_AVAILABLE_NOW,
+      guarded: true,
+    });
+    expect(actions.changeAppointment).not.toHaveBeenCalled();
   });
 });

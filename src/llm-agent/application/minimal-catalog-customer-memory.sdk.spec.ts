@@ -25,6 +25,7 @@ import {
   FORGET_MY_DATA_REPLY,
   MinimalCatalogAgentService,
 } from './minimal-catalog-agent.service';
+import { TURN_CONTEXT_HEADER } from '../domain/prompt-cache';
 
 /**
  * S1 persistent customer memory on the real customer route: the stored
@@ -672,6 +673,16 @@ describe('T4b-fix A2-A4: the pet store never holds the reply', () => {
   // the tact instruction appended.
   const PET_MEMORY_INSTRUCTIONS_TEXT = PET_MEMORY_INSTRUCTIONS_T4C1;
   const STUB_LINE = 'Mascota conocida: "Bruno" (stub)';
+  // llm-cost-caching S2(1): the instructions are static; the pet lines are
+  // per-customer data in the final turn-context block.
+  const expectPetPrompt = (system: string, petLine: string) => {
+    expect(system).toContain(`\n\n${PET_MEMORY_INSTRUCTIONS_TEXT}`);
+    const context = system.slice(system.indexOf(TURN_CONTEXT_HEADER));
+    expect(system.indexOf(TURN_CONTEXT_HEADER)).toBeGreaterThan(
+      system.indexOf(PET_MEMORY_INSTRUCTIONS_TEXT),
+    );
+    expect(context).toContain(`\n${petLine}`);
+  };
   const REPLY = 'Hola, ¿en qué le ayudo?';
   const NOT_YET = Symbol('not yet');
   const flush = async () => {
@@ -720,9 +731,7 @@ describe('T4b-fix A2-A4: the pet store never holds the reply', () => {
     const h = harness(new InMemoryCustomerProfileStore(), undefined, pets);
     const result = await h.turn('hola', [[say(REPLY)]]);
     expect(result.reply).toBe(REPLY);
-    expect(h.system()).toContain(
-      `\n\n${PET_MEMORY_INSTRUCTIONS_TEXT}\n${STUB_LINE}`,
-    );
+    expectPetPrompt(h.system(), STUB_LINE);
     // The prompt is built after the prepare settled.
     expect(pets.prepare.mock.calls).toEqual([[SENDER]]);
     expect(pets.prepare.mock.invocationCallOrder[0]).toBeLessThan(
@@ -761,9 +770,7 @@ describe('T4b-fix A2-A4: the pet store never holds the reply', () => {
     const result = await settled(turn);
     expect(result).not.toBe(NOT_YET);
     expect((result as { reply: string }).reply).toBe(REPLY);
-    expect(h.system()).toContain(
-      `${PET_MEMORY_INSTRUCTIONS_TEXT}\n${STUB_LINE}`,
-    );
+    expectPetPrompt(h.system(), STUB_LINE);
   });
 
   it('A2: a prepare past the 1500 ms budget does not hold the turn; the prompt uses the state the store already has', async () => {
@@ -782,9 +789,7 @@ describe('T4b-fix A2-A4: the pet store never holds the reply', () => {
     const result = await settled(turn);
     expect(result).not.toBe(NOT_YET);
     expect((result as { reply: string }).reply).toBe(REPLY);
-    expect(h.system()).toContain(
-      `${PET_MEMORY_INSTRUCTIONS_TEXT}\nMascota conocida: "Bruno" (stale)`,
-    );
+    expectPetPrompt(h.system(), 'Mascota conocida: "Bruno" (stale)');
   });
 
   it('A2: past the budget the turn writes no pets (tool or deterministic); the prepare finishes in the background and the next turn writes again', async () => {
@@ -1006,9 +1011,7 @@ describe('T4b-fix A2-A4: the pet store never holds the reply', () => {
     const result = await h.turn('hola', [[say(REPLY)]]);
     expect(result.reply).toBe(REPLY);
     expect(pets.prepare.mock.calls).toEqual([[SENDER], [SENDER]]);
-    expect(h.system()).toContain(
-      `${PET_MEMORY_INSTRUCTIONS_TEXT}\n${STUB_LINE}`,
-    );
+    expectPetPrompt(h.system(), STUB_LINE);
   });
 
   it('D2: a warm-up during a running turn never flips petsOverBudget for that turn', async () => {

@@ -11,6 +11,8 @@ import {
   type ReceiptExtractionPort,
 } from '../domain/receipt-extraction.port';
 import { describeError } from '../../common/log-safe';
+import { llmCallUsage } from '../../llm-agent/domain/llm-spend';
+import { RECEIPT_VISION_CACHE_KEY } from '../../llm-agent/domain/prompt-cache';
 
 export const DEFAULT_RECEIPT_EXTRACTION_TIMEOUT_MS = 15_000;
 /** Cost protection S3: LLM_MAX_OUTPUT_TOKENS default when none is wired. */
@@ -184,16 +186,12 @@ export class LlmReceiptExtractionAdapter implements ReceiptExtractionPort {
       output: Output.object({ schema: extractionSchema }),
       abortSignal: controller.signal,
       maxOutputTokens: this.maxOutputTokens,
+      // llm-cost-caching S2(3): its own fixed prompt, its own cache key.
+      providerOptions: { openai: { promptCacheKey: RECEIPT_VISION_CACHE_KEY } },
     });
     try {
       const result = await Promise.race([call, timeout]);
-      this.costGuard?.record(
-        {
-          promptTokens: result.usage?.inputTokens ?? 0,
-          completionTokens: result.usage?.outputTokens ?? 0,
-        },
-        'receipt_vision',
-      );
+      this.costGuard?.record(llmCallUsage(result.usage), 'receipt_vision');
       return result.output;
     } catch (error) {
       if (controller.signal.aborted) throw new ExtractionTimeoutError();

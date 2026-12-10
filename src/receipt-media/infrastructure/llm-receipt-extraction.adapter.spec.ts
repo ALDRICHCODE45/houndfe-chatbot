@@ -1,6 +1,7 @@
 import type { GenerateTextFn } from '../../llm-agent/infrastructure/generate-text.provider';
 import type { ReceiptExtractionInput } from '../domain/receipt-extraction.port';
 import { LlmReceiptExtractionAdapter } from './llm-receipt-extraction.adapter';
+import { RECEIPT_VISION_CACHE_KEY } from '../../llm-agent/domain/prompt-cache';
 
 type CallArgs = {
   system: string;
@@ -321,6 +322,15 @@ describe('LlmReceiptExtractionAdapter', () => {
       { promptTokens: 700, completionTokens: 40 },
       'receipt_vision',
     );
+  });
+
+  it('llm-cost-caching S2(3): sends its own prompt cache key', async () => {
+    const generate = fakeModel(RECEIPT_OUTPUT);
+    await adapterWith(generate).extract(PNG_INPUT);
+    expect(
+      (callArgs(generate) as CallArgs & { providerOptions?: unknown })
+        .providerOptions,
+    ).toEqual({ openai: { promptCacheKey: RECEIPT_VISION_CACHE_KEY } });
   });
 
   it('caps the output tokens (S3; default 600, configurable)', async () => {

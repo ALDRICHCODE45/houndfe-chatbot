@@ -155,16 +155,63 @@ export function llmSpendPeriods(at: Date): LlmSpendPeriods {
 const tokens = (value: number) =>
   Number.isFinite(value) && value > 0 ? value : 0;
 
-/** Estimated USD of one call from per-million-token prices. */
+/**
+ * Estimated USD of one call from per-million-token prices.
+ * llm-cost-caching S2(7): the cached part of the input (never more than
+ * the input) is priced at `cachedInputUsdPerMtok` (default: the input price),
+ * so the estimate matches the provider's bill.
+ */
 export function estimateLlmUsd(
-  usage: { inputTokens: number; outputTokens: number },
-  prices: { inputUsdPerMtok: number; outputUsdPerMtok: number },
+  usage: {
+    inputTokens: number;
+    outputTokens: number;
+    cachedInputTokens?: number;
+  },
+  prices: {
+    inputUsdPerMtok: number;
+    outputUsdPerMtok: number;
+    cachedInputUsdPerMtok?: number;
+  },
 ): number {
+  const input = tokens(usage.inputTokens);
+  const cached = Math.min(tokens(usage.cachedInputTokens ?? 0), input);
   return (
-    (tokens(usage.inputTokens) * prices.inputUsdPerMtok +
+    ((input - cached) * prices.inputUsdPerMtok +
+      cached * (prices.cachedInputUsdPerMtok ?? prices.inputUsdPerMtok) +
       tokens(usage.outputTokens) * prices.outputUsdPerMtok) /
     1_000_000
   );
+}
+
+/** The usage of one LLM call as the cost guard books it. */
+export interface LlmCallUsage {
+  promptTokens: number;
+  completionTokens: number;
+  /** Input tokens read from the provider's prompt cache (part of input). */
+  cachedPromptTokens?: number;
+}
+
+/**
+ * llm-cost-caching S2(7): the AI SDK usage (`inputTokens`, `outputTokens`,
+ * `inputTokenDetails.cacheReadTokens`; structural, no SDK import) as the
+ * cost guard books it. Missing counts are 0; no cache hit, no cached field.
+ */
+export function llmCallUsage(
+  usage:
+    | {
+        inputTokens?: number;
+        outputTokens?: number;
+        inputTokenDetails?: { cacheReadTokens?: number };
+      }
+    | undefined,
+): LlmCallUsage {
+  const cachedPromptTokens = usage?.inputTokenDetails?.cacheReadTokens ?? 0;
+  return {
+    promptTokens: usage?.inputTokens ?? 0,
+    completionTokens: usage?.outputTokens ?? 0,
+    // Only a reported cache hit adds the field (callers' shape unchanged).
+    ...(cachedPromptTokens > 0 ? { cachedPromptTokens } : {}),
+  };
 }
 
 /**

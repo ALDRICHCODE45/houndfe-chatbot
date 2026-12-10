@@ -2,7 +2,15 @@ import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { randomUUID } from 'node:crypto';
 import { openai } from '@ai-sdk/openai';
-import { Output, stepCountIs, tool, type ModelMessage, type ToolSet } from 'ai';
+import {
+  Output,
+  stepCountIs,
+  tool,
+  type JSONValue,
+  type Tool,
+  type ModelMessage,
+  type ToolSet,
+} from 'ai';
 import { z } from 'zod';
 import {
   CHATBOT_API_CLIENT,
@@ -38,6 +46,14 @@ import type {
 } from '../domain/minimal-cart-quantity';
 import { hasKeepOnlyCartEvidence } from '../domain/minimal-cart-keep-only';
 import { SYSTEM_PROMPT } from '../domain/system-prompt';
+import {
+  AGENT_PROMPT_CACHE_KEY,
+  RESTOCK_CLASSIFIER_CACHE_KEY,
+  TOOL_NOT_AVAILABLE_NOW,
+  toolAvailabilityRule,
+  turnContextBlock,
+  unavailableToolsLine,
+} from '../domain/prompt-cache';
 import { toWhatsAppText } from '../domain/whatsapp-text';
 import { classifyConfirmationReply } from '../domain/confirmation-reply';
 import {
@@ -272,6 +288,7 @@ import {
   budgetTeamSummary,
   capInboundText,
   LLM_BUDGET_EXHAUSTED_REPLY,
+  llmCallUsage,
   SENDER_LIMIT_REPLY,
   senderLimitTeamSummary,
 } from '../domain/llm-spend';
@@ -760,6 +777,42 @@ const imitatedDeliveryCheck = (text: string): 'confirm' | 'missing' | null =>
 
 const toolError = (kind: string) => ({ ok: false as const, error: kind });
 
+/**
+ * llm-cost-caching S2(2): the tool objects declared as unavailable this turn
+ * (see `unavailableTools`); identity-keyed, so the set needs no cleanup.
+ */
+const UNAVAILABLE_TOOLS = new WeakSet<object>();
+
+/** S2(2): the names of the declared tools that are not callable this turn. */
+function unavailableToolNames(tools: ToolSet): string[] {
+  return Object.entries(tools)
+    .filter(([, definition]) => UNAVAILABLE_TOOLS.has(definition))
+    .map(([name]) => name);
+}
+
+/**
+ * S2(2)/S2(3): the OpenAI options of the agent calls: the prompt cache key
+ * and, when some declared tool does not apply, the callable subset
+ * (`tool_choice: allowed_tools`; the declared `tools` stay identical, so
+ * the cached prefix does too).
+ */
+function agentProviderOptions(
+  tools: ToolSet,
+  unavailable: readonly string[],
+): { openai: Record<string, JSONValue> } {
+  const callable = Object.keys(tools).filter(
+    (name) => !unavailable.includes(name),
+  );
+  return {
+    openai: {
+      promptCacheKey: AGENT_PROMPT_CACHE_KEY,
+      ...(unavailable.length > 0 && callable.length > 0
+        ? { allowedTools: { toolNames: callable } }
+        : {}),
+    },
+  };
+}
+
 /** T4c-1 G2: the forgetPet tool result for each store outcome. */
 const forgetPetResult = (outcome: ForgetPetOutcome) =>
   outcome === 'archived' || outcome === 'removed'
@@ -891,6 +944,29 @@ const EXPIRATION_TOOL_UUID = z
   .regex(
     /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i,
   );
+/** llm-cost-caching S2(2): one declaration, available or not this turn. */
+const PREPARE_EXPIRATION_TOOL = {
+  description:
+    'Prepara (NO registra) una consulta de información de caducidad ' +
+    'para un producto ya identificado en esta conversación. La ' +
+    'aplicación responde el resultado verificado. Si no tiene variantes, omite variantId.',
+  inputSchema: z.strictObject({
+    productId: EXPIRATION_TOOL_UUID,
+    variantId: EXPIRATION_TOOL_UUID.optional(),
+  }),
+};
+/** llm-cost-caching S2(2): one declaration, available or not this turn. */
+const PREPARE_RESTOCK_TOOL = {
+  description:
+    'Prepara (NO registra) una consulta de reposición para un producto ya ' +
+    'verificado en esta conversación. La aplicación pide la confirmación. ' +
+    'Si el producto no salió en la conversación, llame antes searchCatalog ' +
+    'en esta misma respuesta; nunca invente el productId.',
+  inputSchema: z.strictObject({
+    productId: z.uuid(),
+    variantId: z.uuid().optional(),
+  }),
+};
 const EXPIRATION_INSTRUCTIONS_FRAGMENT =
   '\n\nHerramienta prepareExpiration: consulta con el equipo si hay información ' +
   'de caducidad o vencimiento de un producto YA identificado en esta ' +
@@ -1248,6 +1324,15 @@ const ACTION_TOOL_RULES: Readonly<Record<string, string>> = Object.freeze({
   forgetMyData: FORGET_MY_DATA_RULE,
   getMyAppointment: GET_MY_APPOINTMENT_RULE,
 });
+
+/** llm-cost-caching S2(2): one declaration, available or not this turn. */
+const CHOOSE_PAY_IN_STORE_TOOL = {
+  description:
+    'El cliente elige pagar su pedido registrado al recogerlo en la ' +
+    'tienda (como el botón «Pagar en tienda»). La aplicación lo ' +
+    'aparta y le dice hasta cuándo. No acepta argumentos.',
+  inputSchema: z.strictObject({}),
+};
 
 /** A backorder folio as the customer may write it («BO-000012»). */
 const BACKORDER_FOLIO_INPUT = z
@@ -5605,7 +5690,12 @@ export class MinimalCatalogAgentService
           ),
       stateRun?.state ?? null,
     );
-    const actionNames = Object.keys(actionTools);
+    // llm-cost-caching S2(2): only the action tools this state offers get
+    // their rule (an unavailable one is declared, never callable).
+    const unavailableActions = new Set(unavailableToolNames(actionTools));
+    const actionNames = Object.keys(actionTools).filter(
+      (name) => !unavailableActions.has(name),
+    );
     const actionSection =
       actionNames.length === 0
         ? ''
@@ -5668,10 +5758,6 @@ export class MinimalCatalogAgentService
               ? ''
               : ' y ese variantId'
           }; nunca con otro producto.`;
-    const baseInstructions = instructionsFor(
-      restockAvailable,
-      expirationAvailable,
-    );
     const pendingIntent = cartConversation?.pendingIntent ?? null;
     // Bounded pending summary: operation, groundable count and the chosen
     // server-owned label/reference so a later explicit quantity can target the
@@ -5708,168 +5794,166 @@ export class MinimalCatalogAgentService
               hasVariant: selection.variantId !== undefined,
             })),
           );
-    const cartInstructions = this.cart
-      ? baseInstructions.replace(
-          'No realizas compras, ventas, pagos ni cambios de datos.',
-          'Puede mantener el carrito; no realiza ventas, pagos ni reservas de inventario.',
-        ) +
-        '\n\nCarrito: solo cambie el carrito si el cliente lo pide explícitamente. Al encontrar un producto ofrezca un solo siguiente paso claro ("¿Se lo agrego al carrito?"; de tú: "¿Te lo agrego al carrito?"); no pregunte por la entrega ni por recoger en tienda antes de que haya carrito. Use getCart para consultarlo, también después de un reinicio. ' +
-        'Las herramientas de carrito usan selectionRef, NO un productId/variantId: copie el cartSelectionRef EXACTO que devolvió searchCatalog/checkStock/getCart para ese producto o presentación; nunca invente ni reutilice una referencia de otro renglón. ' +
-        'Use setCartItem con la presentación elegida y la cantidad TOTAL deseada (quantity), no un incremento. ' +
-        'Use adjustCartItem con un delta firmado para sumar o quitar unidades (delta: 2 agrega, delta: -1 quita). La aplicación calcula el nuevo total; un delta positivo también crea un renglón nuevo. ' +
-        'En ambas, quantityText debe ser el fragmento LITERAL del mensaje actual que respalda el número (por ejemplo "2", "una"); si no lo cita, la aplicación pedirá aclaración. ' +
-        'Interprete lenguaje cotidiano: «Agrega 2» suma dos con adjustCartItem(delta: 2); «Déjame 2» fija dos en total con setCartItem(quantity: 2); ' +
-        '«Quita uno» resta una unidad con adjustCartItem(delta: -1). «Solo deja las croquetas», «quita todo lo demás» o «que solo contenga las croquetas»: llame getCart si hace falta, luego keepOnlyCartItems con keepSelectionRefs: los cartSelectionRef de cada renglón que se queda, obtenidos de getCart en este turno; nunca elimine renglones uno por uno para esa solicitud. «Quita el ibuprofeno» elimina un renglón completo: llame setCartItem(quantity: 0, quantityText: null) para ese renglón; no hay número que citar, así que nunca cite un "0" ni cantidades del carrito que el cliente no escribió. «Agrega otra unidad» suma UNA unidad con adjustCartItem(delta: 1), citando el fragmento literal ("otra unidad" o "otra"); no fije el total con setCartItem. Cuando el producto y su presentación ya estén identificados (el que acaba de mostrar, el único renglón del carrito o la presentación que eligió el cliente), use directamente adjustCartItem o setCartItem: «Agrégame uno», «agrégalo», «sí, agréguela», «quiero 2», «dame dos» o «sí» a su pregunta "¿Se lo agrego al carrito?" agregan ese producto; si el cliente no dijo cantidad, use delta: null y quantityText: null (la aplicación agrega 1 y lo dice). «Cambia la cantidad a 2» fija el total con setCartItem. prepareCartItem es solo para conservar una cantidad explícita mientras falta elegir la presentación; si la selección ya está resuelta la aplicación la agrega de verdad. Nunca diga que registró la intención ni que algo quedó en el carrito: la aplicación confirma el carrito real. Si mostró varios productos o presentaciones y el cliente no dijo cuál, pregunte cuál, sin elegir por él. ' +
-        'Si el cliente da una cantidad explícita ANTES de elegir la presentación, llame prepareCartItem en ESA MISMA respuesta para conservar la cantidad, y pregunte la presentación después; no la adivine ni la posponga. ' +
-        'Cuando el cliente confirme o aclare la presentación y ya exista una solicitud pendiente, continúe esa solicitud con continuation: true y NO repita la cantidad. Una cantidad nueva explícita reemplaza la pendiente. ' +
-        '«Sí, la de 500mg», «quiero el de 2 kg» o «la de 7 piezas» eligen una presentación sin decir cantidad: si no hay cantidad pendiente, use adjustCartItem con el selectionRef de esa presentación, delta: null y quantityText: null (la aplicación agrega 1 y lo dice). El número de la presentación (500mg, 2 kg, 7 piezas) nunca es la cantidad; «quiero 2 de 7 piezas» o «dos bolsas de 2 kg» sí dicen la cantidad. «Un ibuprofeno de 500» indica una unidad: cite "un", no la dosis. Nunca use setCartItem(quantity: 0) para elegir presentación. ' +
-        'No convierta un ajuste en una cantidad absoluta ni repita el ajuste tras un fallo. ' +
-        'Consulte getCart si necesita recuperar o aclarar qué renglón se modifica, especialmente tras un reinicio. Nunca elija una presentación ni una cantidad por su cuenta; pregunte si faltan. ' +
-        CART_VARIANT_GUIDANCE +
-        (stateRun === null
-          ? REORDER_INSTRUCTIONS_FRAGMENT
-          : REORDER_INSTRUCTIONS_FRAGMENT.replace(
-              REORDER_STATUS_TAIL,
-              REORDER_STATUS_TAIL_WITH_STATE,
-            )) +
-        (this.pets === undefined ? '' : REORDER_PET_INSTRUCTIONS_FRAGMENT) +
-        ' ' +
-        'No envíe precios ni senderId: la aplicación los obtiene y confirma el resultado. Si getCart no logra verificar el carrito, no suponga que está vacío. ' +
-        'El carrito no reserva existencias, no incluye envío y no crea pedidos. No ofrezca cobrar ni cerrar la compra en esta ruta. ' +
-        (checkoutRun === null
-          ? 'Cuando el cliente quiera comprar, continuar o revisar su compra, llame reviewCheckout sin argumentos. '
-          : 'Si el cliente quiere comprar o continuar con la compra, NO llame reviewCheckout: llame lookupCheckoutCustomer (ver Datos de entrega). Llame reviewCheckout sin argumentos solo si pide revisar cuánto lleva su carrito; el resumen de su pedido pendiente o ya registrado lo muestra la aplicación, no esta herramienta. ' +
-            CART_CLOSING_RULE) +
-        'reviewCheckout es solo una revisión con precios y existencias frescos; no recopila ni guarda datos del cliente, no cotiza envío ni registra pedidos. La aplicación comunica el subtotal y lo que falta; nunca interprete incomplete como una compra lista o confirmada.' +
-        (checkoutRun === null ? '' : CHECKOUT_INSTRUCTIONS_FRAGMENT) +
-        (checkoutRun !== null && this.orderAvailable()
-          ? this.shippingAvailable()
-            ? ORDER_INSTRUCTIONS_FRAGMENT.replace(
-                '; el envío no está incluido.',
-                '.',
-              )
-            : ORDER_INSTRUCTIONS_FRAGMENT
-          : '') +
-        (checkoutRun !== null && this.shippingAvailable()
-          ? SHIPPING_INSTRUCTIONS_FRAGMENT
-          : '') +
-        selectionContext +
-        pendingContext +
-        (pick === undefined
-          ? ''
-          : `\nEl cliente eligió en la lista del mensaje anterior: ${JSON.stringify(pick.text)} (selectionRef: ${pick.reference}). Continúe su solicitud con esa selectionRef EXACTA; no elija otra.`)
-      : baseInstructions;
+    // llm-cost-caching S2(1): the static instructions of this deployment
+    // (same wording and order on every turn) come first; every per-customer
+    // and per-turn datum follows in ONE final block (`turnContext`), so the
+    // tools + static prefix is byte-identical across customers and turns.
+    // llm-cost-caching S2(2): every tool of this deployment is declared on
+    // every turn, in the same order and with the same description and
+    // schema; a tool that does not apply in this state is declared as
+    // unavailable (refused server-side) and left out of the allowed list.
+    const unavailable = (tools: ToolSet) =>
+      this.unavailableTools(tools, traceId);
+    const tools: ToolSet = {
+      ...this.buildTools(
+        allowedIds,
+        currentIds,
+        traceId,
+        restockRun,
+        expirationReply,
+        input,
+        cartReply,
+        cartConversation,
+        checkoutRun,
+        imageRun,
+        reorderRun,
+        catalogRun,
+      ),
+      ...this.memoryTools(input.senderId, memoryRun, petChoiceRun, styled, {
+        request: input.text,
+        ...(petContinuation === undefined
+          ? {}
+          : {
+              continued: true as const,
+              ...(petContinuation.written
+                ? { answeredDiminutive: petContinuation.diminutive }
+                : {}),
+            }),
+      }),
+      ...(petChoiceRun === null && this.petChoices !== undefined
+        ? unavailable(
+            this.petChoiceTools(
+              input,
+              { attempted: true, value: null },
+              memoryRun,
+              styled,
+              traceId,
+            ),
+          )
+        : this.petChoiceTools(input, petChoiceRun, memoryRun, styled, traceId)),
+      ...this.askTeamTools(input, askTeamRun, traceId),
+      ...this.customerStateTools(
+        stateRun,
+        traceId,
+        checkoutRun === null ? null : input.senderId,
+      ),
+      ...(paymentRun === null
+        ? unavailable(
+            this.paymentTools(input, { attempted: true, value: null }, traceId),
+          )
+        : this.paymentTools(input, paymentRun, traceId, {
+            // T17 (S20): the open orders a folio may name, and this chat's.
+            orders: stateRun?.state.orders ?? null,
+            placed,
+            // T14 (S17): a delivery order says why transfer is its method.
+            deliveryLead:
+              placed !== null &&
+              orderFulfilment(
+                stateRun?.state.orders?.find(
+                  (order) => order.saleId === placed.saleId,
+                ),
+                placed,
+              ) === 'delivery'
+                ? deliveryPaymentLead(placed.folio, placed.totalCents)
+                : null,
+            previousAssistant,
+          })),
+      ...this.storeInfoTools(
+        storeInfoRun,
+        // T2-fix J3: the which-pet / memory question keeps the request
+        // and re-runs it after the answer: the store part waits for it.
+        () => petChoiceRun?.value != null || memoryRun.value !== null,
+        traceId,
+        input.text,
+      ),
+      ...(complementRun === null &&
+      this.cart !== undefined &&
+      this.profiles !== undefined
+        ? unavailable(
+            this.complementTools(
+              { value: null, claimed: true, declined: true },
+              allowedIds,
+              imageRun,
+              cartReply,
+              traceId,
+            ),
+          )
+        : this.complementTools(
+            complementRun,
+            allowedIds,
+            imageRun,
+            cartReply,
+            traceId,
+          )),
+      ...(declineRun === null && this.profiles !== undefined
+        ? unavailable(
+            this.declineTools(
+              input.senderId,
+              { attempted: true },
+              complementRun,
+              traceId,
+            ),
+          )
+        : this.declineTools(
+            input.senderId,
+            declineRun,
+            complementRun,
+            traceId,
+          )),
+      ...actionTools,
+    };
+    const unavailableNames = unavailableToolNames(tools);
+    const turnContext = turnContextBlock([
+      paymentRun === null
+        ? ''
+        : payableEarlier
+          ? PAYMENT_EARLIER_ORDERS_FRAGMENT
+          : PAYMENT_INSTRUCTIONS_FRAGMENT,
+      paidOrder ? PAID_ORDER_INSTRUCTIONS_FRAGMENT : '',
+      paidOrderNewCart ? PAID_ORDER_NEW_CART_INSTRUCTIONS_FRAGMENT : '',
+      complementRun === null ? '' : COMPLEMENT_INSTRUCTIONS_FRAGMENT,
+      declineRun === null ? '' : DECLINE_INSTRUCTIONS_FRAGMENT,
+      unavailableToolsLine(unavailableNames),
+      this.cart ? selectionContext + pendingContext : '',
+      this.cart && pick !== undefined
+        ? `\nEl cliente eligió en la lista del mensaje anterior: ${JSON.stringify(pick.text)} (selectionRef: ${pick.reference}). Continúe su solicitud con esa selectionRef EXACTA; no elija otra.`
+        : '',
+      this.memoryLines(input.senderId),
+      chosenPet === undefined ? '' : `\n${chosenPet}`,
+      restockOfferContext,
+      appointmentContext,
+      customerStateSection,
+      actionSection,
+      '\n\n' + customerStyleDirective(style),
+    ]);
+    const staticSystem = this.staticInstructions(Object.keys(tools));
+    // llm-cost-caching S3: sizes only (never content).
+    traceLog(
+      this.logger,
+      `minimal_catalog prompt static_chars=${staticSystem.length} turn_chars=${turnContext.length} tools=${Object.keys(tools).length} unavailable=${unavailableNames.length} trace=${traceId}`,
+    );
     const generateParams = {
       model: openai(this.model),
-      system:
-        SYSTEM_PROMPT +
-        '\n\n' +
-        cartInstructions +
-        (askTeamRun === null
-          ? ''
-          : stateRun === null
-            ? ASK_TEAM_INSTRUCTIONS_FRAGMENT
-            : ASK_TEAM_INSTRUCTIONS_FRAGMENT.replace(
-                ASK_TEAM_PAYMENTS_TAIL,
-                ASK_TEAM_PAYMENTS_TAIL_WITH_STATE,
-              )) +
-        (paymentRun === null
-          ? ''
-          : payableEarlier
-            ? PAYMENT_EARLIER_ORDERS_FRAGMENT
-            : PAYMENT_INSTRUCTIONS_FRAGMENT) +
-        (storeInfoRun === null
-          ? ''
-          : storeInfoInstructions(askTeamRun !== null)) +
-        (paidOrder ? PAID_ORDER_INSTRUCTIONS_FRAGMENT : '') +
-        (paidOrderNewCart ? PAID_ORDER_NEW_CART_INSTRUCTIONS_FRAGMENT : '') +
-        (complementRun === null ? '' : COMPLEMENT_INSTRUCTIONS_FRAGMENT) +
-        (declineRun === null ? '' : DECLINE_INSTRUCTIONS_FRAGMENT) +
-        this.memoryInstructions(input.senderId) +
-        (chosenPet === undefined ? '' : `\n${chosenPet}`) +
-        restockOfferContext +
-        appointmentContext +
-        customerStateSection +
-        actionSection +
-        '\n\n' +
-        customerStyleDirective(style),
+      system: staticSystem + turnContext,
       messages: [
         ...prior.flatMap((turn) => turn.messages),
         { role: 'user' as const, content: input.text },
       ],
-      tools: {
-        ...this.buildTools(
-          allowedIds,
-          currentIds,
-          traceId,
-          restockRun,
-          expirationReply,
-          input,
-          cartReply,
-          cartConversation,
-          checkoutRun,
-          imageRun,
-          reorderRun,
-          catalogRun,
-        ),
-        ...this.memoryTools(input.senderId, memoryRun, petChoiceRun, styled, {
-          request: input.text,
-          ...(petContinuation === undefined
-            ? {}
-            : {
-                continued: true as const,
-                ...(petContinuation.written
-                  ? { answeredDiminutive: petContinuation.diminutive }
-                  : {}),
-              }),
-        }),
-        ...this.petChoiceTools(input, petChoiceRun, memoryRun, styled, traceId),
-        ...this.askTeamTools(input, askTeamRun, traceId),
-        ...this.customerStateTools(
-          stateRun,
-          traceId,
-          checkoutRun === null ? null : input.senderId,
-        ),
-        ...this.paymentTools(input, paymentRun, traceId, {
-          // T17 (S20): the open orders a folio may name, and this chat's.
-          orders: stateRun?.state.orders ?? null,
-          placed,
-          // T14 (S17): a delivery order says why transfer is its method.
-          deliveryLead:
-            placed !== null &&
-            orderFulfilment(
-              stateRun?.state.orders?.find(
-                (order) => order.saleId === placed.saleId,
-              ),
-              placed,
-            ) === 'delivery'
-              ? deliveryPaymentLead(placed.folio, placed.totalCents)
-              : null,
-          previousAssistant,
-        }),
-        ...this.storeInfoTools(
-          storeInfoRun,
-          // T2-fix J3: the which-pet / memory question keeps the request
-          // and re-runs it after the answer: the store part waits for it.
-          () => petChoiceRun?.value != null || memoryRun.value !== null,
-          traceId,
-          input.text,
-        ),
-        ...this.complementTools(
-          complementRun,
-          allowedIds,
-          imageRun,
-          cartReply,
-          traceId,
-        ),
-        ...this.declineTools(
-          input.senderId,
-          declineRun,
-          complementRun,
-          traceId,
-        ),
-        ...actionTools,
-      },
+      tools,
+      // llm-cost-caching S2(3): one cache key per static prompt version;
+      // S2(2): the unavailable tools stay declared but not callable
+      // (`allowed_tools`, the declared list is unchanged).
+      providerOptions: agentProviderOptions(tools, unavailableNames),
       stopWhen: stepCountIs(this.maxSteps),
       // S3 (cost protection): every production call is output-capped.
       maxOutputTokens: this.maxOutputTokens,
@@ -5882,13 +5966,7 @@ export class MinimalCatalogAgentService
         ? await this.cart.shippingMode(input.senderId)
         : null;
     let result = await this.generateTextFn(generateParams);
-    this.costGuard.record(
-      {
-        promptTokens: result.usage?.inputTokens ?? 0,
-        completionTokens: result.usage?.outputTokens ?? 0,
-      },
-      'agent_turn',
-    );
+    this.costGuard.record(llmCallUsage(result.usage), 'agent_turn');
     // S2: no new LLM call once the budget is spent (local check, no I/O).
     if (ungroundedCatalogClaim(result) && this.costGuard.llmAllowedNow()) {
       // F8: a catalog claim with no catalog read in this run is unverified.
@@ -5907,16 +5985,24 @@ export class MinimalCatalogAgentService
                   type: 'tool' as const,
                   toolName: 'searchCatalog' as const,
                 },
+                // llm-cost-caching S2(2): `allowed_tools` overrides the tool
+                // choice on the wire, so the forced step narrows it too.
+                ...(unavailableNames.length === 0
+                  ? {}
+                  : {
+                      providerOptions: {
+                        openai: {
+                          allowedTools: {
+                            toolNames: ['searchCatalog'],
+                            mode: 'required' as const,
+                          },
+                        },
+                      },
+                    }),
               }
             : undefined,
       });
-      this.costGuard.record(
-        {
-          promptTokens: result.usage?.inputTokens ?? 0,
-          completionTokens: result.usage?.outputTokens ?? 0,
-        },
-        'agent_retry',
-      );
+      this.costGuard.record(llmCallUsage(result.usage), 'agent_retry');
     }
     // natural-language T3 (S3): an action tool ran its deterministic path,
     // which already styled and recorded the reply: that reply is the answer
@@ -6631,15 +6717,14 @@ export class MinimalCatalogAgentService
         messages: [...params.messages, ...gathered],
         tools: tools as never,
         toolChoice: 'none',
+        // llm-cost-caching S2(3): same prefix and cache key; no allowed
+        // tools list (it would override toolChoice 'none' on the wire).
+        providerOptions: {
+          openai: { promptCacheKey: AGENT_PROMPT_CACHE_KEY },
+        },
         stopWhen: stepCountIs(1),
       } as never);
-      this.costGuard.record(
-        {
-          promptTokens: rendered.usage?.inputTokens ?? 0,
-          completionTokens: rendered.usage?.outputTokens ?? 0,
-        },
-        'agent_render',
-      );
+      this.costGuard.record(llmCallUsage(rendered.usage), 'agent_render');
       return {
         text: rendered.text,
         responseMessages: rendered.responseMessages,
@@ -6898,17 +6983,123 @@ export class MinimalCatalogAgentService
     return profile === null ? null : customerStyleSeed(profile);
   }
 
-  /** S1: pet-memory guidance and the "Cliente conocido" line, if any. */
-  private memoryInstructions(senderId: string): string {
+  /**
+   * llm-cost-caching S2(1): the static system prompt of this deployment:
+   * the same text, in the same order, on every turn (it depends only on the
+   * wired capabilities and the declared tools, never on the customer or the
+   * turn). The per-turn gates (an unavailable tool, the customer's data)
+   * live in the final turn-context block (`turnContextBlock`).
+   */
+  staticInstructions(declaredTools: readonly string[]): string {
+    const state = this.customerState !== undefined;
+    const checkout = this.cart !== undefined && this.checkoutAvailable();
+    const base = instructionsFor(
+      this.restock !== undefined,
+      this.expiration !== undefined,
+    );
+    const withCart = this.cart
+      ? base.replace(
+          'No realizas compras, ventas, pagos ni cambios de datos.',
+          'Puede mantener el carrito; no realiza ventas, pagos ni reservas de inventario.',
+        ) +
+        '\n\nCarrito: solo cambie el carrito si el cliente lo pide explícitamente. Al encontrar un producto ofrezca un solo siguiente paso claro ("¿Se lo agrego al carrito?"; de tú: "¿Te lo agrego al carrito?"); no pregunte por la entrega ni por recoger en tienda antes de que haya carrito. Use getCart para consultarlo, también después de un reinicio. ' +
+        'Las herramientas de carrito usan selectionRef, NO un productId/variantId: copie el cartSelectionRef EXACTO que devolvió searchCatalog/checkStock/getCart para ese producto o presentación; nunca invente ni reutilice una referencia de otro renglón. ' +
+        'Use setCartItem con la presentación elegida y la cantidad TOTAL deseada (quantity), no un incremento. ' +
+        'Use adjustCartItem con un delta firmado para sumar o quitar unidades (delta: 2 agrega, delta: -1 quita). La aplicación calcula el nuevo total; un delta positivo también crea un renglón nuevo. ' +
+        'En ambas, quantityText debe ser el fragmento LITERAL del mensaje actual que respalda el número (por ejemplo "2", "una"); si no lo cita, la aplicación pedirá aclaración. ' +
+        'Interprete lenguaje cotidiano: «Agrega 2» suma dos con adjustCartItem(delta: 2); «Déjame 2» fija dos en total con setCartItem(quantity: 2); ' +
+        '«Quita uno» resta una unidad con adjustCartItem(delta: -1). «Solo deja las croquetas», «quita todo lo demás» o «que solo contenga las croquetas»: llame getCart si hace falta, luego keepOnlyCartItems con keepSelectionRefs: los cartSelectionRef de cada renglón que se queda, obtenidos de getCart en este turno; nunca elimine renglones uno por uno para esa solicitud. «Quita el ibuprofeno» elimina un renglón completo: llame setCartItem(quantity: 0, quantityText: null) para ese renglón; no hay número que citar, así que nunca cite un "0" ni cantidades del carrito que el cliente no escribió. «Agrega otra unidad» suma UNA unidad con adjustCartItem(delta: 1), citando el fragmento literal ("otra unidad" o "otra"); no fije el total con setCartItem. Cuando el producto y su presentación ya estén identificados (el que acaba de mostrar, el único renglón del carrito o la presentación que eligió el cliente), use directamente adjustCartItem o setCartItem: «Agrégame uno», «agrégalo», «sí, agréguela», «quiero 2», «dame dos» o «sí» a su pregunta "¿Se lo agrego al carrito?" agregan ese producto; si el cliente no dijo cantidad, use delta: null y quantityText: null (la aplicación agrega 1 y lo dice). «Cambia la cantidad a 2» fija el total con setCartItem. prepareCartItem es solo para conservar una cantidad explícita mientras falta elegir la presentación; si la selección ya está resuelta la aplicación la agrega de verdad. Nunca diga que registró la intención ni que algo quedó en el carrito: la aplicación confirma el carrito real. Si mostró varios productos o presentaciones y el cliente no dijo cuál, pregunte cuál, sin elegir por él. ' +
+        'Si el cliente da una cantidad explícita ANTES de elegir la presentación, llame prepareCartItem en ESA MISMA respuesta para conservar la cantidad, y pregunte la presentación después; no la adivine ni la posponga. ' +
+        'Cuando el cliente confirme o aclare la presentación y ya exista una solicitud pendiente, continúe esa solicitud con continuation: true y NO repita la cantidad. Una cantidad nueva explícita reemplaza la pendiente. ' +
+        '«Sí, la de 500mg», «quiero el de 2 kg» o «la de 7 piezas» eligen una presentación sin decir cantidad: si no hay cantidad pendiente, use adjustCartItem con el selectionRef de esa presentación, delta: null y quantityText: null (la aplicación agrega 1 y lo dice). El número de la presentación (500mg, 2 kg, 7 piezas) nunca es la cantidad; «quiero 2 de 7 piezas» o «dos bolsas de 2 kg» sí dicen la cantidad. «Un ibuprofeno de 500» indica una unidad: cite "un", no la dosis. Nunca use setCartItem(quantity: 0) para elegir presentación. ' +
+        'No convierta un ajuste en una cantidad absoluta ni repita el ajuste tras un fallo. ' +
+        'Consulte getCart si necesita recuperar o aclarar qué renglón se modifica, especialmente tras un reinicio. Nunca elija una presentación ni una cantidad por su cuenta; pregunte si faltan. ' +
+        CART_VARIANT_GUIDANCE +
+        (!state
+          ? REORDER_INSTRUCTIONS_FRAGMENT
+          : REORDER_INSTRUCTIONS_FRAGMENT.replace(
+              REORDER_STATUS_TAIL,
+              REORDER_STATUS_TAIL_WITH_STATE,
+            )) +
+        (this.pets === undefined ? '' : REORDER_PET_INSTRUCTIONS_FRAGMENT) +
+        ' ' +
+        'No envíe precios ni senderId: la aplicación los obtiene y confirma el resultado. Si getCart no logra verificar el carrito, no suponga que está vacío. ' +
+        'El carrito no reserva existencias, no incluye envío y no crea pedidos. No ofrezca cobrar ni cerrar la compra en esta ruta. ' +
+        (!checkout
+          ? 'Cuando el cliente quiera comprar, continuar o revisar su compra, llame reviewCheckout sin argumentos. '
+          : 'Si el cliente quiere comprar o continuar con la compra, NO llame reviewCheckout: llame lookupCheckoutCustomer (ver Datos de entrega). Llame reviewCheckout sin argumentos solo si pide revisar cuánto lleva su carrito; el resumen de su pedido pendiente o ya registrado lo muestra la aplicación, no esta herramienta. ' +
+            CART_CLOSING_RULE) +
+        'reviewCheckout es solo una revisión con precios y existencias frescos; no recopila ni guarda datos del cliente, no cotiza envío ni registra pedidos. La aplicación comunica el subtotal y lo que falta; nunca interprete incomplete como una compra lista o confirmada.' +
+        (!checkout ? '' : CHECKOUT_INSTRUCTIONS_FRAGMENT) +
+        (checkout && this.orderAvailable()
+          ? this.shippingAvailable()
+            ? ORDER_INSTRUCTIONS_FRAGMENT.replace(
+                '; el envío no está incluido.',
+                '.',
+              )
+            : ORDER_INSTRUCTIONS_FRAGMENT
+          : '') +
+        (checkout && this.shippingAvailable()
+          ? SHIPPING_INSTRUCTIONS_FRAGMENT
+          : '')
+      : base;
+    return (
+      SYSTEM_PROMPT +
+      '\n\n' +
+      withCart +
+      (this.team === undefined
+        ? ''
+        : !state
+          ? ASK_TEAM_INSTRUCTIONS_FRAGMENT
+          : ASK_TEAM_INSTRUCTIONS_FRAGMENT.replace(
+              ASK_TEAM_PAYMENTS_TAIL,
+              ASK_TEAM_PAYMENTS_TAIL_WITH_STATE,
+            )) +
+      (this.storeInfoRunFor() === null
+        ? ''
+        : storeInfoInstructions(this.team !== undefined)) +
+      (this.profiles === undefined ? '' : `\n\n${PET_MEMORY_INSTRUCTIONS}`) +
+      toolAvailabilityRule(declaredTools)
+    );
+  }
+
+  /** S1: the "Cliente conocido" and known-pet lines (turn context). */
+  private memoryLines(senderId: string): string {
     if (this.profiles === undefined) return '';
-    const profile = this.profiles.cached(senderId);
     const known = [
-      knownCustomerPromptLine(profile),
+      knownCustomerPromptLine(this.profiles.cached(senderId)),
       // T4b: one line per known pet (backend, then local). T6b: without
       // the pet store there are no pet lines (the profile has no pet).
       this.pets?.promptLines(senderId) ?? null,
     ].filter((line): line is string => line !== null);
-    return `\n\n${[PET_MEMORY_INSTRUCTIONS, ...known].join('\n')}`;
+    return known.length === 0 ? '' : `\n${known.join('\n')}`;
+  }
+
+  /**
+   * llm-cost-caching S2(2): `tools` declared as unavailable in this state:
+   * same name, description and schema (the declared list stays identical);
+   * a call is refused server-side with a short reason, nothing runs.
+   */
+  private unavailableTools(tools: ToolSet, traceId: string): ToolSet {
+    return Object.fromEntries(
+      Object.entries(tools).map(([name, definition]) => {
+        const off = {
+          ...definition,
+          execute: () => {
+            traceLog(
+              this.logger,
+              `minimal_catalog tool ${name} result=guarded code=${TOOL_NOT_AVAILABLE_NOW} trace=${traceId}`,
+            );
+            return Promise.resolve({
+              ...toolError(TOOL_NOT_AVAILABLE_NOW),
+              guarded: true as const,
+            });
+          },
+        } as ToolSet[string];
+        UNAVAILABLE_TOOLS.add(off);
+        return [name, off];
+      }),
+    );
   }
 
   /**
@@ -7114,6 +7305,14 @@ export class MinimalCatalogAgentService
       };
     };
     const tools: ToolSet = {};
+    // llm-cost-caching S2(2): a wired action that does not apply in this
+    // state is declared anyway (same place, description and schema) and
+    // refused server-side; the model cannot call it (allowed_tools).
+    const offer = (name: string, available: boolean, definition: Tool) => {
+      tools[name] = available
+        ? definition
+        : this.unavailableTools({ [name]: definition }, traceId)[name];
+    };
     const manage = this.backorderManage;
     if (manage !== undefined)
       tools.cancelMyBackorder = tool({
@@ -7175,124 +7374,131 @@ export class MinimalCatalogAgentService
     const saleCancel = this.saleCancel;
     // Only when the customer has a placed order (or it could not be read):
     // no prompt noise for a customer with nothing to cancel.
-    if (
-      saleCancel !== undefined &&
-      this.saleCancelOn &&
-      (customerState === null ||
-        customerState.orders === null ||
-        customerState.orders.length > 0 ||
-        placed !== null)
-    )
-      tools.cancelMyOrder = tool({
-        description:
-          'Pide cancelar un pedido registrado de este cliente (folio A-…, ' +
-          'no un apartado BO-). La aplicación le pregunta si lo cancela (con ' +
-          'botones) o le explica por qué no se puede y avisa al equipo; ' +
-          'nunca lo cancela directo. NO la use si dice que NO lo cancelen ni ' +
-          'para una pregunta sobre cancelar («¿si cancelo me cobran algo?»): ' +
-          'respóndale. folio: el folio A- que dijo el cliente, o null.',
-        inputSchema: z.strictObject({
-          folio: z.string().trim().max(40).nullable(),
-        }),
-        execute: ({ folio }) => {
-          if (keepsBackorder(input.text))
-            return Promise.resolve(
-              refused('cancelMyOrder', 'customer_keeps_the_order'),
-            );
-          if (!isPlacedOrderCancelAsk(input.text))
-            return Promise.resolve(
-              refused(
-                'cancelMyOrder',
-                /\bbo\s*-?\s*\d/i.test(input.text)
-                  ? 'backorder_folio_use_cancelMyBackorder'
-                  : 'not_a_cancel_request_answer_the_question',
-              ),
-            );
-          // «folio solo si lo dijo», enforced: only the folio the customer
-          // wrote is used (the model's argument is never trusted alone).
-          void folio;
-          const named = saleFolioIn(input.text);
-          return act('cancelMyOrder', async () => {
-            const turn = await saleCancel.requestCancel({
-              senderId,
-              text: input.text,
-              folio: named,
-              botTexts: recentAssistantTexts(
-                this.sessionStore.read(senderId),
-                3,
-              ),
+    if (saleCancel !== undefined && this.saleCancelOn)
+      offer(
+        'cancelMyOrder',
+        customerState === null ||
+          customerState.orders === null ||
+          customerState.orders.length > 0 ||
+          placed !== null,
+        tool({
+          description:
+            'Pide cancelar un pedido registrado de este cliente (folio A-…, ' +
+            'no un apartado BO-). La aplicación le pregunta si lo cancela (con ' +
+            'botones) o le explica por qué no se puede y avisa al equipo; ' +
+            'nunca lo cancela directo. NO la use si dice que NO lo cancelen ni ' +
+            'para una pregunta sobre cancelar («¿si cancelo me cobran algo?»): ' +
+            'respóndale. folio: el folio A- que dijo el cliente, o null.',
+          inputSchema: z.strictObject({
+            folio: z.string().trim().max(40).nullable(),
+          }),
+          execute: ({ folio }) => {
+            if (keepsBackorder(input.text))
+              return Promise.resolve(
+                refused('cancelMyOrder', 'customer_keeps_the_order'),
+              );
+            if (!isPlacedOrderCancelAsk(input.text))
+              return Promise.resolve(
+                refused(
+                  'cancelMyOrder',
+                  /\bbo\s*-?\s*\d/i.test(input.text)
+                    ? 'backorder_folio_use_cancelMyBackorder'
+                    : 'not_a_cancel_request_answer_the_question',
+                ),
+              );
+            // «folio solo si lo dijo», enforced: only the folio the customer
+            // wrote is used (the model's argument is never trusted alone).
+            void folio;
+            const named = saleFolioIn(input.text);
+            return act('cancelMyOrder', async () => {
+              const turn = await saleCancel.requestCancel({
+                senderId,
+                text: input.text,
+                folio: named,
+                botTexts: recentAssistantTexts(
+                  this.sessionStore.read(senderId),
+                  3,
+                ),
+              });
+              return turn === 'none'
+                ? 'no_open_order_to_cancel'
+                : this.presentSaleCancelTurn(input, turn);
             });
-            return turn === 'none'
-              ? 'no_open_order_to_cancel'
-              : this.presentSaleCancelTurn(input, turn);
-          });
-        },
-      });
+          },
+        }),
+      );
     // natural-language T19e (S23): withdraw a cancel request in review, only
     // with CHATBOT_API_CANCEL_V2 and while the state shows one.
-    if (
-      saleCancel !== undefined &&
-      this.saleCancelOn &&
-      customerState?.orders?.some(hasCancellationInReview) === true
-    )
-      tools.withdrawMyCancelRequest = tool({
-        description:
-          'Retira la solicitud de cancelación en revisión de un pedido del ' +
-          'cliente cuando dice que ya no quiere cancelarlo (el pedido sigue ' +
-          'en curso). La aplicación la retira y le responde. NO la use si ' +
-          'pide cancelar. folio: el folio A- que dijo el cliente, o null.',
-        inputSchema: z.strictObject({
-          folio: z.string().trim().max(40).nullable(),
+    if (saleCancel !== undefined && this.saleCancelOn)
+      offer(
+        'withdrawMyCancelRequest',
+        customerState?.orders?.some(hasCancellationInReview) === true,
+        tool({
+          description:
+            'Retira la solicitud de cancelación en revisión de un pedido del ' +
+            'cliente cuando dice que ya no quiere cancelarlo (el pedido sigue ' +
+            'en curso). La aplicación la retira y le responde. NO la use si ' +
+            'pide cancelar. folio: el folio A- que dijo el cliente, o null.',
+          inputSchema: z.strictObject({
+            folio: z.string().trim().max(40).nullable(),
+          }),
+          execute: ({ folio }) => {
+            // A clear request to cancel is never read as its withdraw.
+            if (
+              classifySaleCancelRequest(input.text) !== null &&
+              classifySaleCancelWithdraw(input.text) === null
+            )
+              return Promise.resolve(
+                refused('withdrawMyCancelRequest', 'customer_asks_to_cancel'),
+              );
+            // «folio solo si lo dijo»: only the folio the customer wrote.
+            void folio;
+            return act('withdrawMyCancelRequest', async () => {
+              const turn = await this.withdrawSaleCancel(
+                input,
+                saleFolioIn(input.text),
+              );
+              return turn === 'none'
+                ? 'no_cancellation_in_review'
+                : this.presentSaleCancelTurn(input, turn);
+            });
+          },
         }),
-        execute: ({ folio }) => {
-          // A clear request to cancel is never read as its withdraw.
-          if (
-            classifySaleCancelRequest(input.text) !== null &&
-            classifySaleCancelWithdraw(input.text) === null
-          )
-            return Promise.resolve(
-              refused('withdrawMyCancelRequest', 'customer_asks_to_cancel'),
-            );
-          // «folio solo si lo dijo»: only the folio the customer wrote.
-          void folio;
-          return act('withdrawMyCancelRequest', async () => {
-            const turn = await this.withdrawSaleCancel(
-              input,
-              saleFolioIn(input.text),
-            );
-            return turn === 'none'
-              ? 'no_cancellation_in_review'
-              : this.presentSaleCancelTurn(input, turn);
-          });
-        },
-      });
+      );
     const confirm = this.backorderConfirm;
     // T6: only with a RESERVED backorder (a WAITING one has nothing to
     // confirm); an unread state keeps the tool (the service still checks).
-    if (confirm !== undefined && reservedBackorder !== false)
-      tools.confirmMyBackorder = tool({
-        description:
-          'Confirma que el cliente sí quiere su pedido apartado que ya llegó ' +
-          '(apartado para él). La aplicación lo verifica, lo agrega al ' +
-          'carrito y sigue con la compra. folio: el folio BO- que dijo el ' +
-          'cliente, o null.',
-        inputSchema: z.strictObject({ folio: BACKORDER_FOLIO_INPUT }),
-        execute: ({ folio }) => {
-          // T6: «no lo cancelen» keeps the wait; it never confirms.
-          if (!isBackorderConfirmAsk(input.text))
-            return Promise.resolve(
-              refused('confirmMyBackorder', 'negated_cancel_is_not_a_confirm'),
-            );
-          const said = folioSaidByCustomer(folio, input.text);
-          return act('confirmMyBackorder', async () => {
-            const turn = await confirm.requestConfirm(senderId, said);
-            if (turn === 'none') return 'no_reserved_backorder';
-            if (turn === 'several')
-              return 'several_reserved_backorders_ask_which_folio';
-            return this.presentBackorderConfirmTurn(input, turn);
-          });
-        },
-      });
+    if (confirm !== undefined)
+      offer(
+        'confirmMyBackorder',
+        reservedBackorder !== false,
+        tool({
+          description:
+            'Confirma que el cliente sí quiere su pedido apartado que ya llegó ' +
+            '(apartado para él). La aplicación lo verifica, lo agrega al ' +
+            'carrito y sigue con la compra. folio: el folio BO- que dijo el ' +
+            'cliente, o null.',
+          inputSchema: z.strictObject({ folio: BACKORDER_FOLIO_INPUT }),
+          execute: ({ folio }) => {
+            // T6: «no lo cancelen» keeps the wait; it never confirms.
+            if (!isBackorderConfirmAsk(input.text))
+              return Promise.resolve(
+                refused(
+                  'confirmMyBackorder',
+                  'negated_cancel_is_not_a_confirm',
+                ),
+              );
+            const said = folioSaidByCustomer(folio, input.text);
+            return act('confirmMyBackorder', async () => {
+              const turn = await confirm.requestConfirm(senderId, said);
+              if (turn === 'none') return 'no_reserved_backorder';
+              if (turn === 'several')
+                return 'several_reserved_backorders_ask_which_folio';
+              return this.presentBackorderConfirmTurn(input, turn);
+            });
+          },
+        }),
+      );
     const port: ConversationActionsPort | null = this.actions?.port() ?? null;
     const trigger = this.paymentTrigger(input);
     const talk = port?.talkToHuman?.bind(port);
@@ -7329,80 +7535,103 @@ export class MinimalCatalogAgentService
       messageId: trigger.triggerWaMessageId ?? '',
     };
     const change = port?.changeAppointment?.bind(port);
-    if (appointmentOpen && change !== undefined)
-      tools.changeAppointment = tool({
-        description:
-          'Pide cambiar la cita abierta del cliente a otro horario. La ' +
-          'aplicación le muestra los horarios libres. No acepta argumentos.',
-        inputSchema: z.strictObject({}),
-        execute: () =>
-          act('changeAppointment', async () => {
-            const reply = await change(appointmentInput);
-            return reply === null
-              ? 'appointment_change_unavailable'
-              : this.presentActionReply(input, reply);
-          }),
-      });
-    const cancel = port?.cancelAppointment?.bind(port);
-    if (appointmentOpen && cancel !== undefined)
-      tools.cancelAppointment = tool({
-        description:
-          'Pide cancelar la cita abierta del cliente. La aplicación le ' +
-          'pregunta si la cancela (con botones); nunca la cancela directo. ' +
-          'No acepta argumentos.',
-        inputSchema: z.strictObject({}),
-        execute: () =>
-          act('cancelAppointment', async () => {
-            const reply = await cancel(appointmentInput);
-            return reply === null
-              ? 'appointment_cancel_unavailable'
-              : this.presentActionReply(input, reply);
-          }),
-      });
-    const payment = this.payment;
-    if (payment !== undefined && placed !== null && placed.paid !== true) {
-      if (await this.payInStoreOffered(senderId))
-        tools.choosePayInStore = tool({
+    if (change !== undefined)
+      offer(
+        'changeAppointment',
+        appointmentOpen,
+        tool({
           description:
-            'El cliente elige pagar su pedido registrado al recogerlo en la ' +
-            'tienda (como el botón «Pagar en tienda»). La aplicación lo ' +
-            'aparta y le dice hasta cuándo. No acepta argumentos.',
+            'Pide cambiar la cita abierta del cliente a otro horario. La ' +
+            'aplicación le muestra los horarios libres. No acepta argumentos.',
           inputSchema: z.strictObject({}),
           execute: () =>
-            act('choosePayInStore', async () => {
-              // T6: a question about paying in store, another method or «no
-              // puedo pasar» answers the policy with the payment buttons; only
-              // a choice sets the hold (an effect with no confirmation).
-              if (!isPayInStoreChoice(input.text))
-                return (
-                  (await this.payInStorePolicy(input, placed.saleId)) ??
-                  'answer_the_question_pay_in_store_not_chosen'
-                );
-              const decision = await this.sendPayInStore(input, placed.saleId);
-              return decision ?? 'pay_in_store_not_offered';
+            act('changeAppointment', async () => {
+              const reply = await change(appointmentInput);
+              return reply === null
+                ? 'appointment_change_unavailable'
+                : this.presentActionReply(input, reply);
             }),
-        });
-    }
-    if (payment !== undefined && placed !== null)
-      tools.reportPayment = tool({
-        description:
-          'El cliente dice que ya pagó su pedido registrado. La aplicación ' +
-          'le responde según el estado real (pagado, comprobante en revisión ' +
-          'o le pide la foto del comprobante). No acepta argumentos.',
-        inputSchema: z.strictObject({}),
+        }),
+      );
+    const cancel = port?.cancelAppointment?.bind(port);
+    if (cancel !== undefined)
+      offer(
+        'cancelAppointment',
+        appointmentOpen,
+        tool({
+          description:
+            'Pide cancelar la cita abierta del cliente. La aplicación le ' +
+            'pregunta si la cancela (con botones); nunca la cancela directo. ' +
+            'No acepta argumentos.',
+          inputSchema: z.strictObject({}),
+          execute: () =>
+            act('cancelAppointment', async () => {
+              const reply = await cancel(appointmentInput);
+              return reply === null
+                ? 'appointment_cancel_unavailable'
+                : this.presentActionReply(input, reply);
+            }),
+        }),
+      );
+    const payment = this.payment;
+    const unpaidPlaced =
+      placed !== null && placed.paid !== true ? placed : null;
+    const payInStore =
+      payment !== undefined &&
+      unpaidPlaced !== null &&
+      (await this.payInStoreOffered(senderId));
+    if (payment !== undefined && (!payInStore || unpaidPlaced === null))
+      offer(
+        'choosePayInStore',
+        false,
+        tool({
+          ...CHOOSE_PAY_IN_STORE_TOOL,
+          execute: () => Promise.resolve(toolError('pay_in_store_not_offered')),
+        }),
+      );
+    else if (payment !== undefined && unpaidPlaced !== null) {
+      const placed = unpaidPlaced;
+      tools.choosePayInStore = tool({
+        ...CHOOSE_PAY_IN_STORE_TOOL,
         execute: () =>
-          // T6: «voy a pagar mañana» / «pago allá» is not a payment made.
-          !isCompletedPaymentReport(input.text)
-            ? Promise.resolve(
-                refused('reportPayment', 'payment_not_made_yet_answer_it'),
-              )
-            : act('reportPayment', async () => {
-                const result = await payment.reportedPayment(senderId);
-                return result === null
-                  ? 'no_placed_order'
-                  : this.presentServerReply(input, result.reply);
-              }),
+          act('choosePayInStore', async () => {
+            // T6: a question about paying in store, another method or «no
+            // puedo pasar» answers the policy with the payment buttons; only
+            // a choice sets the hold (an effect with no confirmation).
+            if (!isPayInStoreChoice(input.text))
+              return (
+                (await this.payInStorePolicy(input, placed.saleId)) ??
+                'answer_the_question_pay_in_store_not_chosen'
+              );
+            const decision = await this.sendPayInStore(input, placed.saleId);
+            return decision ?? 'pay_in_store_not_offered';
+          }),
       });
+    }
+    if (payment !== undefined)
+      offer(
+        'reportPayment',
+        placed !== null,
+        tool({
+          description:
+            'El cliente dice que ya pagó su pedido registrado. La aplicación ' +
+            'le responde según el estado real (pagado, comprobante en revisión ' +
+            'o le pide la foto del comprobante). No acepta argumentos.',
+          inputSchema: z.strictObject({}),
+          execute: () =>
+            // T6: «voy a pagar mañana» / «pago allá» is not a payment made.
+            !isCompletedPaymentReport(input.text)
+              ? Promise.resolve(
+                  refused('reportPayment', 'payment_not_made_yet_answer_it'),
+                )
+              : act('reportPayment', async () => {
+                  const result = await payment.reportedPayment(senderId);
+                  return result === null
+                    ? 'no_placed_order'
+                    : this.presentServerReply(input, result.reply);
+                }),
+        }),
+      );
     // T6 (S7): forget-my-data from the model only ASKS the existing
     // confirmation (same copy, buttons and TTL); the yes deletes.
     if (this.profiles !== undefined)
@@ -7431,20 +7660,24 @@ export class MinimalCatalogAgentService
     const timeAnswer = this.appointments?.timeAnswerFor?.bind(
       this.appointments,
     );
-    if (appointmentOpen && timeAnswer !== undefined)
-      tools.getMyAppointment = tool({
-        description:
-          'Consulta el día y la hora de la cita abierta del cliente con una ' +
-          'persona del equipo. La aplicación le responde. No acepta argumentos.',
-        inputSchema: z.strictObject({}),
-        execute: () =>
-          act('getMyAppointment', async () => {
-            const text = await timeAnswer(senderId);
-            return text === null
-              ? 'no_upcoming_appointment'
-              : this.presentServerReply(input, text);
-          }),
-      });
+    if (timeAnswer !== undefined)
+      offer(
+        'getMyAppointment',
+        appointmentOpen,
+        tool({
+          description:
+            'Consulta el día y la hora de la cita abierta del cliente con una ' +
+            'persona del equipo. La aplicación le responde. No acepta argumentos.',
+          inputSchema: z.strictObject({}),
+          execute: () =>
+            act('getMyAppointment', async () => {
+              const text = await timeAnswer(senderId);
+              return text === null
+                ? 'no_upcoming_appointment'
+                : this.presentServerReply(input, text);
+            }),
+        }),
+      );
     return tools;
   }
 
@@ -9770,14 +10003,12 @@ export class MinimalCatalogAgentService
         }),
         abortSignal: AbortSignal.timeout(RESTOCK_CLASSIFY_TIMEOUT_MS),
         maxOutputTokens,
-      });
-      costGuard.record(
-        {
-          promptTokens: result.usage?.inputTokens ?? 0,
-          completionTokens: result.usage?.outputTokens ?? 0,
+        // llm-cost-caching S2(3): its own fixed prompt, its own cache key.
+        providerOptions: {
+          openai: { promptCacheKey: RESTOCK_CLASSIFIER_CACHE_KEY },
         },
-        'restock_classifier',
-      );
+      });
+      costGuard.record(llmCallUsage(result.usage), 'restock_classifier');
       return result.output;
     };
   }
@@ -11412,37 +11643,53 @@ export class MinimalCatalogAgentService
               return toolError('expiration_unavailable');
             }
           };
+    // llm-cost-caching S2(2): a wired capability that does not apply this
+    // turn (unbound inbound event, cart-only yes) stays declared, refused.
     const withExpiration =
       prepareExpirationOnce === null
-        ? withCheckout
+        ? expiration === undefined
+          ? withCheckout
+          : {
+              ...withCheckout,
+              ...this.unavailableTools(
+                {
+                  prepareExpiration: tool({
+                    ...PREPARE_EXPIRATION_TOOL,
+                    execute: () =>
+                      Promise.resolve(toolError('expiration_unavailable')),
+                  }),
+                },
+                traceId,
+              ),
+            }
         : {
             ...withCheckout,
             prepareExpiration: tool({
-              description:
-                'Prepara (NO registra) una consulta de información de caducidad ' +
-                'para un producto ya identificado en esta conversación. La ' +
-                'aplicación responde el resultado verificado. Si no tiene variantes, omite variantId.',
-              inputSchema: z.strictObject({
-                productId: EXPIRATION_TOOL_UUID,
-                variantId: EXPIRATION_TOOL_UUID.optional(),
-              }),
+              ...PREPARE_EXPIRATION_TOOL,
               execute: async ({ productId, variantId }) =>
                 prepareExpirationOnce(productId, variantId),
             }),
           };
-    if (prepareOnce === null || run === null) return withExpiration;
+    if (prepareOnce === null || run === null)
+      return restockService === undefined
+        ? withExpiration
+        : {
+            ...withExpiration,
+            ...this.unavailableTools(
+              {
+                prepareRestock: tool({
+                  ...PREPARE_RESTOCK_TOOL,
+                  execute: () =>
+                    Promise.resolve(toolError('restock_unavailable')),
+                }),
+              },
+              traceId,
+            ),
+          };
     return {
       ...withExpiration,
       prepareRestock: tool({
-        description:
-          'Prepara (NO registra) una consulta de reposición para un producto ya ' +
-          'verificado en esta conversación. La aplicación pide la confirmación. ' +
-          'Si el producto no salió en la conversación, llame antes searchCatalog ' +
-          'en esta misma respuesta; nunca invente el productId.',
-        inputSchema: z.strictObject({
-          productId: z.uuid(),
-          variantId: z.uuid().optional(),
-        }),
+        ...PREPARE_RESTOCK_TOOL,
         execute: async ({ productId, variantId }) => {
           // `prepareOnce` already records a `closed` outcome for any real
           // closed/throw attempt and early-returns a repeated one without

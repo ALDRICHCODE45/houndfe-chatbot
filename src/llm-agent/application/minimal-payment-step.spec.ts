@@ -24,6 +24,7 @@ import { markPlacedSalePaid } from './minimal-paid-sale';
 import { MinimalPaymentService } from './minimal-payment.service';
 import { MINIMAL_PAYMENT_OFFER_TTL_MS } from './gates/payment-offer.gate';
 import { MinimalShippingService } from './minimal-shipping.service';
+import { offeredTools } from './offered-tools.fixtures';
 
 const SENDER = '5215550001111';
 const CASHIER = '99999999-9999-4999-8999-999999999999';
@@ -526,7 +527,7 @@ describe('payment question any time after an order (S4)', () => {
       call('getPaymentDetails'),
       say('Texto inventado por el modelo'),
     ]);
-    expect(Object.keys(h.seen[0].tools ?? {})).toContain('getPaymentDetails');
+    expect(offeredTools(h.seen[0])).toContain('getPaymentDetails');
     expect(reply(decision)).toBe(`${LEAD}\n\n${INSTRUCTIONS}`);
     expect(h.api.getPaymentDetails).toHaveBeenCalledTimes(1);
     expect(h.team.askTeam).not.toHaveBeenCalled();
@@ -535,9 +536,7 @@ describe('payment question any time after an order (S4)', () => {
   it('does not expose the tool without a placed sale', async () => {
     const h = setup();
     await h.turn('datos de pago');
-    expect(Object.keys(h.seen[0].tools ?? {})).not.toContain(
-      'getPaymentDetails',
-    );
+    expect(offeredTools(h.seen[0])).not.toContain('getPaymentDetails');
   });
 
   it('the ask-team prompt excludes payments and the payment tool prompt forbids askTeam for them', async () => {

@@ -1,6 +1,7 @@
 import type { GenerateTextFn } from '../../llm-agent/infrastructure/generate-text.provider';
 import type { ProductImageDescriberInput } from '../domain/product-image';
 import { LlmProductImageDescriberAdapter } from './llm-product-image-describer.adapter';
+import { PRODUCT_IMAGE_CACHE_KEY } from '../../llm-agent/domain/prompt-cache';
 
 type CallArgs = {
   system: string;
@@ -188,6 +189,15 @@ describe('LlmProductImageDescriberAdapter', () => {
     await adapterWith(plain).describe(JPEG_INPUT);
     const [[defaults]] = plain.mock.calls as [[{ maxOutputTokens?: number }]];
     expect(defaults.maxOutputTokens).toBe(600);
+  });
+
+  it('llm-cost-caching S2(3): sends its own prompt cache key', async () => {
+    const generate = fakeModel(PRODUCT_OUTPUT);
+    await adapterWith(generate).describe(JPEG_INPUT);
+    const [[args]] = generate.mock.calls as [[{ providerOptions?: unknown }]];
+    expect(args.providerOptions).toEqual({
+      openai: { promptCacheKey: PRODUCT_IMAGE_CACHE_KEY },
+    });
   });
 
   it('skips the description when the LLM budget is spent (S2)', async () => {

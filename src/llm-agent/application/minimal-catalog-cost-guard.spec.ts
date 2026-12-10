@@ -13,6 +13,7 @@ import { InMemoryLlmSpendStore } from '../infrastructure/in-memory-llm-spend.sto
 import { InMemoryMinimalCatalogSessionStore } from '../infrastructure/in-memory-minimal-catalog-session.store';
 import { CostGuardService, type CostGuardOptions } from './cost-guard.service';
 import { MinimalCatalogAgentService } from './minimal-catalog-agent.service';
+import { RESTOCK_CLASSIFIER_CACHE_KEY } from '../domain/prompt-cache';
 
 /**
  * Cost protection phase 1 on the customer route (odd/tasks/
@@ -236,6 +237,10 @@ describe('MinimalCatalogAgentService cost protection (phase 1)', () => {
         expect.any(Object),
         'restock_classifier',
       );
+      // llm-cost-caching S2(3): its own fixed prompt, its own cache key.
+      expect(
+        (captured[0] as { providerOptions?: unknown }).providerOptions,
+      ).toEqual({ openai: { promptCacheKey: RESTOCK_CLASSIFIER_CACHE_KEY } });
     });
 
     it('starts no call once the budget is spent (the gate fails closed)', async () => {

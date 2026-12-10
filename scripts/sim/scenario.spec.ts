@@ -24,6 +24,7 @@ import {
   ScenarioError,
   checkExpectation,
   findTapTarget,
+  formatCacheRatio,
   matches,
   parseScenario,
   reportMarkdown,
@@ -435,6 +436,40 @@ describe('sim runner end to end (toy bot)', () => {
     expect(report.transcript.join('\n')).toContain('[tap No] ⟨forget_no⟩');
     expect(reportMarkdown(report)).toContain('# Scenario forget-no: PASS');
     expect(rejectedSignatures).toBe(0);
+  });
+
+  it('llm-cost-caching S3: reports the cached/input LLM tokens per turn and per scenario from the usage probe', async () => {
+    const usage = { inputTokens: 0, cachedInputTokens: 0 };
+    const probe = jest.fn(() => {
+      // Each read after the first books one 1000-token call, 900 cached.
+      const now = { ...usage };
+      usage.inputTokens += 1000;
+      usage.cachedInputTokens += 900;
+      return now;
+    });
+    const lines: string[] = [];
+    const report = await runScenario(
+      {
+        client: client(),
+        graph,
+        defaultWaId: CUSTOMER,
+        llmUsage: probe,
+        printUsage: true,
+        log: (line) => lines.push(line),
+      },
+      parseScenario({ name: 'usage', steps: [{ send: 'hola' }] }),
+    );
+    expect(report.llmUsage?.turns).toEqual([
+      { step: 1, inputTokens: 1000, cachedInputTokens: 900 },
+    ]);
+    expect(report.steps[0].detail).toMatch(
+      /ms; cached 900\/1000 input tokens \(90\.0%\)$/,
+    );
+    expect(lines).toContain('   llm cached 900/1000 input tokens (90.0%)');
+    expect(reportMarkdown(report)).toContain('- LLM prompt cache: cached ');
+    expect(formatCacheRatio({ inputTokens: 0, cachedInputTokens: 0 })).toBe(
+      'no LLM input',
+    );
   });
 
   it('a failing expectation or a missing button fails the scenario', async () => {

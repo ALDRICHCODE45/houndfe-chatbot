@@ -11,6 +11,7 @@ import {
   MINIMAL_EXPIRATION_CAUTIOUS_REPLY,
   MinimalExpirationRequestService,
 } from './minimal-expiration-request.service';
+import { offeredTools } from './offered-tools.fixtures';
 
 const SENDER = '5215550001111';
 const PRODUCT = '11111111-1111-4111-8111-111111111111';
@@ -180,7 +181,12 @@ describe('MinimalCatalogAgentService EXPIRATION capability (default-off E1)', ()
     await invoke(unbound.service);
     await invoke(bound.service, INBOUND);
     expect(off.captured[0].tools).not.toHaveProperty('prepareExpiration');
-    expect(unbound.captured[0].tools).not.toHaveProperty('prepareExpiration');
+    // llm-cost-caching S2(2): wired but unbound: declared, not callable.
+    expect(unbound.captured[0].tools).toHaveProperty('prepareExpiration');
+    expect(offeredTools(unbound.captured[0])).not.toContain(
+      'prepareExpiration',
+    );
+    expect(offeredTools(bound.captured[0])).toContain('prepareExpiration');
     expect(bound.captured[0].tools).toHaveProperty('prepareExpiration');
     expect(String(off.captured[0].system)).not.toContain('prepareExpiration');
     expect(String(bound.captured[0].system)).toContain('prepareExpiration');

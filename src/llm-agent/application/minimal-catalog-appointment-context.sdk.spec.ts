@@ -9,6 +9,10 @@ import type { GenerateTextFn } from '../infrastructure/generate-text.provider';
 import { AppointmentContextReader } from './appointment-context.reader';
 import { CostGuardService } from './cost-guard.service';
 import { MinimalCatalogAgentService } from './minimal-catalog-agent.service';
+import {
+  toolAvailabilityRule,
+  unavailableToolsLine,
+} from '../domain/prompt-cache';
 
 /**
  * S15/S15b: with an OPEN upcoming appointment every minimal-catalog turn
@@ -100,6 +104,12 @@ const systemOf = (seen: Seen[]): string => {
   return value;
 };
 
+/** The always-declared (here unavailable) getMyAppointment, removed. */
+const withoutAppointmentTool = (system: string): string =>
+  system
+    .replace(toolAvailabilityRule(['getMyAppointment']), '')
+    .replace(unavailableToolsLine(['getMyAppointment']), '');
+
 describe('S15b minimal-catalog turns know the open appointment', () => {
   beforeEach(() => {
     jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
@@ -121,7 +131,12 @@ describe('S15b minimal-catalog turns know the open appointment', () => {
     await baseline.agent.tryHandle({ senderId: SENDER, text: LIVE_TEXT });
     const none = harness(() => Promise.resolve(null));
     await none.agent.tryHandle({ senderId: SENDER, text: LIVE_TEXT });
-    expect(systemOf(none.seen)).toBe(systemOf(baseline.seen));
+    // llm-cost-caching S2(2): the reader's getMyAppointment is declared on
+    // every turn (stable prefix): its availability rule and «no disponible»
+    // line are the only difference.
+    expect(withoutAppointmentTool(systemOf(none.seen))).toBe(
+      systemOf(baseline.seen),
+    );
     expect(systemOf(none.seen)).not.toContain('tiene una cita');
   });
 
@@ -134,6 +149,8 @@ describe('S15b minimal-catalog turns know the open appointment', () => {
       text: LIVE_TEXT,
     });
     expect(decision).toMatchObject({ kind: 'handled' });
-    expect(systemOf(failing.seen)).toBe(systemOf(baseline.seen));
+    expect(withoutAppointmentTool(systemOf(failing.seen))).toBe(
+      systemOf(baseline.seen),
+    );
   });
 });

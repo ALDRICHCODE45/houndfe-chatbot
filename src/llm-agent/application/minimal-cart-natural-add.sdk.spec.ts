@@ -13,6 +13,7 @@ import { MinimalCatalogAgentService } from './minimal-catalog-agent.service';
 import { MinimalCheckoutService } from './minimal-checkout.service';
 import { MinimalOrderService } from './minimal-order.service';
 import { MinimalShippingService } from './minimal-shipping.service';
+import { AGENT_PROMPT_CACHE_KEY } from '../domain/prompt-cache';
 
 /**
  * F6-F8 (live eval run 2, 2026-11-07): natural add-to-cart replies after a
@@ -716,6 +717,20 @@ describe('F8 catalog claims need a catalog read', () => {
       toolName: 'searchCatalog',
     });
     expect(prepareStep({ stepNumber: 1 })?.toolChoice).toBeUndefined();
+    // llm-cost-caching S2(3): the retry shares the turn's prefix and key.
+    const retry = h.seen[1] as {
+      system?: unknown;
+      tools?: object;
+      providerOptions?: { openai?: { promptCacheKey?: string } };
+    };
+    const first = h.seen[0] as typeof retry;
+    expect(retry.providerOptions?.openai?.promptCacheKey).toBe(
+      AGENT_PROMPT_CACHE_KEY,
+    );
+    expect(retry.system).toBe(first.system);
+    expect(Object.keys(retry.tools ?? {})).toEqual(
+      Object.keys(first.tools ?? {}),
+    );
   });
 
   it('the prompt requires listing real options and using the real add tool', async () => {

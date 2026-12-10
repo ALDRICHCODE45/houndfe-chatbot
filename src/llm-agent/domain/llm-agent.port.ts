@@ -26,7 +26,12 @@ export interface LlmRunResult {
    * `inputTokens`/`outputTokens` fields here and MUST default any
    * `undefined` field to `0` (cost guard aggregates these).
    */
-  usage: { promptTokens: number; completionTokens: number };
+  usage: {
+    promptTokens: number;
+    completionTokens: number;
+    /** llm-cost-caching S2(7): cached part of the input (absent = 0). */
+    cachedPromptTokens?: number;
+  };
 }
 
 /** Input to a single agent run. */

@@ -17,6 +17,7 @@ import {
 import { MinimalCheckoutService } from './minimal-checkout.service';
 import { MinimalOrderService } from './minimal-order.service';
 import { MinimalShippingService } from './minimal-shipping.service';
+import { AGENT_PROMPT_CACHE_KEY } from '../domain/prompt-cache';
 
 /**
  * Live eval run 4 (2026-11-07): G1 a step budget spent on tool calls must
@@ -387,6 +388,12 @@ describe('G1 a customer always gets a reply', () => {
     expect(h.seen.length - before).toBe(2);
     const render = h.seen.at(-1)!;
     expect(render.toolChoice).toBe('none');
+    // llm-cost-caching S2(3): same prefix and cache key; no allowed-tools
+    // list (it would override toolChoice 'none' on the wire).
+    expect((render as { providerOptions?: unknown }).providerOptions).toEqual({
+      openai: { promptCacheKey: AGENT_PROMPT_CACHE_KEY },
+    });
+    expect(render.system).toBe(h.seen.at(-2)!.system);
     // Repeated identical reads in one turn hit the backend once.
     expect(getStock).toHaveBeenCalledTimes(1);
     const messages = render.messages as Array<{ role: string }>;

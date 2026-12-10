@@ -21,7 +21,14 @@ import {
   resolveScenarioPaths,
   skipReason,
 } from './lib/scenario-files';
-import { reportMarkdown, runScenario, type ScenarioReport } from './scenario';
+import { CostGuardService } from '../../src/llm-agent/application/cost-guard.service';
+import {
+  formatCacheRatio,
+  reportMarkdown,
+  runScenario,
+  type LlmTokenUsage,
+  type ScenarioReport,
+} from './scenario';
 
 function stamp(): string {
   return new Date().toISOString().replace(/[:.]/g, '-');
@@ -31,6 +38,8 @@ async function main(): Promise<number> {
   const argv = process.argv.slice(2);
   const list = argv.includes('--list');
   const quiet = argv.includes('--quiet');
+  // llm-cost-caching S3: per-turn cached/input lines in the transcript.
+  const printUsage = argv.includes('--cache') || process.env.SIM_LOG === '1';
   const names = argv.filter((a) => !a.startsWith('--'));
   loadSimEnv();
 
@@ -71,6 +80,7 @@ async function main(): Promise<number> {
     console.log(
       `sim: app ${sim.appUrl}, fake Graph ${process.env.META_GRAPH_API_BASE_URL}`,
     );
+    const llmUsage = simLlmUsage(sim.app);
     try {
       for (const { scenario } of runnable) {
         const report = await runScenario(
@@ -80,12 +90,13 @@ async function main(): Promise<number> {
             defaultWaId: sim.settings.customerWaId,
             defaultName: sim.settings.customerName,
             log: quiet ? undefined : (line) => console.log(line),
+            ...(llmUsage === undefined ? {} : { llmUsage, printUsage }),
           },
           scenario,
         );
         reports.push(report);
         console.log(
-          `${report.status.toUpperCase()} ${report.name} (${report.durationMs} ms)`,
+          `${report.status.toUpperCase()} ${report.name} (${report.durationMs} ms)${report.llmUsage ? `; LLM ${formatCacheRatio(report.llmUsage)}` : ''}`,
         );
       }
     } finally {
@@ -101,10 +112,50 @@ async function main(): Promise<number> {
     writeFileSync(`${base}.json`, `${JSON.stringify(report, null, 2)}\n`);
   }
   const failed = reports.filter((r) => r.status === 'fail');
+  const measured = reports.filter((r) => r.llmUsage !== undefined);
+  if (measured.length > 0)
+    console.log(
+      `LLM prompt cache (all scenarios): ${formatCacheRatio(
+        measured.reduce<LlmTokenUsage>(
+          (sum, r) => ({
+            inputTokens: sum.inputTokens + (r.llmUsage?.inputTokens ?? 0),
+            cachedInputTokens:
+              sum.cachedInputTokens + (r.llmUsage?.cachedInputTokens ?? 0),
+          }),
+          { inputTokens: 0, cachedInputTokens: 0 },
+        ),
+      )}`,
+    );
   console.log(
     `\n${reports.length} scenario(s): ${reports.filter((r) => r.status === 'pass').length} pass, ${failed.length} fail, ${reports.filter((r) => r.status === 'skipped').length} skipped. Reports: ${OUT_DIR}/${runStamp}-*`,
   );
   return failed.length > 0 ? 1 : 0;
+}
+
+/**
+ * llm-cost-caching S3: the app's LLM input tokens so far (every call
+ * source), from the in-process cost guard; `undefined` when absent.
+ */
+function simLlmUsage(app: {
+  get: (token: unknown, options: { strict: false }) => unknown;
+}): (() => LlmTokenUsage) | undefined {
+  let guard: CostGuardService | undefined;
+  try {
+    guard = app.get(CostGuardService, { strict: false }) as CostGuardService;
+  } catch {
+    return undefined;
+  }
+  if (typeof guard?.usageTotals !== 'function') return undefined;
+  const g = guard;
+  return () =>
+    Object.values(g.usageTotals()).reduce<LlmTokenUsage>(
+      (sum, totals) => ({
+        inputTokens: sum.inputTokens + (totals?.inputTokens ?? 0),
+        cachedInputTokens:
+          sum.cachedInputTokens + (totals?.cachedInputTokens ?? 0),
+      }),
+      { inputTokens: 0, cachedInputTokens: 0 },
+    );
 }
 
 if (require.main === module) {

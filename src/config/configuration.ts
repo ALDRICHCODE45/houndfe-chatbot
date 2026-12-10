@@ -71,6 +71,11 @@ const configuration = () => ({
     inboundTextMaxChars: int(process.env.INBOUND_TEXT_MAX_CHARS, 1000)!,
     costGuard: {
       priceInputUsdPerMtok: num(process.env.LLM_PRICE_INPUT_USD_PER_MTOK, 0.15),
+      // llm-cost-caching S2(7): cached input price (gpt-4o-mini: 50%).
+      priceCachedInputUsdPerMtok: num(
+        process.env.LLM_PRICE_CACHED_INPUT_USD_PER_MTOK,
+        0.075,
+      ),
       priceOutputUsdPerMtok: num(
         process.env.LLM_PRICE_OUTPUT_USD_PER_MTOK,
         0.6,

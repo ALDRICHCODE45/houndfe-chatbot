@@ -1,6 +1,7 @@
 import {
   capInboundText,
   estimateLlmUsd,
+  llmCallUsage,
   llmSpendPeriods,
   LLM_BUDGET_EXHAUSTED_REPLY,
   SENDER_LIMIT_REPLY,
@@ -47,6 +48,62 @@ describe('llm-spend domain (cost protection phase 1)', () => {
           { inputUsdPerMtok: 0.15, outputUsdPerMtok: 0.6 },
         ),
       ).toBeCloseTo(0.0006, 10);
+    });
+
+    it('llm-cost-caching S2(7): cached input tokens are priced at the cached price', () => {
+      // 1M input of which 600k cached (gpt-4o-mini: $0.15 / $0.075 cached).
+      expect(
+        estimateLlmUsd(
+          {
+            inputTokens: 1_000_000,
+            cachedInputTokens: 600_000,
+            outputTokens: 0,
+          },
+          {
+            inputUsdPerMtok: 0.15,
+            cachedInputUsdPerMtok: 0.075,
+            outputUsdPerMtok: 0.6,
+          },
+        ),
+      ).toBeCloseTo(0.4 * 0.15 + 0.6 * 0.075, 10);
+      // Cached never exceeds input; no cached price = the input price.
+      expect(
+        estimateLlmUsd(
+          { inputTokens: 100, cachedInputTokens: 500, outputTokens: 0 },
+          {
+            inputUsdPerMtok: 1,
+            cachedInputUsdPerMtok: 0.5,
+            outputUsdPerMtok: 1,
+          },
+        ),
+      ).toBeCloseTo((100 * 0.5) / 1_000_000, 12);
+      expect(
+        estimateLlmUsd(
+          { inputTokens: 100, cachedInputTokens: 50, outputTokens: 0 },
+          { inputUsdPerMtok: 1, outputUsdPerMtok: 1 },
+        ),
+      ).toBeCloseTo(100 / 1_000_000, 12);
+    });
+
+    it('llm-cost-caching S2(7): reads the SDK usage incl. cached input tokens', () => {
+      expect(
+        llmCallUsage({
+          inputTokens: 1200,
+          outputTokens: 30,
+          inputTokenDetails: { cacheReadTokens: 1024 },
+        }),
+      ).toEqual({
+        promptTokens: 1200,
+        completionTokens: 30,
+        cachedPromptTokens: 1024,
+      });
+      expect(llmCallUsage(undefined)).toStrictEqual({
+        promptTokens: 0,
+        completionTokens: 0,
+      });
+      expect(
+        llmCallUsage({ inputTokens: 10, outputTokens: undefined }),
+      ).toStrictEqual({ promptTokens: 10, completionTokens: 0 });
     });
 
     it('treats missing or invalid token counts as zero', () => {

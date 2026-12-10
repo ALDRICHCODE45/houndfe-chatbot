@@ -15,6 +15,7 @@ import { MinimalCartService } from './minimal-cart.service';
 import type { MinimalOrderService } from './minimal-order.service';
 import type { MinimalPaymentService } from './minimal-payment.service';
 import { MinimalCatalogAgentService } from './minimal-catalog-agent.service';
+import { TOOL_NOT_AVAILABLE_NOW } from '../domain/prompt-cache';
 
 /**
  * T3 (S4-S6): after a cart add the model may propose ONE complementary
@@ -178,10 +179,17 @@ function world(
     };
     return { turn, sessions, api };
   };
+  // llm-cost-caching S2(2): suggestComplement is declared on every turn;
+  // when it does not apply the model cannot call it (allowed_tools) and a
+  // scripted call is refused (`not_available_now`): not a suggestion run.
   const suggestOutputs = () =>
     outputs
       .filter((o) => o.toolName === 'suggestComplement')
-      .map((o) => o.output);
+      .map((o) => o.output)
+      .filter(
+        (output) =>
+          (output as { error?: unknown }).error !== TOOL_NOT_AVAILABLE_NOW,
+      );
   const toolOutputs = (name: string) =>
     outputs.filter((o) => o.toolName === name).map((o) => o.output);
   return { boot, clock, suggestOutputs, toolOutputs, systems, profileStore };
@@ -305,6 +313,9 @@ describe('T3: complementary suggestion after a cart add (S4-S6)', () => {
       .turn('quiero una whiskas y arena', addAndSuggest());
     expect(decision.reply).not.toContain('Por si le sirve');
     expect(w.suggestOutputs()).toEqual([]);
+    expect(w.toolOutputs('suggestComplement')).toEqual([
+      { ok: false, error: TOOL_NOT_AVAILABLE_NOW, guarded: true },
+    ]);
   });
 
   it('D6: a turn without a suggestion is byte-identical to a world without the feature', async () => {

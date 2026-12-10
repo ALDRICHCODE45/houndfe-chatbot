@@ -866,9 +866,13 @@ export class VercelAiLlmAgent implements LlmAgentPort {
     }
     diagnostic.finish('run_completed');
 
+    const cachedPromptTokens =
+      result.usage?.inputTokenDetails?.cacheReadTokens ?? 0;
     const usage = {
       promptTokens: result.usage?.inputTokens ?? 0,
       completionTokens: result.usage?.outputTokens ?? 0,
+      // llm-cost-caching S2(7): only when the provider reported a cache hit.
+      ...(cachedPromptTokens > 0 ? { cachedPromptTokens } : {}),
     };
 
     // Conservative reply override: any executed write preserves the model

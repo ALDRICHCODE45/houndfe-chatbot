@@ -14,6 +14,7 @@ import { MinimalCheckoutService } from './minimal-checkout.service';
 import { MinimalOrderService } from './minimal-order.service';
 import { MinimalPaymentService } from './minimal-payment.service';
 import { MinimalShippingService } from './minimal-shipping.service';
+import { offeredTools } from './offered-tools.fixtures';
 
 const SENDER = '5215550001111';
 const CASHIER = '99999999-9999-4999-8999-999999999999';
@@ -556,9 +557,7 @@ describe('paid placed sale (S6)', () => {
     await h.seedPlacedSale({ paid: true });
     // Not a pure closing (S6 answers «Gracias» without the model).
     await h.turn('Gracias, ¿cuándo llega?', [say('Con gusto.')]);
-    expect(Object.keys(h.seen[0].tools ?? {})).not.toContain(
-      'getPaymentDetails',
-    );
+    expect(offeredTools(h.seen[0])).not.toContain('getPaymentDetails');
     expect(String(h.seen[0].system)).not.toContain(
       'Herramienta getPaymentDetails',
     );
@@ -572,7 +571,7 @@ describe('paid placed sale (S6)', () => {
       call('getPaymentDetails'),
       say('Inventado'),
     ]);
-    expect(Object.keys(h.seen[0].tools ?? {})).toContain('getPaymentDetails');
+    expect(offeredTools(h.seen[0])).toContain('getPaymentDetails');
     expect(reply(decision)).toContain('*CLABE:* 012180001234567891');
   });
 
@@ -672,9 +671,7 @@ describe('paid placed sale (S6)', () => {
       expect(system).toContain('pedido nuevo en curso');
       expect(system).not.toContain(PAID_REPLY);
       expect(system).toMatch(/nunca use askTeam/i);
-      expect(Object.keys(h.seen[0].tools ?? {})).not.toContain(
-        'getPaymentDetails',
-      );
+      expect(offeredTools(h.seen[0])).not.toContain('getPaymentDetails');
     });
   });
 });

@@ -316,6 +316,7 @@ describe('envValidationSchema', () => {
       }) as { error?: undefined; value: Record<string, unknown> };
       expect(error).toBeUndefined();
       expect(value.LLM_PRICE_INPUT_USD_PER_MTOK).toBe(0.15);
+      expect(value.LLM_PRICE_CACHED_INPUT_USD_PER_MTOK).toBe(0.075);
       expect(value.LLM_PRICE_OUTPUT_USD_PER_MTOK).toBe(0.6);
       expect(value.LLM_DAILY_BUDGET_USD).toBe(10);
       expect(value.LLM_MONTHLY_BUDGET_USD).toBe(200);
@@ -329,6 +330,7 @@ describe('envValidationSchema', () => {
       ['LLM_DAILY_BUDGET_USD', '0'],
       ['LLM_MONTHLY_BUDGET_USD', '-5'],
       ['LLM_PRICE_INPUT_USD_PER_MTOK', '-1'],
+      ['LLM_PRICE_CACHED_INPUT_USD_PER_MTOK', '-1'],
       ['LLM_MAX_OUTPUT_TOKENS', '0'],
       ['INBOUND_TEXT_MAX_CHARS', '12.5'],
       ['SENDER_LLM_LIMIT_PER_HOUR', '0'],

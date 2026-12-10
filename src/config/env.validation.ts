@@ -161,6 +161,8 @@ const innerEnvValidationSchema = Joi.object({
    * the model changes. Image inputs are billed as input tokens.
    */
   LLM_PRICE_INPUT_USD_PER_MTOK: Joi.number().min(0).default(0.15),
+  /** llm-cost-caching S2(7): cached input tokens (gpt-4o-mini: 50%). */
+  LLM_PRICE_CACHED_INPUT_USD_PER_MTOK: Joi.number().min(0).default(0.075),
   LLM_PRICE_OUTPUT_USD_PER_MTOK: Joi.number().min(0).default(0.6),
   /** Spend caps per calendar day / month in America/Mexico_City. */
   LLM_DAILY_BUDGET_USD: Joi.number().positive().default(10),
