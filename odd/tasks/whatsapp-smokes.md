@@ -25,6 +25,9 @@ Things the local simulator cannot prove (Meta delivery, templates, real media, p
 - [ ] W20. Staff cancel from the POS of a bot order (after D1) → customer gets «El equipo canceló tu pedido *A-…*.»; an auto-rejected pending receipt sends nothing.
 - [ ] W21. Cancel with approval (T19e, after D1, branch in approval mode): «cancela mi pedido» on a paid order → «Tu solicitud de cancelación… quedó en revisión (folio S-…)…»; approve in the POS → «El equipo aprobó la cancelación…»; reject with a reason → the reason exactly as staff wrote it + «Tu pedido sigue en curso.»; leave it pending past the reminder hours → «…sigue en revisión…».
 - [ ] W22. Withdraw (T19e, after D1): while a cancellation is in review, «ya no quiero cancelarlo» → «Listo, retiré tu solicitud; tu pedido *A-…* sigue en curso.»
+- [ ] W23. Paid cancel with refund account (T19f, after D1): «cancela mi pedido» on a paid order → [Sí, cancelar] → «…mándame la CLABE (18 dígitos) y el nombre del titular» → send CLABE and holder in two messages → «…terminación 1234, a nombre de X. ¿Es correcta?» → [Sí, es correcta] → «Listo, cancelé…a la cuenta terminación 1234…»; a wrong CLABE → «Esa CLABE no es válida…».
+- [ ] W24. Refund settled (T19f, after D1): staff settles the refund in the POS → «Listo, el equipo ya te reembolsó $X … a la cuenta terminación 1234.»
+- [ ] W25. Spontaneous CLABE (T19f): send an 18-digit account with no question open → «Por seguridad no guardé ese número de cuenta…».
 
 ## Done
 - [x] Steps 1-6, 8-10 of the 2026-12-08/09 live audit (see natural-language.md L13-L23).
