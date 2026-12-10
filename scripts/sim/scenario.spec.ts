@@ -82,6 +82,21 @@ describe('sim scenario parser', () => {
     expect(() => parseScenario(input)).toThrow(message);
   });
 
+  it('T7: a run step needs a label and a function (TS scenarios only)', () => {
+    const fn = () => Promise.resolve('ok');
+    const s = parseScenario({
+      name: 'run-step',
+      steps: [{ run: { label: 'staff resolve', fn } }],
+    });
+    expect(s.steps[0]).toEqual({ run: { label: 'staff resolve', fn } });
+    expect(() =>
+      parseScenario({ name: 'x', steps: [{ run: { label: 'no fn' } }] }),
+    ).toThrow(/run: \{ label, fn \} expected/);
+    expect(() =>
+      parseScenario({ name: 'x', steps: [{ run: { label: '', fn } }] }),
+    ).toThrow(/run\.label/);
+  });
+
   it('plain strings match case- and accent-insensitively; /re/ is a RegExp', () => {
     expect(matches('NO BORRE', 'Listo, no borré nada.')).toBe(true);
     expect(matches(toPattern('/BO-\\d{6}/', 'p'), 'Su pedido BO-000002')).toBe(
@@ -106,6 +121,7 @@ describe('sim example scenarios', () => {
       'reserved-status',
       'store-hours',
       'talk-to-human',
+      'variant-restock',
     ]);
     for (const s of seeded) {
       expect(skipReason(s, { OPENAI_API_KEY: 'k' })).toMatch(/SIM_SEEDED=1/);
@@ -409,6 +425,43 @@ describe('sim runner end to end (toy bot)', () => {
     );
     expect(report.status).toBe('fail');
     expect(report.steps.map((s) => s.status)).toEqual(['pass', 'fail', 'fail']);
+  });
+
+  it('T7: a run step passes with its output and a throw fails and stops the scenario', async () => {
+    const seen: string[] = [];
+    const report = await runScenario(
+      { client: client(), graph, defaultWaId: CUSTOMER },
+      parseScenario({
+        name: 'runs',
+        steps: [
+          {
+            run: {
+              label: 'reads the wa_id',
+              fn: (context: { waId: string }) => {
+                seen.push(context.waId);
+                return Promise.resolve('decision D-1');
+              },
+            },
+          },
+          {
+            run: {
+              label: 'boom',
+              fn: () => Promise.reject(new Error('staff CLI failed')),
+            },
+          },
+          { send: 'never sent' },
+        ],
+      }),
+    );
+    expect(seen).toEqual([CUSTOMER]);
+    expect(report.status).toBe('fail');
+    expect(report.steps.map((s) => [s.step, s.status, s.detail ?? ''])).toEqual(
+      [
+        ['run reads the wa_id', 'pass', ''],
+        ['run boom', 'fail', 'staff CLI failed'],
+      ],
+    );
+    expect(report.transcript.join('\n')).toContain('decision D-1');
   });
 
   it('a bad signature surfaces as a failed step (HTTP 401)', async () => {

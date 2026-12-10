@@ -24,6 +24,10 @@ import {
   bindRestockInboundEvent,
   type RestockInboundEventIdentity,
 } from '../../human-decisions/domain/restock-source-identity';
+import {
+  presentationName,
+  restockVariantLabel,
+} from '../../human-decisions/domain/restock-subject-label';
 import { classifyConfirmationReply } from '../domain/confirmation-reply';
 import { affirmativeWithQuantity } from '../domain/catalog-restock-acceptance';
 import { runRestockRoute } from '../../sale-flow/application/tools/request-human-assistance.tool';
@@ -59,6 +63,33 @@ export const minimalRestockAlreadyReply = (l: string) =>
 export const minimalRestockProposal = (l: string) =>
   `Por ahora no tenemos «${l}» 😕. ¿Quiere que consulte si hay una fecha ` +
   `estimada de reposición?`;
+/**
+ * natural-language T7 (S8): the consent for ONE agotado presentation names
+ * the presentations of the same product that ARE in stock as the
+ * alternative («…«Arnés (Mediano)» 😕; sí tengo Chico y Grande. ¿Quiere…?»).
+ */
+export const minimalRestockProposalWithSiblings = (
+  l: string,
+  inStock: readonly string[],
+) =>
+  inStock.length === 0
+    ? minimalRestockProposal(l)
+    : `Por ahora no tenemos «${l}» 😕; sí tengo ${spanishList(inStock)}. ` +
+      `¿Quiere que consulte si hay una fecha estimada de reposición?`;
+/**
+ * T7 (S8): the backend refused the RESTOCK intake's catalog references (422
+ * PRODUCT_NOT_FOUND / VARIANT_NOT_FOUND / VARIANT_NOT_OF_PRODUCT: the
+ * catalog changed since the read). Nothing was stored; the customer is told
+ * so and asked again instead of the generic cautious reply.
+ */
+export const minimalRestockRejectedReply = (l: string) =>
+  `No pude registrar su consulta sobre «${l}» porque ese producto cambió en ` +
+  `nuestro catálogo. ¿Me dice de nuevo qué presentación busca para revisarlo?`;
+const MAX_SIBLINGS = 3;
+function spanishList(items: readonly string[]): string {
+  if (items.length <= 1) return items.join('');
+  return `${items.slice(0, -1).join(', ')} y ${items[items.length - 1]}`;
+}
 const validStatedQuantity = (value: unknown): value is number =>
   typeof value === 'number' &&
   Number.isInteger(value) &&
@@ -167,6 +198,12 @@ interface PendingRestock {
 /**
  * The trusted GET must read the EXACT requested subject as fully depleted;
  * otherwise it returns the closed reason (`null` means a valid shortage).
+ *
+ * natural-language T7 (S8, backend contract §1.1): a presentation is judged
+ * on its own — the stock of its siblings (and so the product-level figure)
+ * does not matter. `parent_not_depleted` now applies only to a product
+ * WITHOUT presentations; a product with presentations always needs the
+ * depleted `variantId` (`variant_required`, never product-level).
  */
 function shortageReason(
   stock: StockCheckResponse,
@@ -174,11 +211,11 @@ function shortageReason(
   variantId: string | null,
 ): MinimalRestockClosedReason | null {
   if (stock.productId !== productId) return 'subject_mismatch';
-  if (stock.stock.status !== 'out_of_stock' || stock.stock.quantity !== 0) {
-    return 'parent_not_depleted';
-  }
   if (stock.variants.length === 0) {
-    return variantId === null ? null : 'unexpected_variant';
+    if (variantId !== null) return 'unexpected_variant';
+    return stock.stock.status === 'out_of_stock' && stock.stock.quantity === 0
+      ? null
+      : 'parent_not_depleted';
   }
   if (variantId === null) return 'variant_required';
   const hit = stock.variants.filter((v) => v.variantId === variantId);
@@ -200,18 +237,30 @@ function renderVariant(
   stock: StockCheckResponse,
   variantId: string,
 ): string | null {
-  const seen = stock.variants.filter((v) => v.variantId === variantId);
-  if (seen.length !== 1) return null;
-  const v = seen[0];
-  const sameName = stock.variants.filter((x) => x.name === v.name);
-  if (sameName.length <= 1) {
-    return `${productName} (${v.name})`;
+  // T7 (S8): the same label the RESTOCK intake sends as `productName`.
+  return restockVariantLabel(productName, stock.variants, variantId);
+}
+
+/**
+ * T7 (S8): the names of the OTHER presentations the trusted read shows in
+ * stock (available, low_stock or not_managed), display-safe and deduped, at
+ * most three; empty when none (or for a product without presentations).
+ */
+function siblingsInStock(
+  stock: StockCheckResponse,
+  variantId: string | null,
+): string[] {
+  if (variantId === null) return [];
+  const names: string[] = [];
+  for (const v of stock.variants) {
+    if (v.variantId === variantId || v.stock.status === 'out_of_stock')
+      continue;
+    const name = presentationName(stock.name, v.name);
+    if (name.length === 0 || DISPLAY_BREAKING.test(name)) continue;
+    if (Buffer.byteLength(name, 'utf8') > 120 || names.includes(name)) continue;
+    names.push(name);
   }
-  const detail = [v.option, v.value]
-    .filter((part): part is string => part !== null && part.length > 0)
-    .join(' ');
-  if (detail.length === 0) return null;
-  return `${productName} (${v.name}: ${detail})`;
+  return names.length > MAX_SIBLINGS ? [] : names;
 }
 
 /**
@@ -337,6 +386,12 @@ export class MinimalRestockRequestService {
           ? base
           : { ...base, variantId: resolved.variantId };
       const question = minimalRestockProposal(presentation);
+      // T7 (S8): the sent question also names the presentations in stock;
+      // the pending keeps the canonical question (replay / classifier).
+      const reply = minimalRestockProposalWithSiblings(
+        presentation,
+        siblingsInStock(stock, resolved.variantId),
+      );
       const pending: PendingRestock = {
         originPhoneNumberId: bound.event.receivingPhoneNumberId,
         originMessageId: bound.event.messageId,
@@ -355,7 +410,7 @@ export class MinimalRestockRequestService {
       this.gates.touch(senderId);
       return {
         kind: 'offer',
-        reply: question,
+        reply,
         onSent: this.armFor(senderId, pending),
       };
     } catch {
@@ -624,6 +679,8 @@ export class MinimalRestockRequestService {
         senderId,
         inboundEvent: event,
         catalogSession: pending.session,
+        // T7 (S8): the per-variant intake's `stockObservedAt`.
+        clock: this.clock,
         // S28 / S29a (5): the count the customer stated («quisiera 2»), so
         // the POS request shows it; absent → the intake sends null.
         ...(pending.statedQuantity === undefined
@@ -643,6 +700,13 @@ export class MinimalRestockRequestService {
       return {
         kind: 'handled',
         reply: minimalRestockAlreadyReply(pending.presentation),
+      };
+    }
+    // T7 (S8): a 422 catalog-reference refusal stored nothing; say so.
+    if (!result.ok && result.error.reason === 'catalog_reference_rejected') {
+      return {
+        kind: 'handled',
+        reply: minimalRestockRejectedReply(pending.presentation),
       };
     }
     return { kind: 'handled', reply: MINIMAL_RESTOCK_AMBIGUOUS_REPLY };

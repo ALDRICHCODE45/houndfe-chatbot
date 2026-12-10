@@ -1646,9 +1646,11 @@ function availabilityInstruction(
   // S13d: the closing and the restock offer of a rendered options message
   // are the application's; the model only keeps the facts.
   let restockLine: string;
-  // T6: only a product agotado in every presentation can be prepared (the
-  // restock flow refuses one whose siblings are in stock).
-  const preparable = availability.some((a) => a.status === 'out_of_stock');
+  // natural-language T7 (S8): a product agotado, or ONE agotado
+  // presentation while its siblings are in stock, can be prepared.
+  const preparable = availability.some(
+    (a) => a.status === 'out_of_stock' || a.agotadoPresentations.length > 0,
+  );
   if (restockOffer && restockRequested && preparable)
     restockLine =
       'El cliente pidió que le avisen o le consigan el producto: si lo que pidió está agotado (el producto o la presentación que nombró), llama prepareRestock EN ESTA MISMA respuesta con su productId EXACTO y, solo si el producto tiene presentaciones (variants), el variantId de esa presentación (sin presentaciones, omite variantId); la aplicación le pide permiso antes de registrar nada.';
@@ -4444,10 +4446,19 @@ export class MinimalCatalogAgentService
         q,
       );
       const found = items.find((item) => item.productId === productId);
-      if (found !== undefined)
-        return isOutOfStock(found)
+      if (found !== undefined) {
+        // natural-language T7 (S8): a named presentation is judged on its
+        // own (its siblings may be in stock); the preparation re-reads it.
+        const agotadoSubject =
+          variantId !== undefined && found.variants.length > 0
+            ? deriveAvailability(found).variants.some(
+                (v) => v.variantId === variantId && v.status === 'out_of_stock',
+              )
+            : isOutOfStock(found);
+        return agotadoSubject
           ? { productId, ...(variantId === undefined ? {} : { variantId }) }
           : null;
+      }
       // natural-language T6 (S7): the model skipped the search and invented
       // the id (live eval: «¿Me avisan cuando les lleguen las croquetas Dog
       // Chow de cachorro?» got «No alcancé a identificar…»). The ONE product
@@ -4460,6 +4471,24 @@ export class MinimalCatalogAgentService
           item.variants.length <= 1 &&
           sharedNameWords(q, item.name) >= 2,
       );
+      if (agotado.length === 0) {
+        // T7 (S8): no product agotado as a whole, but the customer named
+        // ONE agotado presentation of a product their words name («el Kong
+        // grande» with Chico and Mediano in stock): that presentation.
+        return requestedAgotadoPresentation(
+          items
+            .filter((item) => sharedNameWords(q, item.name) >= 1)
+            .map((item) => ({
+              item: {
+                productId: item.productId,
+                name: item.name,
+                variants: item.variants,
+              },
+              availability: deriveAvailability(item),
+            })),
+          text,
+        );
+      }
       if (agotado.length !== 1) return null;
       const only = agotado[0];
       return {

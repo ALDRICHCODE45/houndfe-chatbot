@@ -38,6 +38,12 @@ export type RequestHumanAssistanceRestockResult =
       readonly error: {
         readonly kind: 'restock_unavailable';
         readonly retryable: false;
+        /**
+         * natural-language T7 (S8): present only when the backend refused the
+         * intake's catalog references (422 PRODUCT_NOT_FOUND /
+         * VARIANT_NOT_FOUND / VARIANT_NOT_OF_PRODUCT): nothing was stored.
+         */
+        readonly reason?: 'catalog_reference_rejected';
       };
     };
 
@@ -76,6 +82,15 @@ const failClosedRestock = (): RequestHumanAssistanceRestockResult => ({
   ok: false,
   error: { kind: 'restock_unavailable', retryable: false },
 });
+/** T7 (S8): the backend refused the catalog references; nothing stored. */
+const catalogRejectedRestock = (): RequestHumanAssistanceRestockResult => ({
+  ok: false,
+  error: {
+    kind: 'restock_unavailable',
+    retryable: false,
+    reason: 'catalog_reference_rejected',
+  },
+});
 
 const restockLogger = new Logger('RequestHumanAssistanceTool');
 const preflightReasons = [
@@ -96,6 +111,7 @@ const blockReasons = [
   'occupied',
   'collision',
   'reservation_blocked',
+  'catalog_reference_rejected',
 ];
 
 /**
@@ -195,6 +211,8 @@ export async function runRestockRoute(
     catalogSession?: CatalogSession;
     /** S28: the count the customer stated (server-parsed), if any. */
     requestedQuantity?: number;
+    /** T7 (S8): the trusted clock of the per-variant stock observation. */
+    clock?: () => number;
   },
 ): Promise<RequestHumanAssistanceRestockResult> {
   const observe = restockDiagnostic();
@@ -221,7 +239,10 @@ export async function runRestockRoute(
       };
     }
     observe(stage, decision, coordinated);
-    return failClosedRestock();
+    return decision === 'blocked' &&
+      blockedReason(coordinated) === 'catalog_reference_rejected'
+      ? catalogRejectedRestock()
+      : failClosedRestock();
   };
   try {
     // Guard construction: a hostile capability/deps getter must fail closed.
@@ -237,6 +258,7 @@ export async function runRestockRoute(
       conversation: deps.store,
       markers: restock.markers,
       catalog: deps.chatbotApi,
+      ...(context.clock === undefined ? {} : { clock: context.clock }),
     };
     const outcome = await preflightRestockRequest(input, preflightDeps);
     if (outcome.route !== 'restock') {

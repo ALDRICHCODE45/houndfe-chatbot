@@ -456,7 +456,10 @@ describe('natural-language T6 (S7): eval-driven precision fixes', () => {
       expect(result.effects).toEqual([]);
     });
 
-    it('existing behavior: an invented productId for a product with presentations in stock still gets the cautious reply (nothing asked)', async () => {
+    // natural-language T7 (S8): Kong Grande is agotado while Chico and
+    // Mediano are in stock; the product the customer named is grounded and
+    // the consent asks for THAT presentation (nothing registered yet).
+    it('T7: an invented productId, the customer named the agotado Kong Grande (siblings in stock): the consent for Kong Grande', async () => {
       const world = await buildNlWorld(
         'none',
         scripted(() => [
@@ -470,7 +473,30 @@ describe('natural-language T6 (S7): eval-driven precision fixes', () => {
       const result = await world.turn(
         'Quiero que me avisen cuando tengan el Kong grande',
       );
+      expect(result.reply).toMatch(RESTOCK_ASK);
+      expect(result.reply).toContain(
+        'Juguete Kong Classic para Perro (Grande)',
+      );
+      expect(result.reply).toContain('sí tengo Chico y Mediano');
+      expect(result.effects).toEqual([]);
+    });
+
+    it('existing behavior: an invented productId and a presentation IN stock named (Kong chico): nothing asked', async () => {
+      const world = await buildNlWorld(
+        'none',
+        scripted(() => [
+          call('prepareRestock', {
+            productId: '0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f',
+          }),
+          say('[canned] listo'),
+        ]),
+        llm,
+      );
+      const result = await world.turn(
+        'Quiero que me avisen cuando tengan el Kong chico',
+      );
       expect(result.reply).not.toMatch(RESTOCK_ASK);
+      expect(result.effects).toEqual([]);
     });
 
     it('a question without a restock request keeps the options message', async () => {
@@ -484,18 +510,41 @@ describe('natural-language T6 (S7): eval-driven precision fixes', () => {
       expect(result.reply).not.toMatch(RESTOCK_ASK);
     });
 
+    // natural-language T7 (S8): one presentation agotado while the others
+    // are in stock is a restock subject of its own (backend per variant).
     it.each([
-      ['¿Cuándo les llega el Pro Plan de 15 kg? avísenme porfa', 'Pro Plan'],
-      ['Quisiera encargar el alimento Hills de 3.2 kg que no tienen', "Hill's"],
+      [
+        '¿Cuándo les llega el Pro Plan de 15 kg? avísenme porfa',
+        'Pro Plan',
+        'Croquetas Pro Plan Adulto Raza Mediana (15 kg)',
+        'sí tengo 3 kg y 7.5 kg',
+      ],
+      [
+        'Quisiera encargar el alimento Hills de 3.2 kg que no tienen',
+        "Hill's",
+        "Croquetas Hill's Science Diet Gato Adulto Esterilizado (3.2 kg)",
+        'sí tengo 1.6 kg',
+      ],
     ])(
-      '%j with other presentations in stock: the options message with «agotado», never the cautious restock reply',
-      async (text, q) => {
+      'T7: %j with other presentations in stock: the consent for THAT presentation, naming the ones in stock',
+      async (text, q, presentation, siblings) => {
         const world = await buildNlWorld('none', searchThen(q), llm);
         const result = await world.turn(text);
-        expect(result.reply).not.toMatch(RESTOCK_ASK);
+        expect(result.reply).toMatch(RESTOCK_ASK);
+        expect(result.reply).toContain(presentation);
+        expect(result.reply).toContain(siblings);
         expect(result.reply).not.toBe(RESTOCK_CAUTIOUS_REPLY);
-        expect(result.reply).toMatch(/agotad/);
+        expect(result.effects).toEqual([]);
       },
     );
+
+    it('existing behavior: a restock request naming a presentation IN stock keeps the options message', async () => {
+      const world = await buildNlWorld('none', searchThen('Pro Plan'), llm);
+      const result = await world.turn(
+        '¿Cuándo les llega el Pro Plan de 3 kg? avísenme porfa',
+      );
+      expect(result.reply).not.toMatch(RESTOCK_ASK);
+      expect(result.effects).toEqual([]);
+    });
   });
 });

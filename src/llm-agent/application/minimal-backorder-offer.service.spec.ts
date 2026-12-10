@@ -290,6 +290,36 @@ describe('accepting the offer with a stated count (S1, S14)', () => {
     );
   });
 
+  // natural-language T7 (S8): the estimate of a per-presentation RESTOCK
+  // (productName carries the presentation, the decision is THAT variant's)
+  // schedules exactly that variant with that decision as source.
+  it('T7: a per-presentation estimate schedules THAT variant with its own RESTOCK decision', async () => {
+    const w = world();
+    w.client.createBackorder.mockResolvedValue({
+      created: true,
+      backorder: backorder({
+        productName: 'Arnés Reflejante Ajustable',
+        variantId: VARIANT,
+        variantName: 'Mediano',
+      }),
+    });
+    await w.service.arm({
+      ...OFFER,
+      productName: 'Arnés Reflejante Ajustable (Mediano)',
+      variantId: VARIANT,
+      statedQuantity: 1,
+    });
+    const result = await w.turn({ text: 'sí' });
+    expect(w.client.createBackorder).toHaveBeenCalledTimes(1);
+    expect(w.client.createBackorder.mock.calls[0][0]).toMatchObject({
+      productId: PRODUCT,
+      variantId: VARIANT,
+      sourceDecisionId: DECISION,
+    });
+    expect(replyOf(result)).toContain('BO-000012');
+    expect(replyOf(result)).toContain('Arnés Reflejante Ajustable (Mediano)');
+  });
+
   it('a replayed 200 (same key) is confirmed exactly like a new backorder', async () => {
     const w = world();
     w.client.createBackorder.mockResolvedValue({

@@ -32,3 +32,28 @@ Through the legacy `POST /chatbot-api/human-decisions` the POS showed bot reques
 ## Gaps
 
 - RESTOCK `triggerWaMessageId`: the intake coordinator only receives `{senderId, intake}` from `runRestockRoute` (`src/sale-flow/application/tools/request-human-assistance.tool.ts`); passing the inbound message id needs that caller to forward it. Optional field, stored in the backend audit event only.
+
+## Update: one presentation at a time (natural-language T7 / S8, backend contract §1.1, backend main 8a86cf98)
+
+The backend restocks and schedules backorders per variant (`houndfe-backend/docs/chatbot-handoff/restock-backorder-bot-contract.md` §1.1). Since T7 the bot sends the RESTOCK `detail` like this:
+
+| `detail` key | product WITH presentations | product WITHOUT presentations (unchanged) |
+| --- | --- | --- |
+| `productId` | the parent product | the product |
+| `variantId` | **always** the depleted presentation (a product-level RESTOCK on a product with presentations is never sent: it could never back a backorder) | `null` |
+| `productName` | the presentation label from trusted catalog names, `«<product> (<presentation>)»` (option/value added when two presentations share a name; the backend name when the label cannot be built or exceeds 200 chars). The estimate notice, the backorder offer and the POS request show it. | the backend product name |
+| `sku` | `null` (the bot catalog read exposes no SKU) | `null` |
+| `observedStockAtRequest` / `stockObservedAt` | THAT presentation's figure at the fresh `GET /catalog/:id/stock` (`0`) and the read time (ISO UTC, ms), both set | both `null` |
+| `requestedQuantity` | the count the customer stated, else `null` (unchanged) | same |
+
+Subject rules (bot side, `restock-request-preflight.ts`, `minimal-restock-request.service.ts`): a presentation is judged on its own; the stock of its siblings and the product-level figure do not matter. It must be uniquely present and `out_of_stock` with quantity `0`; a presentation in stock is never a restock subject. The removed bot gate was `parent_not_depleted` for products with presentations (it now applies only to products without them). `unexpected_variant` (a variant sent for a product without presentations) and `variant_not_depleted` stay. The consent question names the presentation and, when there are any (≤ 3), the presentations of the same product in stock: «Por ahora no tenemos «Arnés Reflejante Ajustable (Mediano)» 😕; sí tengo Chico y Grande. ¿Quiere que consulte si hay una fecha estimada de reposición?».
+
+New answer handling: `422` with `code` `PRODUCT_NOT_FOUND`, `VARIANT_NOT_FOUND` or `VARIANT_NOT_OF_PRODUCT` (catalog references refused; nothing stored) → the intake ledger is marked `UNKNOWN` like any failed POST, the coordinator returns `blocked: catalog_reference_rejected`, the service logs `restock_intake_rejected status=422 code=<CODE> variant=set|none` (no ids, no PII) and the customer gets «No pude registrar su consulta sobre «<label>» porque ese producto cambió en nuestro catálogo. ¿Me dice de nuevo qué presentación busca para revisarlo?». Any other status keeps the ambiguous hold and the cautious reply.
+
+Backorders: the estimate's offer carries the decision snapshot's `variantId` and the decision id; `POST /chatbot-api/backorders` sends that `variantId` and `sourceDecisionId` (unchanged code, now reachable for presentations whose siblings are in stock). `SOURCE_DECISION_NOT_FOUND` / `VARIANT_REQUIRED` keep the generic «no pude registrar» reply (logged with status and code).
+
+Bulk products (sold by kg): not changed. The bot does not sell bulk presentations; a restock for a bulk product goes to the parent (plus its variant when it has variants). The RESTOCK `requestedQuantity` / `observedStockAtRequest` of a bulk product are base units (grams) per the backend; the bot does not convert a stated count to grams yet (see the T7 report).
+
+Gap: the reservation of a 422-refused intake stays active with its ledger `UNKNOWN` (no release path in `SharedReservationPort`), so a second request for the same presentation in the same window gets the cautious reply; rare (the catalog changed between the read and the POST).
+
+Notice delivery fix (found in the simulator, T7): the estimate notice's claim (`PostgresRestockClaimCollisionsStore`) held when the sender had **no** `conversation_state` row. The minimal agent writes that row only for carts, appointments, handoffs and similar flows, so a first-time customer who only asked for a restock never got the estimate notice (`restock notice held: reason=claim_hold`, forever). An absent row now counts as an empty bag (no conversation flow to collide with); the durable markers (own active RESTOCK, no legacy pending request) still decide, and any other malformed lock result still holds.

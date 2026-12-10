@@ -91,8 +91,35 @@ describe('retained-transaction RESTOCK collision snapshot (not send ownership)',
     },
   );
 
+  // natural-language T7 (simulator finding): the minimal agent writes no
+  // conversation_state row for a customer who only asked about a product
+  // (no cart, appointment, handoff…), so a first-time customer's restock
+  // notice was held forever. No row means no conversation flow to collide
+  // with; the durable markers (own RESTOCK, no legacy) still decide.
+  it('clears a sender without a conversation row when the durable markers allow it', async () => {
+    const h = harness({ rows: [], rowCount: 0 });
+    const result = await h.store.readForSender(SENDER);
+    expect(result).toEqual({ action: 'clear' });
+    expect(Object.isFrozen(result)).toBe(true);
+    expectQueries(h.query, 2);
+  });
+
   it.each([
-    ['missing', { rows: [], rowCount: 0 }],
+    markers({ legacy_pending: true }),
+    markers({ active_count: 0, active_route: null }),
+  ])(
+    'existing behavior: without a conversation row the durable markers still hold %j',
+    async (reply) => {
+      const h = harness({ rows: [], rowCount: 0 }, reply);
+      await expect(h.store.readForSender(SENDER)).resolves.toEqual({
+        action: 'hold',
+      });
+      expectQueries(h.query, 2);
+    },
+  );
+
+  it.each([
+    ['empty rows with a nonzero count', { rows: [], rowCount: 1 }],
     ['wrong sender', { rows: [{ sender_id: 'other', data: {} }], rowCount: 1 }],
     ['inconsistent count', { ...conversation(), rowCount: 0 }],
     ['null count', { ...conversation(), rowCount: null }],

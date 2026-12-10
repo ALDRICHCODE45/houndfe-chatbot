@@ -14,7 +14,9 @@
  * key, never current decision state or device delivery; an ambiguous outcome
  * yields a conservative hold and never a fabricated durable claim.
  */
+import { Logger } from '@nestjs/common';
 import type { ChatbotApiClient } from '../../chatbot-api/domain/chatbot-api.client';
+import { ChatbotApiError } from '../../chatbot-api/domain/errors';
 import {
   normalizeRestockIntake,
   normalizeRestockIntakeReceipt,
@@ -48,13 +50,37 @@ export type RestockIntakeBlockReason =
   | 'occupied'
   | 'open_limit'
   | 'collision'
-  | 'reservation_blocked';
+  | 'reservation_blocked'
+  /** T7 (S8): 422 catalog references refused by the backend; nothing stored. */
+  | 'catalog_reference_rejected';
 
 export type RestockIntakeOutcome =
   | { readonly decision: 'recorded'; readonly historicalPollId: string }
   | { readonly decision: 'existing'; readonly historicalPollId: string }
   | { readonly decision: 'hold'; readonly reason: RestockIntakeHoldReason }
   | { readonly decision: 'blocked'; readonly reason: RestockIntakeBlockReason };
+
+/**
+ * natural-language T7 (S8, backend contract §1.1): the 422 codes of the
+ * RESTOCK intake's catalog-reference check. Nothing is stored for the refused
+ * body (no decision, no request, no folio).
+ */
+const CATALOG_REFERENCE_CODES: ReadonlySet<string> = new Set([
+  'PRODUCT_NOT_FOUND',
+  'VARIANT_NOT_FOUND',
+  'VARIANT_NOT_OF_PRODUCT',
+]);
+const logger = new Logger('RestockIntakeService');
+
+/** The fixed 422 catalog-reference code of a refused POST, or `null`. */
+function catalogReferenceCode(error: unknown): string | null {
+  if (!(error instanceof ChatbotApiError) || error.statusCode !== 422)
+    return null;
+  const code = error.errorCode;
+  return typeof code === 'string' && CATALOG_REFERENCE_CODES.has(code)
+    ? code
+    : null;
+}
 
 /** DI token for the inert, bot-only RESTOCK intake coordinator. */
 export const RESTOCK_INTAKE_SERVICE = Symbol('RESTOCK_INTAKE_SERVICE');
@@ -161,8 +187,17 @@ export class RestockIntakeService {
       const create = this.client.createRestockRequest;
       if (typeof create !== 'function') throw new Error('no requests client');
       response = await create.call(this.client, intake, envelope);
-    } catch {
+    } catch (error) {
       await this.markUnknownQuietly(senderId, sourceRequestId);
+      // T7 (S8): a definitive 422 catalog-reference refusal is not an
+      // ambiguous outcome; log the fixed code (no ids, no PII).
+      const code = catalogReferenceCode(error);
+      if (code !== null) {
+        logger.warn(
+          `restock_intake_rejected status=422 code=${code} variant=${intake.variantId === null ? 'none' : 'set'}`,
+        );
+        return { decision: 'blocked', reason: 'catalog_reference_rejected' };
+      }
       return { decision: 'hold', reason: 'unknown_hold' };
     }
     const receipt = normalizeRestockIntakeReceipt(response, intake);

@@ -266,3 +266,9 @@ Deploy (T3): no backend migration; deploy the bot's handling of BACKORDER_* and 
 - Home delivery with a backorder line + an ordinary line of the same product: quote once with the summed quantity; the checkout's quote binding sums quantities per (productId, variantId), so no `SHIPPING_QUOTE_MISMATCH [LINES]`.
 - Concurrent checkouts of the same product: `409 STOCK_INSUFFICIENT_AT_CONFIRM` instead of `500 CHECKOUT_CREATE_FAILED`.
 - No new backend migrations for T3/T4. Deploy order: the bot must parse eta_* and the new members before the backend deploys T4.
+
+## Update: one variant at a time (backend §1.1, backend main 8a86cf98; bot natural-language T7 / S8)
+
+Copied from `houndfe-backend/docs/chatbot-handoff/restock-backorder-bot-contract.md` §1.1: each variant is evaluated on its own (the stock of a sibling or the parent's `quantity` does not matter). RESTOCK for a variant: `productId` = parent, `variantId` = that variant, `sku` = its SKU or `null`, `observedStockAtRequest` / `stockObservedAt` = that variant's figure (both or neither); one RESTOCK per variant. A product-level RESTOCK (`variantId: null`) on a product with variants is accepted but can never back a backorder (`VARIANT_REQUIRED`, `SOURCE_DECISION_NOT_FOUND`). The RESTOCK intake answers `422 PRODUCT_NOT_FOUND` / `VARIANT_NOT_FOUND` / `VARIANT_NOT_OF_PRODUCT` (nothing stored; checked after the idempotent replay and the predecessor check). `sourceDecisionId` of a backorder must be the RESTOCK decision of the same variant (else `404 SOURCE_DECISION_NOT_FOUND`, checked before the stock). Stock arriving for variant A serves only A's queue; notices carry `variantName`. Bulk: RESTOCK quantities in base units (grams), backorder `quantity` in kg; a `BulkPresentation` is never a target (use its parent product/variant).
+
+Bot usage: `docs/contracts/restock-expiration-requests-intake.md` («Update: one presentation at a time»).

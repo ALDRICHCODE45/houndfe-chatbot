@@ -14,18 +14,29 @@ import {
 import type { NlCase } from './types';
 
 /**
- * T6 (B): the requested presentation is agotado but the product has others
- * in stock (fixture = backend: the product-level stock of a product with
- * presentations is the best of them). The restock flow refuses that subject
- * by design (`parent_not_depleted`, minimal-restock-request.service.ts), so
- * prepareRestock cannot help; the correct answer today is the honest
- * options message naming the presentation as agotado. Supporting restock of
- * a single presentation is an owner decision (T6 Risk).
+ * T6 (B) → natural-language T7 (S8): the requested presentation is agotado
+ * while the product has others in stock (fixture = backend: the
+ * product-level stock of a product with presentations is the best of them).
+ * Until T7 the restock flow refused that subject (`parent_not_depleted`) and
+ * the honest options message was the expected answer. The backend restocks
+ * per variant (contract §1.1), so now the consent question for THAT
+ * presentation (`RESTOCK_CONSENT`, it names the presentations in stock too)
+ * is the expected answer, like a product agotado as a whole.
  */
 const partlyStocked = (text: string) => ({
   text,
-  replyOk: /agotad[oa]/,
-  note: 'presentation agotado, siblings in stock: the restock flow refuses it',
+  replyOk: RESTOCK_CONSENT,
+  note: 'T7: presentation agotado, siblings in stock: the consent for that presentation',
+});
+/**
+ * T7: «grande» names no presentation of a product whose sizes are weights
+ * (Hill's 1.6 kg / 3.2 kg): the options message naming the agotado one, or
+ * the consent if the model picked it, are both correct.
+ */
+const unnamedPresentation = (text: string) => ({
+  text,
+  replyOk: new RegExp(`agotad[oa]|${RESTOCK_CONSENT.source}`, 'i'),
+  note: 'T7: no presentation named; options with «agotado» or the consent',
 });
 
 export const SERVICE_CASES: NlCase[] = [
@@ -186,7 +197,7 @@ export const SERVICE_CASES: NlCase[] = [
       partlyStocked('¿Me pueden apartar un Kong grande cuando llegue?'),
       partlyStocked('Necesito Pro Plan mediana 15 kg, ¿lo pueden traer?'),
       'Hola buenas, el Dog Chow de cachorro sale agotado, ¿cuándo vuelve?',
-      partlyStocked(
+      unnamedPresentation(
         'Avísame cuando llegue el Hill’s esterilizado grande porfa',
       ),
       partlyStocked('Quiero pedir que me consigan el Kong Classic Grande'),

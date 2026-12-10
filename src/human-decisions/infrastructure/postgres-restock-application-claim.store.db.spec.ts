@@ -592,43 +592,47 @@ ddescribe('restock claim permission after real PostgreSQL COMMIT', () => {
     await idle(pools[1]);
   });
 
-  it.each(['receipt pointer presence', 'missing conversation'])(
-    'holds %s without changing pending or surrounding evidence',
-    async (collision) => {
-      const { candidate, pending } = await prepared();
-      if (collision === 'receipt pointer presence') {
-        // S29a (1): a present receipt pointer still marks the documented
-        // shipping/receipt collision; a null one is ordinary stored state.
-        await observer.query(
-          'UPDATE conversation_state SET data=$1 WHERE sender_id=$2',
-          [
-            JSON.stringify({
-              messages: [],
-              receiptAmountPointer: { receiptMediaId: 'm', saleId: 's' },
-            }),
-            SENDER,
-          ],
-        );
-      } else {
-        // Bounded absent-row HOLD only, not phantom/external-writer exclusion.
-        await observer.query(
-          'DELETE FROM conversation_state WHERE sender_id=$1',
-          [SENDER],
-        );
-      }
-      const before = await originals();
-      const rows = await ledger();
-      expect(rows).toHaveLength(1);
-      expect(rows[0].row_data).toEqual(pending);
-      expect(rows[0].ack_receipt).toBeNull();
-      expect(
-        await store(pools[0]).claimPending(candidate, pending, TOKENS[0]),
-      ).toEqual({ action: 'hold' });
-      expect(await ledger()).toEqual(rows);
-      expect(await originals()).toEqual(before);
-      await idle(pools[0]);
-    },
-  );
+  it('holds a receipt pointer presence without changing pending or surrounding evidence', async () => {
+    const { candidate, pending } = await prepared();
+    // S29a (1): a present receipt pointer still marks the documented
+    // shipping/receipt collision; a null one is ordinary stored state.
+    await observer.query(
+      'UPDATE conversation_state SET data=$1 WHERE sender_id=$2',
+      [
+        JSON.stringify({
+          messages: [],
+          receiptAmountPointer: { receiptMediaId: 'm', saleId: 's' },
+        }),
+        SENDER,
+      ],
+    );
+    const before = await originals();
+    const rows = await ledger();
+    expect(rows).toHaveLength(1);
+    expect(rows[0].row_data).toEqual(pending);
+    expect(rows[0].ack_receipt).toBeNull();
+    expect(
+      await store(pools[0]).claimPending(candidate, pending, TOKENS[0]),
+    ).toEqual({ action: 'hold' });
+    expect(await ledger()).toEqual(rows);
+    expect(await originals()).toEqual(before);
+    await idle(pools[0]);
+  });
+
+  // natural-language T7 (simulator finding): the minimal agent writes no
+  // conversation row for a first-time customer who only asked about a
+  // product, so an absent row is no collision (was a HOLD: that customer's
+  // restock notice was never sent). The durable markers still decide.
+  it('claims when the sender has no conversation row', async () => {
+    const { candidate, pending } = await prepared();
+    await observer.query('DELETE FROM conversation_state WHERE sender_id=$1', [
+      SENDER,
+    ]);
+    expect(
+      await store(pools[0]).claimPending(candidate, pending, TOKENS[0]),
+    ).toMatchObject({ action: 'started', row: { state: 'SEND_STARTED' } });
+    await idle(pools[0]);
+  });
 
   // S29 (live F3): production keeps the cart, checkout draft, placed sale,
   // appointment and an ended handoff in conversation_state; the claim must

@@ -219,27 +219,40 @@ describe('preflightRestockRequest (blocking)', () => {
       reason: 'catalog_read_failed',
     });
 
+    // natural-language T7 (S8): the product-level stock decides only for a
+    // product WITHOUT presentations (a presentation is judged on its own).
+    const simple = (over: Record<string, unknown>) =>
+      stock({ variants: [], ...over });
     const cases: Array<[string, unknown]> = [
       ['productId mismatch', stock({ productId: OTHER_PRODUCT })],
-      ['available', stock({ stock: { status: 'available', quantity: 5 } })],
-      ['low_stock', stock({ stock: { status: 'low_stock', quantity: 1 } })],
-      ['not_managed', stock({ stock: { status: 'not_managed', quantity: 0 } })],
+      ['available', simple({ stock: { status: 'available', quantity: 5 } })],
+      ['low_stock', simple({ stock: { status: 'low_stock', quantity: 1 } })],
+      [
+        'not_managed',
+        simple({ stock: { status: 'not_managed', quantity: 0 } }),
+      ],
       [
         'officially out but nonzero',
-        stock({ stock: { status: 'out_of_stock', quantity: 3 } }),
+        simple({ stock: { status: 'out_of_stock', quantity: 3 } }),
       ],
       [
         'officially out but null qty',
-        stock({ stock: { status: 'out_of_stock', quantity: null } }),
+        simple({ stock: { status: 'out_of_stock', quantity: null } }),
       ],
       ['blank backend name', stock({ name: '   ' })],
-      ['malformed stock', stock({ stock: null })],
+      ['malformed stock', simple({ stock: null })],
       ['malformed variants', stock({ variants: 'nope' })],
       ['malformed rows', stock({ variants: [null, 'x'] })],
     ];
+    const productLevel = { productId: PRODUCT, name: 'Nombre del modelo' };
     for (const [label, catalog] of cases) {
       const d = deps({ catalog });
-      await expect(ask(d)).resolves.toEqual({
+      const digest =
+        (catalog as { variants?: unknown }).variants instanceof Array &&
+        (catalog as { variants: unknown[] }).variants.length === 0
+          ? productLevel
+          : DIGEST;
+      await expect(ask(d, { digest })).resolves.toEqual({
         route: 'blocked',
         reason: 'catalog_unverified',
       });

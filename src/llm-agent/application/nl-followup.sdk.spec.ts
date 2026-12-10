@@ -216,25 +216,42 @@ describe('natural-language T9 (S10): eval follow-up UX fixes', () => {
       expect(result.reply).toMatch(RESTOCK_ASK);
     });
 
+    // natural-language T7 (S8): Kong Grande is agotado while Chico and
+    // Mediano are in stock: the consent asks for Kong Grande itself.
     it.each([
       'Quiero que me avisen cuando tengan el Kong grande',
       '¿Me pueden apartar un Kong grande cuando llegue?',
-      'Avísame cuando llegue el Hill’s esterilizado grande porfa',
     ])(
-      '%j (one presentation agotado, others in stock; prepareRestock without a search): the honest options message with «agotado», never «No alcancé a identificar…»',
+      'T7: %j (one presentation agotado, others in stock; prepareRestock without a search): the consent for that presentation, never «No alcancé a identificar…»',
       async (text) => {
         const result = await scriptedTurn('none', text, () => [
           call('prepareRestock', { productId: INVENTED }),
           say('[canned] listo, le aviso'),
         ]);
         expect(result.replyFlags).not.toContain('restock-unidentified');
-        expect(result.reply).toMatch(/agotad/);
+        expect(result.reply).toMatch(RESTOCK_ASK);
+        expect(result.reply).toContain('(Grande)');
         expect(result.reply).not.toMatch(/le aviso/);
         expect(result.effects).toEqual([]);
       },
     );
 
-    it('Kong grande searched, then prepareRestock on that presentation (refused by the restock flow): the options message, not the cautious reply', async () => {
+    it('existing behavior: «Hill’s esterilizado grande» names no presentation: the honest options message with «agotado»', async () => {
+      const result = await scriptedTurn(
+        'none',
+        'Avísame cuando llegue el Hill’s esterilizado grande porfa',
+        () => [
+          call('prepareRestock', { productId: INVENTED }),
+          say('[canned] listo, le aviso'),
+        ],
+      );
+      expect(result.replyFlags).not.toContain('restock-unidentified');
+      expect(result.reply).toMatch(/agotad/);
+      expect(result.reply).not.toMatch(/le aviso/);
+      expect(result.effects).toEqual([]);
+    });
+
+    it('T7: Kong grande searched, then prepareRestock on that presentation: the consent for Kong Grande', async () => {
       const result = await scriptedTurn(
         'none',
         'Quiero que me avisen cuando tengan el Kong grande',
@@ -244,8 +261,11 @@ describe('natural-language T9 (S10): eval follow-up UX fixes', () => {
           say('[canned] listo, le aviso'),
         ],
       );
-      expect(result.reply).not.toBe(RESTOCK_CAUTIOUS_REPLY);
-      expect(result.reply).toMatch(/agotad/);
+      expect(result.reply).toMatch(RESTOCK_ASK);
+      expect(result.reply).toContain(
+        'Juguete Kong Classic para Perro (Grande)',
+      );
+      expect(result.effects).toEqual([]);
     });
 
     it('existing behavior: an unknown product with nothing in the catalog still gets the cautious reply', async () => {

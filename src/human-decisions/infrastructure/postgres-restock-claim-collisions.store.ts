@@ -71,14 +71,20 @@ export class PostgresRestockClaimCollisionsStore {
         sender_id: string;
         data: unknown;
       }>(LOCK, [senderId]);
+      // natural-language T7: the minimal agent writes no conversation row
+      // for a customer who only asked about a product, so an absent row
+      // (exactly zero) is an empty bag — no flow to collide with; the
+      // durable markers below still decide. Any other shape holds.
+      const absent = Array.isArray(rows) && rows.length === 0 && rowCount === 0;
       if (
-        !Array.isArray(rows) ||
-        rowCount !== 1 ||
-        rows.length !== 1 ||
-        rows[0]?.sender_id !== senderId
+        !absent &&
+        (!Array.isArray(rows) ||
+          rowCount !== 1 ||
+          rows.length !== 1 ||
+          rows[0]?.sender_id !== senderId)
       )
         return HOLD;
-      const data = rows[0].data;
+      const data: unknown = absent ? {} : rows[0].data;
       if (typeof data !== 'object' || data === null || Array.isArray(data))
         return HOLD;
       const prototype = Object.getPrototypeOf(data) as unknown;
@@ -88,7 +94,7 @@ export class PostgresRestockClaimCollisionsStore {
         activeConflict(bag) ||
         classifyRestockConversationLegacyMarker(
           // Classifier reads identity/data only, never lastMessageAt authority.
-          { senderId: rows[0].sender_id, data: bag } as ConversationState,
+          { senderId, data: bag } as ConversationState,
           senderId,
         ) !== false
       )

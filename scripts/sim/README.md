@@ -86,7 +86,7 @@ export default defineScenario({
 });
 ```
 
-Steps: `send`, `tap`, `template`, `image`, `document`, `location`, `wait`, `expect` (`contains`, `regex`, `not`, `buttons`, `ops`, `location: true | false` (a store pin was / was not sent), `scope: 'turn' | 'scenario'`), `note`. A plain string pattern matches as a case- and accent-insensitive substring. `'/.../flags'` is a regex. By default, `expect` checks the messages sent since the last customer step.
+Steps: `send`, `tap`, `template`, `image`, `document`, `location`, `wait`, `expect` (`contains`, `regex`, `not`, `buttons`, `ops`, `location: true | false` (a store pin was / was not sent), `scope: 'turn' | 'scenario'`), `note`. TS scenarios can also use `run: { label, fn }`: an async side step (a staff CLI action, a read-only chatbot-DB check, a backend read) that gets `{ waId, events, log }`; a throw fails the step and stops the scenario, a returned string goes to the transcript. A plain string pattern matches as a case- and accent-insensitive substring. `'/.../flags'` is a regex. By default, `expect` checks the messages sent since the last customer step.
 
 Reports: `scripts/sim/out/<timestamp>-<name>.md` (steps + transcript) and `.json` (with every Graph event). Exit code is `1` if any scenario fails.
 
@@ -100,6 +100,7 @@ Reports: `scripts/sim/out/<timestamp>-<name>.md` (steps + transcript) and `.json
 | `50-store-hours.ts`      | **backend seed**          | hours first + «¿Le comparto la ubicación?» → «sí» → address + pin; «¿dónde están?»; both (S22a) |
 | `60-owed-yes.ts`         | **backend seed**          | owed list → «sí» → which (buttons) → tap; «sí, el primero»; «el de 459» (S22b)                 |
 | `70-reserved-status.ts`  | **backend seed**          | BO-000010 status with [Confirmar pedido] [Ya no lo quiero]; taps «Ya no lo quiero» → No (S22c) |
+| `80-variant-restock.ts`  | **backend seed** + houndfe-backend checkout (staff CLI) | fresh customer: «¿Me avisan cuando llegue el arnés reflejante mediano? Necesito 2» → consent for the Mediano (Chico/Grande in stock) → «sí» → per-variant intake checked in the chatbot DB → `pnpm chatbot-sim:staff resolve-restock <id> 5` → estimate notice «(Mediano)» → [Sí, apártamelo] → BO-… WAITING for the Mediano (checked on the backend) (T7/S8). Each run adds a backend customer, a resolved RESTOCK decision and a WAITING backorder for that fresh customer; Mariana is untouched. `SIM_BACKEND_DIR` overrides the backend checkout path |
 
 The seeded scenarios use the houndfe-backend `pnpm seed:chatbot-sim` data (`houndfe-backend/.tmp/chatbot-sim.json`, read-only): customer Mariana, BO-000011 WAITING (3 × «Alimento Húmedo Gato Salmón 12 latas (sim)»), BO-000010 RESERVED (2 × «Arena Aglomerante Lavanda 10 kg (sim)»), and the latest 5 orders of the order history: A-202612-000046 and A-202612-000043 unpaid PICKUP ($459.00 each), A-202612-000047 with a receipt in review, two paid. The pay-in-store step needs a backend whose order history carries `fulfillmentMode` (houndfe-backend 8427c480+); an older build answers that it cannot tell pickup from delivery. Adjust the expectations if the seed changes (new sales push older ones out of the latest 5).
 

@@ -42,6 +42,7 @@ import {
   type OutOfStockRouteDecision,
 } from '../domain/restock-route-policy';
 import { bindRestockInboundEvent } from '../domain/restock-source-identity';
+import { restockVariantLabel } from '../domain/restock-subject-label';
 import { reservationTopicKey } from '../domain/shared-reservation';
 import type {
   SharedRouteMarkerState,
@@ -70,6 +71,11 @@ export interface RestockPreflightDeps {
   readonly markers: SharedRouteMarkersPort;
   /** Fresh trusted catalog read; the ONLY authority for the RESTOCK intake. */
   readonly catalog: Pick<ChatbotApiClient, 'getStock'>;
+  /**
+   * natural-language T7 (S8): when the fresh stock read was observed (the
+   * per-variant intake's `stockObservedAt`). Test seam; default `Date.now`.
+   */
+  readonly clock?: () => number;
 }
 
 export type RestockPreflightBlockReason =
@@ -170,21 +176,36 @@ function statedQuantity(value: unknown): number | null {
 
 /**
  * Verify the FRESH catalog read against the parsed candidate and build the
- * EXACT ten-key intake from BACKEND values only. `productName` is the backend
- * name; `requestedQuantity` is the customer-stated count or null (available
- * stock is never a requested quantity); a selected variant must be uniquely
- * out of stock. Any mismatch, malformed shape, or non-out-of-stock reading
- * yields `null`.
+ * EXACT ten-key intake from BACKEND values only. `requestedQuantity` is the
+ * customer-stated count or null (available stock is never a requested
+ * quantity).
+ *
+ * natural-language T7 (S8, backend contract §1.1): each presentation is judged
+ * on its own. A product WITH presentations needs the selected variant (never
+ * a product-level intake: it could never back a backorder), that variant must
+ * be uniquely out of stock with quantity 0 — the stock of its siblings and of
+ * the product does not matter — and the intake carries THAT variant's
+ * observed figure (`observedStockAtRequest: 0`, `stockObservedAt` = now) and
+ * names it in `productName` («Producto (Mediano)»; the backend name when the
+ * label cannot be built or is too long). The SKU stays null: the bot catalog
+ * read exposes none. A product WITHOUT presentations keeps the unchanged
+ * product-level rule (the product out of stock with quantity 0, backend
+ * name, no observation). Any mismatch or malformed shape yields `null`.
  */
 function verifiedIntake(
   stock: StockCheckResponse,
   candidate: RestockCandidate,
   sourceRequestId: string,
   requestedQuantity: number | null,
+  now: () => number,
 ): RestockIntakeInput | null {
   try {
     if (stock.productId !== candidate.productId) return null;
-    if (stock.stock.status !== 'out_of_stock' || stock.stock.quantity !== 0) {
+    if (
+      typeof stock.stock !== 'object' ||
+      stock.stock === null ||
+      typeof stock.stock.status !== 'string'
+    ) {
       return null;
     }
     if (typeof stock.name !== 'string' || stock.name.trim().length === 0) {
@@ -213,18 +234,59 @@ function verifiedIntake(
       }
       variantIds.add(variant.variantId);
     }
-    if (candidate.variantId !== null) {
-      const matches = stock.variants.filter(
-        (variant) => variant.variantId === candidate.variantId,
-      );
-      if (matches.length !== 1) return null;
-      if (
-        matches[0].stock.status !== 'out_of_stock' ||
-        matches[0].stock.quantity !== 0
-      ) {
+    if (stock.variants.length === 0) {
+      // A product without presentations: the product itself is the subject.
+      if (candidate.variantId !== null) return null;
+      if (stock.stock.status !== 'out_of_stock' || stock.stock.quantity !== 0) {
         return null;
       }
+      return normalizeRestockIntake({
+        sourceRequestId,
+        type: 'RESTOCK',
+        productId: candidate.productId,
+        productName: stock.name,
+        variantId: null,
+        sku: null,
+        requestedQuantity,
+        observedStockAtRequest: null,
+        stockObservedAt: null,
+        supersedesDecisionId: null,
+      });
     }
+    // T7 (S8): one presentation at a time; never product-level.
+    if (candidate.variantId === null) return null;
+    const matches = stock.variants.filter(
+      (variant) => variant.variantId === candidate.variantId,
+    );
+    if (matches.length !== 1) return null;
+    if (
+      matches[0].stock.status !== 'out_of_stock' ||
+      matches[0].stock.quantity !== 0
+    ) {
+      return null;
+    }
+    const label = restockVariantLabel(
+      stock.name,
+      stock.variants,
+      candidate.variantId,
+    );
+    const observedAt = new Date(now());
+    if (!Number.isFinite(observedAt.getTime())) return null;
+    const named =
+      normalizeRestockIntake({
+        sourceRequestId,
+        type: 'RESTOCK',
+        productId: candidate.productId,
+        productName: label ?? stock.name,
+        variantId: candidate.variantId,
+        sku: null,
+        requestedQuantity,
+        observedStockAtRequest: matches[0].stock.quantity,
+        stockObservedAt: observedAt.toISOString(),
+        supersedesDecisionId: null,
+      }) ?? null;
+    if (named !== null || label === null) return named;
+    // An over-long or unrepresentable label falls back to the backend name.
     return normalizeRestockIntake({
       sourceRequestId,
       type: 'RESTOCK',
@@ -233,8 +295,8 @@ function verifiedIntake(
       variantId: candidate.variantId,
       sku: null,
       requestedQuantity,
-      observedStockAtRequest: null,
-      stockObservedAt: null,
+      observedStockAtRequest: matches[0].stock.quantity,
+      stockObservedAt: observedAt.toISOString(),
       supersedesDecisionId: null,
     });
   } catch {
@@ -328,7 +390,19 @@ export async function preflightRestockRequest(
   } catch {
     requested = null;
   }
-  const intake = verifiedIntake(stock, candidate, sourceRequestId, requested);
+  let now: () => number;
+  try {
+    now = typeof deps.clock === 'function' ? deps.clock : Date.now;
+  } catch {
+    now = Date.now;
+  }
+  const intake = verifiedIntake(
+    stock,
+    candidate,
+    sourceRequestId,
+    requested,
+    now,
+  );
   return intake === null
     ? blocked('catalog_unverified')
     : { route: 'restock', intake };

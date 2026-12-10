@@ -129,12 +129,22 @@ describe('requestedAgotadoPresentation', () => {
     });
   });
 
-  it('none named, a partly stocked product, or two agotado named: null', () => {
-    expect(requestedAgotadoPresentation([proPlan], 'el Pro Plan')).toBeNull();
-    // The restock flow refuses a presentation whose siblings are in stock.
+  // natural-language T7 (S8): a presentation is judged on its own; its
+  // siblings in stock no longer hide it (the backend restocks per variant).
+  it('the agotado presentation of a partly stocked product the message names', () => {
     expect(
       requestedAgotadoPresentation([partial], 'el Hills de 3.2 kg'),
+    ).toEqual({ productId: 'p3', variantId: 'h3' });
+  });
+
+  it('existing behavior: a presentation in stock named is never a subject', () => {
+    expect(
+      requestedAgotadoPresentation([partial], 'el Hills de 1.6 kg'),
     ).toBeNull();
+  });
+
+  it('none named, or two agotado named: null', () => {
+    expect(requestedAgotadoPresentation([proPlan], 'el Pro Plan')).toBeNull();
     expect(
       requestedAgotadoPresentation(
         [proPlan, kong],

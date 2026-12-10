@@ -14,6 +14,11 @@
  *                                             (feed-driven notices)
  *   { expect: { contains?, regex?, not?, buttons?, ops?, location?, scope? } }
  *   { note: 'texto' }                         printed in the transcript
+ *   { run: { label, fn } }                    TS scenarios only: an async
+ *                                             side step (e.g. a staff CLI
+ *                                             action, a read-only DB check);
+ *                                             a throw fails the step, a
+ *                                             returned string is printed
  *
  * Patterns: a plain string matches as a case-insensitive substring; a string
  * shaped like `/.../flags` (or a RegExp) is a regular expression.
@@ -66,7 +71,17 @@ export type Step =
     }
   | { wait: { pattern: Pattern; timeoutMs?: number; ops?: boolean } }
   | { expect: Expectation }
-  | { note: string };
+  | { note: string }
+  | { run: { label: string; fn: (context: RunContext) => Promise<unknown> } };
+
+/** What a `run` step sees (natural-language T7: staff CLI + DB checks). */
+export interface RunContext {
+  /** The simulated customer's wa_id of this scenario. */
+  waId: string;
+  /** Outbound events since the scenario started. */
+  events: () => GraphEvent[];
+  log: (line: string) => void;
+}
 
 export type Requirement = 'backend-seed' | 'openai';
 
@@ -128,6 +143,7 @@ const STEP_KEYS = [
   'wait',
   'expect',
   'note',
+  'run',
 ] as const;
 
 function parseStep(raw: unknown, path: string): Step {
@@ -156,6 +172,16 @@ function parseStep(raw: unknown, path: string): Step {
       return { tap: nonEmpty(value, `${path}.tap`) };
     case 'note':
       return { note: nonEmpty(value, `${path}.note`) };
+    case 'run': {
+      if (!isObject(value) || typeof value.fn !== 'function')
+        throw new ScenarioError(`${path}.run: { label, fn } expected`);
+      return {
+        run: {
+          label: nonEmpty(value.label, `${path}.run.label`),
+          fn: value.fn as (context: RunContext) => Promise<unknown>,
+        },
+      };
+    }
     case 'template': {
       if (!isObject(value))
         throw new ScenarioError(`${path}.template: object expected`);
@@ -551,6 +577,7 @@ export function stepLabel(step: Step): string {
     return `location ${step.location.latitude},${step.location.longitude}`;
   if ('wait' in step) return `wait ${describePattern(step.wait.pattern)}`;
   if ('note' in step) return `note`;
+  if ('run' in step) return `run ${step.run.label}`;
   const e = step.expect;
   const parts: string[] = [];
   if (e.contains) parts.push(`contains ${JSON.stringify(e.contains)}`);
@@ -624,6 +651,25 @@ export async function runScenario(
       if ('note' in step) {
         say(`-- ${step.note}`);
         finish('pass');
+        continue;
+      }
+      if ('run' in step) {
+        say(`-- run: ${step.run.label}`);
+        try {
+          const out = await step.run.fn({
+            waId,
+            events: () => graph.eventsSince(scenarioStartSeq),
+            log: (line) => say(`   ${line}`),
+          });
+          if (typeof out === 'string' && out !== '') say(`   ${out}`);
+          finish('pass');
+        } catch (error) {
+          finish(
+            'fail',
+            error instanceof Error ? error.message : String(error),
+          );
+          break;
+        }
         continue;
       }
       if ('send' in step) {

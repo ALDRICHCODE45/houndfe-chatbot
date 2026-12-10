@@ -42,17 +42,34 @@ const STOCK = {
     },
   ],
 };
+/** natural-language T7 (S8): the trusted clock of the stock observation. */
+const NOW = Date.parse('2026-12-10T12:00:00.000Z');
+/**
+ * T7 (S8): a per-presentation intake names the presentation in
+ * `productName` (the estimate notice and the POS show it) and carries THAT
+ * variant's stock figure as observed at the fresh read (backend contract
+ * §1.1). The SKU stays null: the bot catalog read exposes none.
+ */
 const INTAKE = {
   sourceRequestId: SOURCE,
   type: 'RESTOCK',
   productId: PRODUCT,
-  productName: BACKEND_NAME,
+  productName: `${BACKEND_NAME} (Variante)`,
   variantId: VARIANT,
   sku: null,
   requestedQuantity: null,
+  observedStockAtRequest: 0,
+  stockObservedAt: '2026-12-10T12:00:00.000Z',
+  supersedesDecisionId: null,
+};
+/** A product without presentations: the product-level intake (unchanged). */
+const SIMPLE_STOCK = { ...STOCK, variants: [] };
+const SIMPLE_INTAKE = {
+  ...INTAKE,
+  productName: BACKEND_NAME,
+  variantId: null,
   observedStockAtRequest: null,
   stockObservedAt: null,
-  supersedesDecisionId: null,
 };
 const CLEAR = { legacyRequestPending: false, restockIntentPresent: false };
 
@@ -74,6 +91,7 @@ const deps = (
     conversation: { get },
     markers: { readForSender },
     catalog: { getStock },
+    clock: () => NOW,
     readForSender,
     get,
     getStock,
@@ -207,7 +225,7 @@ describe('preflightRestockRequest', () => {
   );
 
   it('uses fresh backend name rather than the previously grounded name and ignores supplied sourceRequestId', async () => {
-    const d = deps();
+    const d = deps({ catalog: SIMPLE_STOCK });
     const outcome = await ask(d, {
       digest: {
         productId: PRODUCT,
@@ -215,11 +233,69 @@ describe('preflightRestockRequest', () => {
         sourceRequestId: '00000000-0000-4000-8000-000000000000',
       },
     });
-    expect(outcome).toEqual({
-      route: 'restock',
-      intake: { ...INTAKE, variantId: null, requestedQuantity: null },
-    });
+    expect(outcome).toEqual({ route: 'restock', intake: SIMPLE_INTAKE });
     expect(d.getStock).toHaveBeenCalledWith(PRODUCT);
+  });
+
+  describe('natural-language T7 (S8): one presentation at a time', () => {
+    const SIBLING = '66666666-6666-4666-8666-666666666666';
+    /** Variante agotada; its sibling in stock, so the product is available. */
+    const PARTLY = {
+      ...STOCK,
+      stock: { status: 'available', quantity: 8 },
+      variants: [
+        ...STOCK.variants,
+        {
+          variantId: SIBLING,
+          name: 'Otra',
+          option: null,
+          value: null,
+          stock: { status: 'available', quantity: 8 },
+        },
+      ],
+    };
+
+    it('a depleted presentation whose sibling is in stock builds the per-variant intake', async () => {
+      await expect(ask(deps({ catalog: PARTLY }))).resolves.toEqual({
+        route: 'restock',
+        intake: INTAKE,
+      });
+    });
+
+    it('never builds a product-level intake for a product with presentations', async () => {
+      const digest = { productId: PRODUCT, name: 'Nombre del modelo' };
+      for (const catalog of [STOCK, PARTLY]) {
+        await expect(ask(deps({ catalog }), { digest })).resolves.toEqual({
+          route: 'blocked',
+          reason: 'catalog_unverified',
+        });
+      }
+    });
+
+    it('existing behavior: a presentation in stock is never a restock subject', async () => {
+      const digest = { ...DIGEST, variantId: SIBLING };
+      await expect(ask(deps({ catalog: PARTLY }), { digest })).resolves.toEqual(
+        { route: 'blocked', reason: 'catalog_unverified' },
+      );
+    });
+
+    it('existing behavior: a product without presentations keeps the product-level intake (agotado) and is refused in stock', async () => {
+      const digest = { productId: PRODUCT, name: 'Nombre del modelo' };
+      await expect(
+        ask(deps({ catalog: SIMPLE_STOCK }), { digest }),
+      ).resolves.toEqual({ route: 'restock', intake: SIMPLE_INTAKE });
+      await expect(
+        ask(
+          deps({
+            catalog: {
+              ...SIMPLE_STOCK,
+              stock: { status: 'available', quantity: 3 },
+            },
+          }),
+          { digest },
+        ),
+      ).resolves.toEqual({ route: 'blocked', reason: 'catalog_unverified' });
+    });
   });
 
   it('derives a distinct id for a later customer turn with the same digest', async () => {

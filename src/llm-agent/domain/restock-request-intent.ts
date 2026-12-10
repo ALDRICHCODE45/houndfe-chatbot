@@ -114,10 +114,9 @@ function presentationOf(
  * customer's message names («Pro Plan de 15 kg» → the agotado «15 kg»), or
  * `null` (none, or more than one: the options message then asks). Only
  * presentations: an agotado product without presentations is already
- * offered by the options message itself. Only products agotado in EVERY
- * presentation: the restock flow refuses a presentation whose siblings are
- * in stock (the backend's product-level stock is then not depleted), so
- * asking for it would only end in «no alcancé a identificar…».
+ * offered by the options message itself. natural-language T7 (S8): each
+ * presentation is judged on its own, so one agotado while its siblings are
+ * in stock is a subject too (the backend restocks per variant).
  */
 export function requestedAgotadoPresentation(
   options: readonly RestockCandidateOption[],
@@ -126,8 +125,7 @@ export function requestedAgotadoPresentation(
   const found = new Map<string, { productId: string; variantId: string }>();
   for (const option of options) {
     const variants = option.item.variants ?? [];
-    if (variants.length < 2 || option.availability.status !== 'out_of_stock')
-      continue;
+    if (variants.length < 2) continue;
     for (const variant of variants) {
       const status = option.availability.variants.find(
         (v) => v.variantId === variant.variantId,

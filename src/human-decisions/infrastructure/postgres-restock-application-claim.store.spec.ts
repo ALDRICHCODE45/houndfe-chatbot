@@ -419,7 +419,6 @@ describe('additional claim boundaries (mock SQL, not PostgreSQL proof)', () => {
     ['reservation lock', undefined],
     ['context', undefined],
     ['evidence', undefined],
-    ['conversation lock', undefined],
     [
       'conversation lock',
       { sender_id: SENDER, data: { pendingHumanRequest: {} } },
@@ -440,6 +439,14 @@ describe('additional claim boundaries (mock SQL, not PostgreSQL proof)', () => {
       heldThrough(f, step);
     },
   );
+  // natural-language T7 (simulator finding): a first-time customer who only
+  // asked about a product has no conversation row; that is no collision, so
+  // the claim goes on to the durable markers (here clear) and starts.
+  it('a missing conversation row does not hold the claim', async () => {
+    const f = await setup();
+    replaceRead(f, 'conversation lock', undefined);
+    expect((await f.claim()).action).toBe('started');
+  });
   it.each(['connect', 'BEGIN', 'context', 'evidence', 'CAS'])(
     'bounds %s failure without retry',
     async (step) => {

@@ -1,4 +1,6 @@
+import { Logger } from '@nestjs/common';
 import type { ChatbotApiClient } from '../../chatbot-api/domain/chatbot-api.client';
+import { ChatbotApiError } from '../../chatbot-api/domain/errors';
 import type {
   RestockIntakeInput,
   RestockIntakeReceipt,
@@ -322,4 +324,72 @@ describe('RestockIntakeService.coordinate', () => {
     expect(b).toEqual({ decision: 'hold', reason: 'post_in_flight' });
     expect(client.createRestockRequest).toHaveBeenCalledTimes(1);
   });
+});
+
+/**
+ * natural-language T7 (S8, backend contract §1.1): the RESTOCK intake answers
+ * 422 PRODUCT_NOT_FOUND / VARIANT_NOT_FOUND / VARIANT_NOT_OF_PRODUCT when its
+ * catalog references are wrong; nothing was stored, so the outcome is a
+ * distinct block (logged with the code) instead of an ambiguous hold.
+ */
+describe('RestockIntakeService — 422 catalog references (T7/S8)', () => {
+  const VARIANT = '55555555-5555-4555-8555-555555555555';
+  const refused = (statusCode: number, errorCode: string | null) =>
+    new ChatbotApiError('refused', statusCode, { code: errorCode }, errorCode);
+  const ready = () => {
+    const f = build();
+    f.reservations.reserve.mockResolvedValue({
+      action: 'claim',
+      reason: 'single_sender_vacant',
+    });
+    f.ledger.beginPost.mockResolvedValue({ action: 'authorize_post' });
+    return f;
+  };
+
+  it.each(['PRODUCT_NOT_FOUND', 'VARIANT_NOT_FOUND', 'VARIANT_NOT_OF_PRODUCT'])(
+    '422 %s → blocked catalog_reference_rejected, ledger marked, code logged',
+    async (code) => {
+      const f = ready();
+      f.client.createRestockRequest.mockRejectedValue(refused(422, code));
+      const warn = jest
+        .spyOn(Logger.prototype, 'warn')
+        .mockImplementation(() => undefined);
+      await expect(
+        f.service.coordinate({
+          senderId: SENDER,
+          intake: intake({
+            variantId: VARIANT,
+            observedStockAtRequest: 0,
+            stockObservedAt: CREATED,
+          }),
+        }),
+      ).resolves.toEqual({
+        decision: 'blocked',
+        reason: 'catalog_reference_rejected',
+      });
+      expect(f.ledger.markUnknown).toHaveBeenCalledWith({
+        senderId: SENDER,
+        sourceRequestId: SOURCE,
+      });
+      expect(warn.mock.calls.flat().join(' ')).toContain(`code=${code}`);
+      expect(warn.mock.calls.flat().join(' ')).not.toContain(SENDER);
+      warn.mockRestore();
+    },
+  );
+
+  it.each<[number, string | null]>([
+    [422, 'SOMETHING_ELSE'],
+    [422, null],
+    [404, 'NOT_FOUND'],
+    [500, 'VARIANT_NOT_FOUND'],
+  ])(
+    'existing behavior: %s %s keeps the ambiguous hold',
+    async (status, code) => {
+      const f = ready();
+      f.client.createRestockRequest.mockRejectedValue(refused(status, code));
+      await expect(
+        f.service.coordinate({ senderId: SENDER, intake: intake() }),
+      ).resolves.toEqual({ decision: 'hold', reason: 'unknown_hold' });
+    },
+  );
 });
