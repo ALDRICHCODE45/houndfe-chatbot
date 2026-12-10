@@ -57,3 +57,22 @@ All pass through verbatim as `ChatbotApiError.errorCode`; the tool logs every fa
 1. Deploy this bot with `CHATBOT_API_CANCEL_V2` unset/`false`: identical requests to today; v2 responses and codes already read safely.
 2. In the same window: deploy the backend that requires `phoneCountryCode` + `phone`, then set `CHATBOT_API_CANCEL_V2=true` and restart the bot.
 3. Between steps 2a and 2b the legacy cancel gets `400` from the new backend (tool → `validation`, no crash; legacy path only). Rollback = flag back to `false` with the old backend.
+
+## 7. T19b — cancel from the minimal agent (phase 1, backend T1)
+
+Only with `CHATBOT_API_CANCEL_V2=true` (off: no route, no tool, no staff notice, today's behaviour; a stale `sale_cancel:*` tap answers the stale-button text).
+
+| Piece | Where |
+| --- | --- |
+| Order history parses `cancellable`, `cancelBlockReason` (incl. T2 `CANCEL_PENDING_APPROVAL`), `pendingCancellation` (tolerant: malformed → absent) | `src/chatbot-api/domain/dtos/sales.dto.ts` |
+| Deterministic request («cancela mi pedido A-…», «ya no quiero el pedido», «cancela el otro / el de 459»): never a question about cancelling, never backorder wording (BO-, «por reposición», «lo que aparté»); generic wording with an active backorder → the model | `src/llm-agent/domain/sale-cancel-request.ts`, agent `answerSaleCancelRequest` (after the backorder route) |
+| Model tool `cancelMyOrder` (offered only with a placed order / non-empty history) + prompt rule with the cancel policy; guards: policy question, «no lo cancelen», BO- folio | agent `actionTools`, `CANCEL_ORDER_RULE` |
+| `MinimalSaleCancelService`: resolves the order (folio, T17 `referencedOrder`, only open order, else pick), asks «¿Cancelo su pedido *A-…* ($X)?» (+ «Le reembolsamos $Y.» from `paidCents`) with `sale_cancel:yes:<saleId>:<attempt>` / `sale_cancel:no:<saleId>`; never cancels on the request | `src/llm-agent/application/minimal-sale-cancel.service.ts` |
+| Not cancellable (`cancellable:false`; older backend: SHIPPED/DELIVERED) → explanation + askTeam (UNKNOWN_QUESTION with the folio in the summary); open request → «ya está en revisión» | same |
+| POST on an explicit yes (typed while live, or the tap even after a restart): `reason CUSTOMER_REQUEST`, phone fields, `X-Idempotency-Key = saleCancelIdempotencyKey(sale, reason, sender, attempt)`; a redelivered tap replays, a new question = new key | same; key in `src/chatbot-api/domain/sale-cancel-idempotency.ts` (legacy tool: attempt = tool call id) |
+| 200 → «Listo, cancelé su pedido *A-…*.» (+ «El equipo le reembolsa $Y; le aviso cuando quede.» from `refund.refundPendingCents`); placed sale forgotten (`MinimalPaymentService.forgetPlacedSale`). 202 → in review. 404/409/422 codes → safe copy, logged by code; SHIPPED/SHIPMENT_ACTIVE/refund codes → team | same |
+| `sale.canceled_by_staff` → «El equipo canceló su pedido *A-…*.» (+ refund line when `refund.refundPendingCents > 0`), recorded in the agent session; closed window / no conversation / HUMAN → STALE; decision `CANCEL_NOTICE` (no migration) | `src/human-requests/application/sale-cancel-notice.service.ts` |
+| `request.cancelled` `cancelledBy: SYSTEM` (`SALE_CANCELED`, receipt auto-rejected): before T19b it failed the parser and **rejected the whole feed page**; now parsed, registry closed, nothing sent, ACK STALE (`REQUEST_CLOSED`) | `human-requests.dto.ts`, delivery service |
+
+The question is process-local (5 min, no gate kind): a restart loses only the typed yes; the tap still works. `sale.cancel_*` / `refund.settled` stay STALE (T2/T3).
+

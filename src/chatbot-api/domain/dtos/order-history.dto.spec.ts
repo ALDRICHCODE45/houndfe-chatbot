@@ -186,3 +186,95 @@ describe('dropInvalidHistoryFulfillmentModes (natural-language T16)', () => {
     expect(dropInvalidHistoryFulfillmentModes(odd).body).toBe(odd);
   });
 });
+
+describe('parseOrderHistoryResponse: cancel v2 fields (natural-language T19b, additive)', () => {
+  it('keeps cancellable, cancelBlockReason and pendingCancellation', () => {
+    const body = [
+      {
+        ...order(),
+        cancellable: false,
+        cancelBlockReason: 'SHIPPED',
+        pendingCancellation: null,
+      },
+      {
+        ...order(),
+        saleId: 'other-sale',
+        cancellable: true,
+        cancelBlockReason: null,
+        pendingCancellation: {
+          requestId: 'req-1',
+          folio: 'S-000241',
+          requestedAt: '2026-12-10T18:02:11.000Z',
+        },
+      },
+    ];
+    const read = parseOrderHistoryResponse(body);
+    expect(read?.value[0]).toMatchObject({
+      cancellable: false,
+      cancelBlockReason: 'SHIPPED',
+      pendingCancellation: null,
+    });
+    expect(read?.value[1]).toMatchObject({
+      cancellable: true,
+      cancelBlockReason: null,
+      pendingCancellation: {
+        requestId: 'req-1',
+        folio: 'S-000241',
+        requestedAt: '2026-12-10T18:02:11.000Z',
+      },
+    });
+  });
+
+  it('every block reason of the contract parses (T1 + T2)', () => {
+    for (const reason of [
+      'SHIPPED',
+      'DELIVERED',
+      'SHIPMENT_ACTIVE',
+      'CANCELED',
+      'NOT_CONFIRMED',
+      'CANCEL_PENDING_APPROVAL',
+    ])
+      expect(
+        parseOrderHistoryResponse([
+          { ...order(), cancellable: false, cancelBlockReason: reason },
+        ])?.value[0].cancelBlockReason,
+      ).toBe(reason);
+  });
+
+  it('absent keeps today’s shape (no keys added)', () => {
+    const value = parseOrderHistoryResponse([order()])?.value[0];
+    expect(value).toEqual(order());
+    expect(value).not.toHaveProperty('cancellable');
+    expect(value).not.toHaveProperty('cancelBlockReason');
+    expect(value).not.toHaveProperty('pendingCancellation');
+  });
+
+  it('malformed values read as absent and never break the history', () => {
+    const value = parseOrderHistoryResponse([
+      {
+        ...order(),
+        cancellable: 'yes',
+        cancelBlockReason: 'LOST_IN_SPACE',
+        pendingCancellation: { folio: 'S-1' },
+      },
+    ])?.value[0];
+    expect(value).toBeDefined();
+    expect(value).not.toHaveProperty('cancellable');
+    expect(value).not.toHaveProperty('cancelBlockReason');
+    expect(value).not.toHaveProperty('pendingCancellation');
+  });
+
+  it('a pending cancellation with extra or missing optional members is tolerated', () => {
+    const value = parseOrderHistoryResponse([
+      {
+        ...order(),
+        pendingCancellation: { requestId: 'req-2', extra: 1 },
+      },
+    ])?.value[0];
+    expect(value?.pendingCancellation).toEqual({
+      requestId: 'req-2',
+      folio: null,
+      requestedAt: null,
+    });
+  });
+});

@@ -661,6 +661,33 @@ const TU_PHRASES: ReadonlyArray<readonly [string, string]> = [
   ],
   ['no puedo cambiar cómo lo recibe.', 'no puedo cambiar cómo lo recibes.'],
   ['cómo recibirá su pedido', 'cómo recibirás tu pedido'],
+  // natural-language T19b (S23): cancel a placed order.
+  [
+    'Su solicitud de cancelación quedó en revisión con el equipo; le aviso por aquí.',
+    'Tu solicitud de cancelación quedó en revisión con el equipo; te aviso por aquí.',
+  ],
+  [
+    'Su solicitud de cancelación del pedido',
+    'Tu solicitud de cancelación del pedido',
+  ],
+  [
+    'ya está en revisión con el equipo; le aviso por aquí.',
+    'ya está en revisión con el equipo; te aviso por aquí.',
+  ],
+  ['Le reembolsamos', 'Te reembolsamos'],
+  ['No pude revisar sus pedidos', 'No pude revisar tus pedidos'],
+  ['El equipo le reembolsa', 'El equipo te reembolsa'],
+  ['le aviso cuando quede', 'te aviso cuando quede'],
+  ['¿Cuál pedido quiere cancelar?', '¿Cuál pedido quieres cancelar?'],
+  [
+    'Ya pasé su caso al equipo; le escriben por aquí en cuanto lo revisen.',
+    'Ya pasé tu caso al equipo; te escriben por aquí en cuanto lo revisen.',
+  ],
+  ['No pude pasarle su caso al equipo', 'No pude pasarle tu caso al equipo'],
+  [
+    'No encuentro ese pedido a su nombre. ¿Me dice el folio?',
+    'No encuentro ese pedido a tu nombre. ¿Me dices el folio?',
+  ],
   // Audit T4: re-select and address-required questions (no command).
   ['o prefiere darme una nueva?', 'o prefieres darme una nueva?'],
   [

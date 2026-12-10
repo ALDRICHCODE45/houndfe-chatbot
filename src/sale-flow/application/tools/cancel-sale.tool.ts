@@ -53,7 +53,8 @@ import {
  *   7. T19a (S23, backend cancel v2, forward compatible): every call carries
  *      the customer's phone (`parseMexicanWhatsAppPhone(senderId)`, omitted
  *      when the wa_id is not Mexican) and a deterministic
- *      `saleCancelIdempotencyKey(sale, reason, sender)`; the client sends them
+ *      `saleCancelIdempotencyKey(sale, reason, sender, attempt = toolCallId)`
+ *      (T19b: per attempt); the client sends them
  *      only with `CHATBOT_API_CANCEL_V2`. A `202 PENDING_APPROVAL` is NOT a
  *      cancel: the sale stays active, `placedSaleId` is kept (a repeat replays
  *      the same 202) and the model gets the fixed in-review `customerReply`.
@@ -96,10 +97,13 @@ export function makeCancelSaleTool(deps: ToolDeps) {
                   phone: phone.phone,
                 },
               }),
+          // T19b: per attempt (this tool call): a retried call replays,
+          // a new call after a rejected request never replays the old 202.
           idempotencyKey: saleCancelIdempotencyKey({
             saleId: placedSaleId,
             reason,
             senderId,
+            attemptId: options.toolCallId,
           }),
         });
         if (isCancelPendingApproval(response)) {

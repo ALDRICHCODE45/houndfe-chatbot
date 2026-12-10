@@ -161,6 +161,7 @@ describe('makeCancelSaleTool', () => {
         saleId: 'sale-1',
         reason: 'CUSTOMER_REQUEST',
         senderId: 's',
+        attemptId: 't',
       }),
     });
     expect(result).toEqual({ ok: true, ...sampleResult });
@@ -222,6 +223,7 @@ describe('makeCancelSaleTool', () => {
         saleId: 'sale-1',
         reason: 'CUSTOMER_REQUEST',
         senderId: 's',
+        attemptId: 't',
       }),
     });
   });
@@ -471,6 +473,33 @@ describe('makeCancelSaleTool', () => {
     });
     afterEach(() => warn.mockRestore());
 
+    it('T19b: the key is per attempt (tool call): a new call gets a new key, a retried call the same', async () => {
+      const keys: string[] = [];
+      const cancelSale = jest.fn(
+        (_sale: string, dto: { idempotencyKey: string }) => {
+          keys.push(dto.idempotencyKey);
+          return Promise.resolve(sampleResult);
+        },
+      );
+      const exec = (toolCallId: string) => {
+        const { store } = stubStore(mxState());
+        const tool = makeCancelSaleTool({
+          chatbotApi: { cancelSale } as unknown as ChatbotApiClient,
+          store,
+          cashierUserId: CASHIER,
+        });
+        return tool.execute(
+          {},
+          { toolCallId, messages: [], context: { senderId: MX } },
+        );
+      };
+      await exec('call-1');
+      await exec('call-1');
+      await exec('call-2');
+      expect(keys[0]).toBe(keys[1]);
+      expect(keys[2]).not.toBe(keys[0]);
+    });
+
     it('a Mexican sender sends the customer phone (52 + ten digits) and the deterministic key', async () => {
       const cancelSale = jest.fn().mockResolvedValue(sampleResult);
       await run(cancelSale).exec();
@@ -482,6 +511,7 @@ describe('makeCancelSaleTool', () => {
           saleId: 'sale-1',
           reason: 'CUSTOMER_REQUEST',
           senderId: MX,
+          attemptId: 't',
         }),
       });
     });

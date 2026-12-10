@@ -22,6 +22,15 @@ import {
 } from './webhook-client';
 
 const SECRET = 'sim-app-secret';
+
+describe('fixtureMediaRef «~nonce» (T19b: unique media id per run)', () => {
+  it('keeps the suffix in the id and reads the mime type of the file', () => {
+    expect(fixtureMediaRef('comprobante.pdf~abc123')).toEqual({
+      id: 'sim-media.comprobante.pdf~abc123',
+      mimeType: 'application/pdf',
+    });
+  });
+});
 const ctx: WebhookContext = {
   phoneNumberId: '100000000000001',
   waId: '5215550001111',

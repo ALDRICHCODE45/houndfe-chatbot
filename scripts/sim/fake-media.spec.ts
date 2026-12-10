@@ -9,6 +9,19 @@ const signal = () => new AbortController().signal;
 describe('sim LocalFixtureMedia', () => {
   const media = new LocalFixtureMedia();
 
+  it('T19b: a «~nonce» suffix (a unique media id per run) resolves to the same fixture', async () => {
+    expect(media.fixturePath('sim-media.comprobante.pdf~1765340000')).toBe(
+      join(FIXTURES_DIR, 'comprobante.pdf'),
+    );
+    const file = await media.resolveAndDownload({
+      providerMediaId: 'sim-media.comprobante.pdf~abc123',
+      declaredMimeType: 'application/pdf',
+      signal: signal(),
+    });
+    expect(file.mimeType).toBe('application/pdf');
+    await file.cleanup();
+  });
+
   it('resolves sim-media.<file> to a temp copy of the fixture; cleanup keeps the fixture', async () => {
     const file = await media.resolveAndDownload({
       providerMediaId: 'sim-media.comprobante.png',

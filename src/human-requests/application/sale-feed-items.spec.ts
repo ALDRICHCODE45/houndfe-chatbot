@@ -493,11 +493,12 @@ describe('sale feed items (pay in store S2)', () => {
   // each must be ACKed STALE exactly once (UNKNOWN_TYPE, nothing sent), the
   // cursor must advance, and a redelivery must not loop.
   describe('cancel contract v2 feed items (not handled yet)', () => {
+    // T19b: sale.canceled_by_staff is typed and handled now
+    // (sale-cancel-notice.service.spec.ts); the T2/T3 types stay unknown.
     const CANCEL_TYPES = [
       'sale.cancel_approved',
       'sale.cancel_rejected',
       'sale.cancel_still_pending',
-      'sale.canceled_by_staff',
       'refund.settled',
     ] as const;
     const refund = {

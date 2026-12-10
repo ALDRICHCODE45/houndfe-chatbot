@@ -84,6 +84,8 @@ import { SchedulingStateModule } from '../scheduling/scheduling-state.module';
 import { HumanRequestMaintenanceWorker } from './application/human-request-maintenance.worker';
 import { SalePickupNoticeService } from './application/sale-pickup-notice.service';
 import { SalePaymentReminderService } from './application/sale-payment-reminder.service';
+import { SaleCancelNoticeService } from './application/sale-cancel-notice.service';
+import { saleCancelV2Enabled } from '../chatbot-api/domain/sale-cancel-flag';
 import {
   HUMAN_REQUEST_FEED_STORE,
   type HumanRequestFeedStore,
@@ -377,6 +379,24 @@ const CUSTOMER_PORT_TOKENS = [
                   ...(resume === undefined
                     ? {}
                     : { paymentResume: resume.lateBound() }),
+                }),
+              }
+            : {}),
+          // natural-language T19b: sale.canceled_by_staff → the customer
+          // notice, only with CHATBOT_API_CANCEL_V2 (off: STALE as in T19a).
+          ...(saleCancelV2Enabled(config)
+            ? {
+                saleCancel: new SaleCancelNoticeService({
+                  isWindowOpen: ports.isWindowOpen,
+                  ...(ports.customerStyle === undefined
+                    ? {}
+                    : { customerStyle: ports.customerStyle }),
+                  ...(notices === undefined
+                    ? {}
+                    : {
+                        recordNotice: (id: string, text: string) =>
+                          notices.current?.recordAssistantNotice(id, text),
+                      }),
                 }),
               }
             : {}),

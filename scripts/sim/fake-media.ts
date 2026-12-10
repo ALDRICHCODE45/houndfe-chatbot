@@ -23,7 +23,7 @@ import {
   type MetaMediaRequest,
   type ValidatedMediaFile,
 } from '../../src/receipt-media/domain/meta-media.port';
-import { SIM_MEDIA_PREFIX, mimeTypeOf } from './webhook-client';
+import { SIM_MEDIA_PREFIX, fixtureFileOf, mimeTypeOf } from './webhook-client';
 
 export const FIXTURES_DIR = resolve(__dirname, 'fixtures');
 
@@ -44,7 +44,8 @@ export class LocalFixtureMedia implements MetaMediaPort, MirrorMetaDownloader {
   /** `sim-media.<file>` → absolute fixture path, or null. */
   fixturePath(providerMediaId: string): string | null {
     if (!providerMediaId.startsWith(SIM_MEDIA_PREFIX)) return null;
-    const name = providerMediaId.slice(SIM_MEDIA_PREFIX.length);
+    // T19b: a `~<nonce>` suffix only makes the media id unique.
+    const name = fixtureFileOf(providerMediaId.slice(SIM_MEDIA_PREFIX.length));
     // No directories: only files directly under fixtures/.
     if (name === '' || basename(name) !== name) return null;
     return join(this.fixturesDir, name);

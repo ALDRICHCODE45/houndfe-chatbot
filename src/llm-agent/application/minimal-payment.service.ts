@@ -567,6 +567,37 @@ export class MinimalPaymentService {
     if (!saved) this.logger.warn('pay in store hold not recorded locally');
   }
 
+  /**
+   * natural-language T19b (S23): the placed order `saleId` was cancelled;
+   * this chat no longer offers its payment (buttons, details, pay in store,
+   * receipt). One CAS attempt; `false` when it is not the placed order or
+   * the write failed (never throws).
+   */
+  async forgetPlacedSale(senderId: string, saleId: string): Promise<boolean> {
+    try {
+      const read = await this.read(senderId);
+      if (
+        read === null ||
+        read.cart.placedSale?.saleId !== saleId ||
+        typeof this.store.commitMinimalCart !== 'function'
+      )
+        return false;
+      const { placedSale: _cancelled, ...rest } = read.cart;
+      void _cancelled;
+      const saved = await this.store.commitMinimalCart(
+        senderId,
+        read.raw,
+        rest,
+        new Date().toISOString(),
+      );
+      if (!saved) this.logger.warn('cancelled placed sale not forgotten');
+      return saved;
+    } catch {
+      this.logger.warn('cancelled placed sale not forgotten');
+      return false;
+    }
+  }
+
   /** Fails open: an unreadable receipt state never withholds the details. */
   private async receiptInReview(
     senderId: string,

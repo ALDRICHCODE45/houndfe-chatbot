@@ -4,6 +4,7 @@ import type { HumanRequestsClient } from '../../chatbot-api/domain/chatbot-api.c
 import {
   isBackorderItem,
   isLiveConversationItem,
+  isSaleCanceledByStaffItem,
   isSalePaymentReminderItem,
   isSalePickupItem,
   isSalePickupType,
@@ -39,6 +40,7 @@ import type { SendResult } from '../../whatsapp/domain/whatsapp-sender.port';
 import type { ScheduledConversationHandler } from './scheduled-conversation.service';
 import type { SalePickupHandler } from './sale-pickup-notice.service';
 import type { SalePaymentReminderHandler } from './sale-payment-reminder.service';
+import type { SaleCancelHandler } from './sale-cancel-notice.service';
 import type {
   BackorderFeedHandler,
   BackorderNoticeButton,
@@ -110,6 +112,10 @@ export interface HumanRequestDeliveryPorts {
    *  with the pickup notices); without it (hand-built harnesses) those
    *  items are STALE (UNKNOWN_TYPE, nothing sent). */
   salePaymentReminder?: SalePaymentReminderHandler;
+  /** natural-language T19b: the `sale.canceled_by_staff` notice (wired by
+   *  the module); without it those items are STALE (UNKNOWN_TYPE, nothing
+   *  sent), as in T19a. */
+  saleCancel?: SaleCancelHandler;
   /** Restock backorder S15/T5: the `backorder.*` notices (domain port
    *  `BackorderFeedHandler`). Without it every backorder item is ACKed STALE
    *  with no customer message. Their notices are never deferred (the backend
@@ -1274,6 +1280,24 @@ export class HumanRequestDeliveryService {
         : planned;
     }
 
+    if (isSaleCanceledByStaffItem(item)) {
+      if (this.ports.saleCancel === undefined) {
+        this.logger.log(
+          `feed item ${row.deliveryId} ${item.type}: no sale cancel handler wired: STALE`,
+        );
+        return { action: 'stale', decision: 'UNKNOWN_TYPE' };
+      }
+      const planned = await this.ports.saleCancel.plan(row, item);
+      // Like the other sale notices (the backend refuses DEFERRED_*): a
+      // HUMAN chat is an immediate STALE (HUMAN_SESSION), a closed window at
+      // send time is STALE.
+      return planned.action === 'send'
+        ? { ...planned, cancellation: true }
+        : planned.action === 'stale'
+          ? planned
+          : { action: 'stale', decision: 'UNKNOWN_TYPE' };
+    }
+
     if (item.type === 'request.answered') {
       const payload = item.payload;
       // L4: the legacy poll paths deliver wrapped decisions.
@@ -1371,6 +1395,15 @@ export class HumanRequestDeliveryService {
     const payload = item.payload;
     await this.ports.store.closeRequest(payload.requestId, 'CANCELLED');
     await this.forgetAppointment(row, payload.requestId);
+    // T19b (contract §5.5): the system closed it (SALE_CANCELED: the receipt
+    // of a cancelled sale). The customer already knows about the cancel (the
+    // bot's reply or sale.canceled_by_staff): nothing is sent.
+    if (payload.cancelledBy === 'SYSTEM') {
+      this.logger.log(
+        `request ${payload.requestId} closed by the system (${sanitizeErrorText(payload.reason)}): STALE`,
+      );
+      return { action: 'stale', decision: 'REQUEST_CLOSED' };
+    }
     if (payload.reason === 'DUPLICATE')
       return { action: 'stale', decision: 'DUPLICATE' };
     const senderId = this.recipient(row);
