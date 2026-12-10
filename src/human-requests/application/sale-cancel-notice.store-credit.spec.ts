@@ -382,3 +382,157 @@ describe('refund.settled of a split refund (T19j W3; contract T4.1)', () => {
     );
   });
 });
+
+/**
+ * natural-language T19l (S23; backend answer L80): a generic `TRANSFER`
+ * settlement is money refunded, but only `BANK_TRANSFER` guarantees the
+ * account the customer gave → «por transferencia», never «la cuenta
+ * terminación 1234», for the `TRANSFER` part; every non-zero part is named.
+ */
+describe('refund.settled with a generic TRANSFER part (T19l; L80)', () => {
+  beforeEach(() => {
+    for (const method of ['log', 'warn', 'debug'] as const)
+      jest.spyOn(Logger.prototype, method).mockImplementation(() => undefined);
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  const notice = async (
+    settlements: unknown[],
+    patch: Record<string, unknown> = {},
+  ) => {
+    const texts: string[] = [];
+    for (const style of [null, TU]) {
+      const h = harness();
+      h.state.style = style;
+      await h.service.accept(parsed(settled({ settlements, ...patch })));
+      texts.push(h.texts[0].text);
+    }
+    return texts;
+  };
+
+  it('parser: TRANSFER is its own part (not the account part)', () => {
+    expect(
+      parseFeedItem(
+        settled({
+          settlements: [
+            settlement(70000, 'STORE_CREDIT'),
+            settlement(5000, 'BANK_TRANSFER'),
+            settlement(3000, 'TRANSFER'),
+            settlement(1900, 'CASH'),
+          ],
+        }),
+      ),
+    ).toMatchObject({
+      payload: {
+        clabeLast4: '1234',
+        parts: {
+          bankCents: 5000,
+          transferCents: 3000,
+          creditCents: 70000,
+          otherCents: 1900,
+        },
+      },
+    });
+  });
+
+  it('only TRANSFER, with a known account: «por transferencia», no account digits', async () => {
+    const texts = await notice([settlement(79900, 'TRANSFER')]);
+    expect(texts).toEqual([
+      'Listo, el equipo ya le reembolsó $799.00 de su pedido *A-2612-000031* por transferencia.',
+      'Listo, el equipo ya te reembolsó $799.00 de tu pedido *A-2612-000031* por transferencia.',
+    ]);
+    for (const text of texts) expect(text).not.toContain('1234');
+  });
+
+  it('BANK_TRANSFER + TRANSFER: each part named, the account only for the BANK_TRANSFER part', async () => {
+    expect(
+      await notice([
+        settlement(40000, 'BANK_TRANSFER'),
+        settlement(39900, 'TRANSFER'),
+      ]),
+    ).toEqual([
+      'Listo, el equipo ya le reembolsó $799.00 de su pedido *A-2612-000031*: $400.00 a la cuenta terminación 1234 y $399.00 por transferencia.',
+      'Listo, el equipo ya te reembolsó $799.00 de tu pedido *A-2612-000031*: $400.00 a la cuenta terminación 1234 y $399.00 por transferencia.',
+    ]);
+  });
+
+  it('balance + TRANSFER: «por transferencia»; además the balance part', async () => {
+    expect(
+      await notice([
+        settlement(70000, 'STORE_CREDIT'),
+        settlement(9900, 'TRANSFER'),
+      ]),
+    ).toEqual([
+      'Listo, el equipo ya le reembolsó $99.00 de su pedido *A-2612-000031* por transferencia; además, $700.00 volvieron a su saldo a favor.',
+      'Listo, el equipo ya te reembolsó $99.00 de tu pedido *A-2612-000031* por transferencia; además, $700.00 volvieron a tu saldo a favor.',
+    ]);
+  });
+
+  it('every part: account, transfer, other means and balance', async () => {
+    expect(
+      await notice([
+        settlement(70000, 'STORE_CREDIT'),
+        settlement(5000, 'BANK_TRANSFER'),
+        settlement(3000, 'TRANSFER'),
+        settlement(1900, 'CASH'),
+      ]),
+    ).toEqual([
+      'Listo, el equipo ya le reembolsó $99.00 de su pedido *A-2612-000031*: $50.00 a la cuenta terminación 1234, $30.00 por transferencia y $19.00 por otro medio; además, $700.00 volvieron a su saldo a favor.',
+      'Listo, el equipo ya te reembolsó $99.00 de tu pedido *A-2612-000031*: $50.00 a la cuenta terminación 1234, $30.00 por transferencia y $19.00 por otro medio; además, $700.00 volvieron a tu saldo a favor.',
+    ]);
+  });
+
+  it('BANK_TRANSFER + other means: both parts named', async () => {
+    expect(
+      await notice([
+        settlement(40000, 'BANK_TRANSFER'),
+        settlement(39900, 'CASH'),
+      ]),
+    ).toEqual([
+      'Listo, el equipo ya le reembolsó $799.00 de su pedido *A-2612-000031*: $400.00 a la cuenta terminación 1234 y $399.00 por otro medio.',
+      'Listo, el equipo ya te reembolsó $799.00 de tu pedido *A-2612-000031*: $400.00 a la cuenta terminación 1234 y $399.00 por otro medio.',
+    ]);
+  });
+
+  it('account digits unknown: BANK_TRANSFER + TRANSFER are one transfer part', async () => {
+    expect(
+      await notice(
+        [settlement(40000, 'BANK_TRANSFER'), settlement(39900, 'TRANSFER')],
+        { destination: null },
+      ),
+    ).toEqual([
+      'Listo, el equipo ya le reembolsó $799.00 de su pedido *A-2612-000031* por transferencia.',
+      'Listo, el equipo ya te reembolsó $799.00 de tu pedido *A-2612-000031* por transferencia.',
+    ]);
+  });
+
+  it('unchanged: only BANK_TRANSFER (with and without the account) and only other means', async () => {
+    expect(await notice([settlement(79900, 'BANK_TRANSFER')])).toEqual([
+      'Listo, el equipo ya le reembolsó $799.00 de su pedido *A-2612-000031* a la cuenta terminación 1234.',
+      'Listo, el equipo ya te reembolsó $799.00 de tu pedido *A-2612-000031* a la cuenta terminación 1234.',
+    ]);
+    expect(
+      await notice([settlement(79900, 'BANK_TRANSFER')], { destination: null }),
+    ).toEqual([
+      'Listo, el equipo ya le reembolsó $799.00 de su pedido *A-2612-000031*.',
+      'Listo, el equipo ya te reembolsó $799.00 de tu pedido *A-2612-000031*.',
+    ]);
+    expect(await notice([settlement(79900, 'CASH')])).toEqual([
+      'Listo, el equipo ya le reembolsó $799.00 de su pedido *A-2612-000031*.',
+      'Listo, el equipo ya te reembolsó $799.00 de tu pedido *A-2612-000031*.',
+    ]);
+  });
+
+  it('unchanged: only STORE_CREDIT', async () => {
+    expect(
+      await notice([settlement(79900, 'STORE_CREDIT')], {
+        method: 'STORE_CREDIT',
+        reference: null,
+        destination: { type: 'STORE_CREDIT' },
+      }),
+    ).toEqual([
+      'Listo, el equipo le abonó $799.00 de su pedido *A-2612-000031* como saldo a favor; lo puede usar en su próxima compra.',
+      'Listo, el equipo te abonó $799.00 de tu pedido *A-2612-000031* como saldo a favor; lo puedes usar en tu próxima compra.',
+    ]);
+  });
+});

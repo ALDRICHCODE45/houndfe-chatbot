@@ -809,15 +809,18 @@ export interface RefundSettledPayload {
    * natural-language T19j (W3; contract «Adiciones T4.1»): `amountCents` is
    * the whole net, including what returned to the balance; `settlements[]`
    * tell the parts apart. Present only when `settlements` is a non-empty
-   * list of valid entries: `bankCents` (BANK_TRANSFER / legacy TRANSFER,
-   * paid to the account), `creditCents` (STORE_CREDIT), `otherCents` (cash,
-   * card, …). Absent: the parts are unknown (neutral wording).
+   * list of valid entries: `bankCents` (BANK_TRANSFER, paid to the account
+   * the customer gave), `transferCents` (T19l, L80: generic TRANSFER — money
+   * refunded, but not guaranteed to that account), `creditCents`
+   * (STORE_CREDIT), `otherCents` (cash, card, …). Absent: the parts are
+   * unknown (neutral wording).
    */
   parts?: RefundSettledParts;
 }
 
 export interface RefundSettledParts {
   bankCents: number;
+  transferCents: number;
   creditCents: number;
   otherCents: number;
 }
@@ -2372,11 +2375,13 @@ function parseRefundSettledItem(
 }
 
 /** T19j (W3): the parts of a settled refund from `settlements[]`; `{}`
- *  when absent, empty or any entry is malformed. */
+ *  when absent, empty or any entry is malformed. T19l (L80): only
+ *  BANK_TRANSFER is the customer's account; generic TRANSFER apart. */
 function settledParts(settlements: unknown): { parts?: RefundSettledParts } {
   if (!Array.isArray(settlements) || settlements.length === 0) return {};
   const parts: RefundSettledParts = {
     bankCents: 0,
+    transferCents: 0,
     creditCents: 0,
     otherCents: 0,
   };
@@ -2390,13 +2395,18 @@ function settledParts(settlements: unknown): { parts?: RefundSettledParts } {
     const key =
       entry.method === 'STORE_CREDIT'
         ? 'creditCents'
-        : entry.method === 'BANK_TRANSFER' || entry.method === 'TRANSFER'
+        : entry.method === 'BANK_TRANSFER'
           ? 'bankCents'
-          : 'otherCents';
+          : entry.method === 'TRANSFER'
+            ? 'transferCents'
+            : 'otherCents';
     parts[key] += entry.amountCents;
   }
   return Number.isSafeInteger(
-    parts.bankCents + parts.creditCents + parts.otherCents,
+    parts.bankCents +
+      parts.transferCents +
+      parts.creditCents +
+      parts.otherCents,
   )
     ? { parts }
     : {};

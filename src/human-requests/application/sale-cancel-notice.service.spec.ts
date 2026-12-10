@@ -818,7 +818,12 @@ describe('refund.settled (T19f; contract §7.5)', () => {
         amountCents: 79900,
         clabeLast4: '1234',
         // T19j (W3): the parts from settlements[] (amounts only).
-        parts: { bankCents: 79900, creditCents: 0, otherCents: 0 },
+        parts: {
+          bankCents: 79900,
+          transferCents: 0,
+          creditCents: 0,
+          otherCents: 0,
+        },
       },
     });
   });

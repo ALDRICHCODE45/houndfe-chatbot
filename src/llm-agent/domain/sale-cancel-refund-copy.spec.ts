@@ -19,6 +19,7 @@ import {
   refundSettledNotice,
   saleCancelApprovedNotice,
   saleCancelPendingReply,
+  saleCanceledByStaffNotice,
   saleCanceledReply,
 } from './sale-cancel-copy';
 
@@ -201,5 +202,31 @@ describe('refund account copy (T19f, usted + tú)', () => {
         'Corregir',
       ),
     ).toBe('Corregir');
+  });
+});
+
+/**
+ * natural-language T19l (L80): a full return to the balance emits no
+ * refund.settled (the amount comes in the cancel response / approved /
+ * canceled_by_staff), so those notices never promise a later notice.
+ */
+describe('full return to the balance never waits for refund.settled (T19l)', () => {
+  it.each([
+    [
+      saleCanceledReply('A-1', 0, [], null, 45900),
+      'Listo, cancelé su pedido *A-1*. Le abonamos $459.00 como saldo a favor; lo puede usar en su próxima compra.',
+    ],
+    [
+      saleCancelApprovedNotice('A-1', 0, [], null, 45900),
+      'El equipo aprobó la cancelación de su pedido *A-1*. Le abonamos $459.00 como saldo a favor; lo puede usar en su próxima compra.',
+    ],
+    [
+      saleCanceledByStaffNotice('A-1', 0, 45900),
+      'El equipo canceló su pedido *A-1*. Le abonamos $459.00 como saldo a favor; lo puede usar en su próxima compra.',
+    ],
+  ])('%#: done now, no «le aviso cuando quede»', (copy, usted) => {
+    expect(copy).toBe(usted);
+    expect(copy).not.toContain('aviso');
+    expect(applyCustomerStyle(copy, TU)).not.toContain('aviso');
   });
 });

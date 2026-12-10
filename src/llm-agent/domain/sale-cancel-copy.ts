@@ -278,10 +278,18 @@ export function refundAccountPrompt(clabeLast4: string): string {
  *
  * T19j (W3; contract «Adiciones T4.1»): `amountCents` is the whole net,
  * including what went back to the balance, so with `parts` (from
- * `settlements[]`) the money line says only what was paid in money (the
- * account only when all of it went by transfer) and the balance part is
- * named apart; `parts === null` (no usable settlements) → neutral wording
- * without an amount. `parts` absent: the T19f/T19i copy with `amountCents`.
+ * `settlements[]`) the money line says only what was paid in money and the
+ * balance part is named apart; `parts === null` (no usable settlements) →
+ * neutral wording without an amount. `parts` absent: the T19f/T19i copy
+ * with `amountCents`.
+ *
+ * T19l (L80): only BANK_TRANSFER (`bankCents`) is paid to the account the
+ * customer gave («a la cuenta terminación 1234»); a generic TRANSFER
+ * (`transferCents`) says «por transferencia», other means «por otro medio».
+ * One money part: «…reembolsó $X de su pedido *A-…*[ part].»; several:
+ * «…reembolsó $T de su pedido *A-…*: $a a la cuenta terminación 1234, $b
+ * por transferencia y $c por otro medio.» Account digits unknown: the
+ * BANK_TRANSFER part is told as a transfer.
  */
 export function refundSettledNotice(
   folio: string | null,
@@ -292,6 +300,7 @@ export function refundSettledNotice(
   toStoreCredit = false,
   parts?: {
     bankCents: number;
+    transferCents: number;
     creditCents: number;
     otherCents: number;
   } | null,
@@ -308,18 +317,41 @@ export function refundSettledNotice(
     return toStoreCredit
       ? credited(amountCents)
       : `${refunded(amountCents, accountPart(clabeLast4))}.`;
-  const moneyCents = parts === null ? 0 : parts.bankCents + parts.otherCents;
-  const creditCents = parts === null ? 0 : parts.creditCents;
+  if (parts === null)
+    return toStoreCredit
+      ? `Listo, el equipo abonó a su saldo a favor el reembolso ${order}; ${STORE_CREDIT_USE_TAIL}`
+      : `Listo, el equipo ya liquidó el reembolso ${order}.`;
+  const account = accountPart(clabeLast4);
+  const TRANSFER = ' por transferencia';
+  // Account digits unknown: the BANK_TRANSFER part is a transfer as well.
+  const bankAsTransfer = account === '' && parts.transferCents > 0;
+  const candidates: Array<[cents: number, label: string]> = [
+    [bankAsTransfer ? 0 : parts.bankCents, account],
+    [parts.transferCents + (bankAsTransfer ? parts.bankCents : 0), TRANSFER],
+    [parts.otherCents, ' por otro medio'],
+  ];
+  const moneyParts = candidates.filter(([cents]) => cents > 0);
+  const moneyCents = moneyParts.reduce((sum, [cents]) => sum + cents, 0);
+  const creditCents = parts.creditCents;
   if (moneyCents === 0 && creditCents === 0)
     return toStoreCredit
       ? `Listo, el equipo abonó a su saldo a favor el reembolso ${order}; ${STORE_CREDIT_USE_TAIL}`
       : `Listo, el equipo ya liquidó el reembolso ${order}.`;
   if (moneyCents === 0) return credited(creditCents);
-  const account =
-    parts !== null && parts.otherCents === 0 ? accountPart(clabeLast4) : '';
+  let line: string;
+  if (moneyParts.length === 1) {
+    // One money part: today's copy (other means: no account part).
+    const [, label] = moneyParts[0];
+    line = refunded(moneyCents, label === ' por otro medio' ? '' : label);
+  } else {
+    const named = moneyParts.map(
+      ([cents, label]) => `${money(cents)}${label === '' ? TRANSFER : label}`,
+    );
+    line = `${refunded(moneyCents, '')}: ${named.slice(0, -1).join(', ')} y ${named[named.length - 1]}`;
+  }
   return creditCents === 0
-    ? `${refunded(moneyCents, account)}.`
-    : `${refunded(moneyCents, account)}; además, ${money(creditCents)} volvieron a su saldo a favor.`;
+    ? `${line}.`
+    : `${line}; además, ${money(creditCents)} volvieron a su saldo a favor.`;
 }
 
 /**
