@@ -102,11 +102,89 @@ describe('maskClabes (transcript + mirror, unconditional)', () => {
 
   it('never leaves the full CLABE anywhere in the text', () => {
     for (const text of [
+      `${VALID_2} 5512345678`,
+      `${VALID_2} - 500`,
+      '012,180,001,234,567,899',
+    ])
+      expect(maskClabes(text).replace(/\D/g, '')).not.toContain(VALID_2);
+    for (const text of [
       VALID,
       SPACED,
       '0121 - 8000 - 0000 - 0012 - 34',
       `CLABE:\n${VALID}\nJuan`,
     ])
       expect(maskClabes(text).replace(/\D/g, '')).not.toContain(VALID);
+  });
+});
+
+/**
+ * natural-language T19h (S23, re-verify of e4e239ae W1): a valid CLABE
+ * joined to another number by separators (no account word) forms one long
+ * run; the CLABE part is still masked and the other number stays visible.
+ */
+describe('T19h W1: a CLABE merged with another number', () => {
+  it.each([
+    [`${VALID_2} 5512345678`, 'CLABE •••• 7899 5512345678'],
+    [`${VALID_2} - 500`, 'CLABE •••• 7899 - 500'],
+    [`5512345678 ${VALID}`, '5512345678 CLABE •••• 1234'],
+    [`${SPACED} 5512345678`, 'CLABE •••• 1234 5512345678'],
+    [`${VALID} / 202612000046`, 'CLABE •••• 1234 / 202612000046'],
+    [`500 - ${SPACED} - 20`, '500 - CLABE •••• 1234 - 20'],
+    [`${VALID} ${VALID_2}`, 'CLABE •••• 1234 CLABE •••• 7899'],
+  ])('%j → %j', (text, masked) => {
+    expect(maskClabes(text)).toBe(masked);
+  });
+
+  it.each([
+    // No 18-digit group of pieces passes the check digit.
+    'rastreo 1234567890123456789012',
+    '1234 5678 9012 3456 7890 12',
+    '9876 5432 1098 7654 3210 98',
+    `${WRONG_CHECK} 5512345678`,
+    '1234567890 12345678 9012',
+    '202612000046 202612000046',
+  ])('ordinary long number %j stays visible', (text) => {
+    expect(maskClabes(text)).toBe(text);
+  });
+});
+
+/**
+ * natural-language T19h (S23, re-verify of e4e239ae W2): a comma between
+ * digit groups («012,180,…») is a separator for the CLABE mask; comma lists
+ * of phones / folios and prices stay as typed.
+ */
+describe('T19h W2: comma-separated digits', () => {
+  it.each([
+    ['012,180,001,234,567,899', 'CLABE •••• 7899'],
+    ['mi clabe 012,180,000,000,001,234 Juan', 'mi clabe CLABE •••• 1234 Juan'],
+    ['0121, 8000, 0000, 0012, 34', 'CLABE •••• 1234'],
+  ])('%j → %j', (text, masked) => {
+    expect(maskClabes(text)).toBe(masked);
+  });
+
+  it.each([
+    '$1,234.00',
+    'son $1,234.00 y $5,678.50',
+    '1,200 pesos',
+    'quiero 2, 3 y 5 piezas',
+    '5512345678,5587654321',
+    'mis teléfonos 5512345678, 5587654321, 5511112222',
+    'pedidos 202612000046, 202612000047',
+    'cuenta 1,200 pesos',
+  ])('%j stays as is', (text) => {
+    expect(maskClabes(text)).toBe(text);
+  });
+
+  it('comma phone / folio lists stay separate numbers', () => {
+    expect(digitRuns('5512345678,5587654321').map((r) => r.digits)).toEqual([
+      '5512345678',
+      '5587654321',
+    ]);
+    expect(
+      digitRuns('5512345678, 5587654321, 5511112222').map((r) => r.digits),
+    ).toEqual(['5512345678', '5587654321', '5511112222']);
+    expect(
+      digitRuns('202612000046, 202612000047').map((r) => r.digits),
+    ).toEqual(['202612000046', '202612000047']);
   });
 });

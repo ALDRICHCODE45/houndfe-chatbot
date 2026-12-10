@@ -234,3 +234,37 @@ describe('T19g: what counts as a refund account', () => {
     expect(containsAccountCandidate('quiero 2 de 15 kg')).toBe(false);
   });
 });
+
+/**
+ * natural-language T19h (S23, re-verify of e4e239ae W2): while the refund
+ * step is open, any message with 10+ digits in total (whatever separates
+ * them, commas included) is an account attempt; a comma-separated CLABE
+ * reads as one number.
+ */
+describe('T19h W2: comma-separated CLABE in the refund step', () => {
+  it.each([
+    ['012,180,000,000,001,234', true],
+    ['0,1,2,1,8,0,0,0,0,0', true],
+    ['012;180;000;000;001;234', true],
+    ['12,345,678,90', true],
+    ['Juan Pérez', false],
+    ['quiero 2 de 15 kg, gracias', false],
+    ['$1,234.00', false],
+  ])('containsAccountCandidate(%j) → %s', (text, expected) => {
+    expect(containsAccountCandidate(text)).toBe(expected);
+  });
+
+  it('10+ digits split by an unknown separator: a wrong length (the step asks again), never a CLABE', () => {
+    expect(readRefundAccount('012;180;000;000;001;234')).toEqual({
+      clabe: { kind: 'bad_length' },
+      holderName: null,
+    });
+  });
+
+  it('reads a comma-separated CLABE and its holder', () => {
+    expect(readRefundAccount('012,180,000,000,001,234 Juan Pérez')).toEqual({
+      clabe: { kind: 'valid', digits: VALID },
+      holderName: 'Juan Pérez',
+    });
+  });
+});

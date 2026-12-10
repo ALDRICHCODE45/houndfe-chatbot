@@ -6,6 +6,8 @@
  * A CLABE is 18 digits with a check digit (weights 3, 7, 1). Customers type
  * it with any separator: spaces (double, NBSP, thin, narrow NBSP), tabs,
  * newlines, dots, dashes (incl. « - », en/em dash), slashes, underscores.
+ * T19h: commas too («012,180,…»); comma lists of phones / folios stay
+ * separate numbers and prices («$1,234.00») stay short runs.
  */
 
 export const CLABE_LENGTH = 18;
@@ -13,7 +15,7 @@ export const CLABE_LENGTH = 18;
 export const ACCOUNT_DIGITS_MIN = 15;
 
 /** Up to 3 separator characters between two digits of one number. */
-const SEPARATOR = '[\\s.\\-–—/_\\u00A0\\u2009\\u202F]';
+const SEPARATOR = '[\\s.,\\-–—/_\\u00A0\\u2009\\u202F]';
 const DIGIT_RUN_SOURCE = `\\d(?:${SEPARATOR}{0,3}\\d)+`;
 /** A separator that ends one number when the parts look like phones /
  *  folios: a newline, a slash, two+ spaces, « - ». */
@@ -121,19 +123,60 @@ export const maskedClabe = (digits: string): string =>
   `CLABE •••• ${digits.slice(-4)}`;
 
 /**
+ * T19h (W1): the valid CLABEs inside a run longer than 18 digits (a CLABE
+ * typed next to a phone or an amount: «0121…1234 5512345678»): any
+ * contiguous group of its digit groups with 18 digits in total that passes
+ * the check digit. The other groups stay visible.
+ */
+function clabesInside(run: DigitRun): DigitRun[] {
+  const pieces = [...run.text.matchAll(/\d+/g)].map((match) => ({
+    index: match.index,
+    digits: match[0],
+  }));
+  const found: DigitRun[] = [];
+  let i = 0;
+  while (i < pieces.length) {
+    let digits = '';
+    let end = -1;
+    for (let j = i; j < pieces.length && digits.length < CLABE_LENGTH; j += 1) {
+      digits += pieces[j].digits;
+      if (digits.length === CLABE_LENGTH && isValidClabe(digits)) end = j;
+    }
+    if (end === -1) {
+      i += 1;
+      continue;
+    }
+    const last = pieces[end];
+    const from = pieces[i].index;
+    found.push({
+      text: run.text.slice(from, last.index + last.digits.length),
+      index: run.index + from,
+      digits,
+    });
+    i = end + 1;
+  }
+  return found;
+}
+
+/**
  * The text with every valid CLABE (and every 15+ digit number next to
  * «clabe» / «cuenta» / «interbancaria» / «reembolso») replaced by
  * «CLABE •••• 1234». Other long numbers (payment references, tracking
- * numbers, phones) are kept: staff needs them.
+ * numbers, phones) are kept: staff needs them. T19h: a valid CLABE joined
+ * to another number by separators is masked alone.
  */
 export function maskClabes(text: string): string {
   if (typeof text !== 'string' || text === '') return text;
-  const runs = digitRuns(text).filter(
-    (run) =>
+  const runs: DigitRun[] = [];
+  for (const run of digitRuns(text)) {
+    if (
       (run.digits.length === CLABE_LENGTH && isValidClabe(run.digits)) ||
       (run.digits.length >= ACCOUNT_DIGITS_MIN &&
-        cueNextTo(text, run, MASK_CUE)),
-  );
+        cueNextTo(text, run, MASK_CUE))
+    )
+      runs.push(run);
+    else if (run.digits.length > CLABE_LENGTH) runs.push(...clabesInside(run));
+  }
   let masked = text;
   for (const run of [...runs].reverse())
     masked =

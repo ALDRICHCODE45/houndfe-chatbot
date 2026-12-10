@@ -1191,6 +1191,30 @@ describe('refund account hardening through the customer turn (T19g)', () => {
     },
   );
 
+  it('T19h W2: a comma-separated CLABE in the refund step is read back and never reaches the model or the session', async () => {
+    const h = await toAccountQuestion();
+    const number = '012,180,000,000,001,234';
+    const readBack = await h.turn(`${number} Juan Pérez`);
+    expect(reply(readBack)).toBe(
+      'La cuenta para su reembolso es la CLABE con terminación 1234, a nombre de Juan Pérez. ¿Es correcta?',
+    );
+    expect(h.seen).toHaveLength(0);
+    expect(everythingOf(h)).not.toContain(number);
+    expect(digitsOf(everythingOf(h))).not.toContain('0121800000000');
+  });
+
+  it('T19h W2: digits split by an unknown separator in the refund step (10+ digits in total) never reach the model or the session; the step asks again', async () => {
+    const h = await toAccountQuestion();
+    const number = '012;180;000;000;001;234';
+    const turn = await h.turn(number);
+    expect(reply(turn)).toBe(
+      'La CLABE tiene 18 dígitos (no es el número de tarjeta ni de cuenta). Revísela y mándemela otra vez.',
+    );
+    expect(h.seen).toHaveLength(0);
+    expect(everythingOf(h)).not.toContain(number);
+    expect(digitsOf(everythingOf(h))).not.toContain('012180000');
+  });
+
   it('regression: a wrong-length number in the refund step is never recorded raw in the session', async () => {
     const h = await toAccountQuestion();
     const turn = await h.turn('mi clabe es 123456789012');

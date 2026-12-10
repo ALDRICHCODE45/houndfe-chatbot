@@ -40,14 +40,15 @@ export function containsAccountNumber(text: unknown): boolean {
   return digitRuns(text).some((run) => run.digits.length >= ACCOUNT_DIGITS_MIN);
 }
 
+const digitCount = (text: string): number => text.replace(/\D/g, '').length;
+
 /** T19g: a number of 10+ digits: while the account question is open, it is
  *  the customer's attempt at the CLABE (a card, a typo) and never reaches
- *  the model or the session. */
+ *  the model or the session. T19h (W2): 10+ digits in total, whatever
+ *  separates them («012;180;…»). */
 export function containsAccountCandidate(text: unknown): boolean {
   if (typeof text !== 'string') return false;
-  return digitRuns(text).some(
-    (run) => run.digits.length >= ACCOUNT_CANDIDATE_MIN,
-  );
+  return digitCount(text) >= ACCOUNT_CANDIDATE_MIN;
 }
 
 /** What the model sees instead of an account-like number in a message
@@ -296,6 +297,10 @@ export function readRefundAccount(text: unknown): RefundAccountRead {
     (run) => run.digits.length >= ACCOUNT_CANDIDATE_MIN,
   );
   let clabe: ClabeRead | null = null;
+  // T19h (W2): 10+ digits split by an unknown separator are an attempt at
+  // the CLABE, never read as one: the customer is asked again.
+  if (runs.length === 0 && digitCount(text) >= ACCOUNT_CANDIDATE_MIN)
+    clabe = { kind: 'bad_length' };
   if (runs.length > 0) {
     const digits = runs
       .map((run) => run.digits)
