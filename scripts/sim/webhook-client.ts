@@ -222,8 +222,18 @@ export interface SimMediaRef {
   sha256?: string;
 }
 
+/**
+ * T19b: `comprobante.pdf~<nonce>` names the fixture `comprobante.pdf` with a
+ * unique media id (the receipt intake de-duplicates by media id, so a
+ * re-run with the bare fixture id is silently ignored).
+ */
+export function fixtureFileOf(file: string): string {
+  const at = file.indexOf('~');
+  return at < 0 ? file : file.slice(0, at);
+}
+
 export function mimeTypeOf(file: string): string {
-  const ext = file.toLowerCase().split('.').pop();
+  const ext = fixtureFileOf(file).toLowerCase().split('.').pop();
   switch (ext) {
     case 'png':
       return 'image/png';

@@ -10,7 +10,7 @@ import { ConfigService } from '@nestjs/config';
 import type { AxiosRequestConfig, AxiosResponse } from 'axios';
 import { lastValueFrom } from 'rxjs';
 import type { AppConfig } from '../../config/configuration';
-import { envBoolean } from '../../config/env-boolean';
+import { saleCancelV2Enabled } from '../domain/sale-cancel-flag';
 import type {
   ChatbotApiClient,
   HumanRequestsClient,
@@ -996,9 +996,7 @@ export class ChatbotApiHttpClient
   /** T19a: `CHATBOT_API_CANCEL_V2` (validated boolean, or the raw env text
    *  read like Joi does); anything else is off. */
   private cancelV2Enabled(): boolean {
-    const raw = this.configService.get<unknown>('CHATBOT_API_CANCEL_V2');
-    if (typeof raw === 'boolean') return raw;
-    return typeof raw === 'string' ? envBoolean(raw) : false;
+    return saleCancelV2Enabled(this.configService);
   }
 
   /**

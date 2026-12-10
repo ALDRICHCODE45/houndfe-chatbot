@@ -115,6 +115,8 @@ describe('sim example scenarios', () => {
     const seeded = loaded.filter((s) => s.requires?.includes('backend-seed'));
     expect(seeded.map((s) => s.name).sort()).toEqual([
       'backorder-status',
+      'cancel-paid',
+      'cancel-unpaid',
       'clear-cart',
       'forget-data-no',
       'location-pin',

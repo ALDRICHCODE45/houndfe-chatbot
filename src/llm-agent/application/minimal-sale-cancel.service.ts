@@ -1,0 +1,470 @@
+import { Logger } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
+import type { ChatbotApiClient } from '../../chatbot-api/domain/chatbot-api.client';
+import {
+  isCancelPendingApproval,
+  type CancelSaleResponse,
+  type OrderHistoryResponse,
+} from '../../chatbot-api/domain/dtos/sales.dto';
+import { ChatbotApiError } from '../../chatbot-api/domain/errors';
+import { saleCancelIdempotencyKey } from '../../chatbot-api/domain/sale-cancel-idempotency';
+import { parseMexicanWhatsAppPhone } from '../../sale-flow/domain/mexican-whatsapp-phone';
+import { classifyConfirmationReply } from '../domain/confirmation-reply';
+import {
+  parseInteractiveReplyId,
+  saleCancelButtons,
+  saleCancelPick,
+  type CustomerReplyInteractive,
+} from '../domain/customer-reply';
+import { isOpenOrder } from '../domain/customer-state';
+import { referencedOrder } from '../domain/order-payment';
+import {
+  SALE_CANCEL_FAILED_REPLY,
+  SALE_CANCEL_HISTORY_FAILED_REPLY,
+  SALE_CANCEL_NOT_FOUND_REPLY,
+  SALE_CANCEL_PENDING_REPLY,
+  SALE_CANCEL_PICK_PROMPT,
+  SALE_CANCEL_TEAM_FAILED_REPLY,
+  SALE_CANCEL_TEAM_REPLY,
+  saleAlreadyCanceledReply,
+  saleCancelAlreadyPendingReply,
+  saleCancelBlockedLead,
+  saleCancelKeptReply,
+  saleCancelPickReply,
+  saleCancelPrompt,
+  saleCancelQuestion,
+  saleCancelTeamSummary,
+  saleCanceledReply,
+  saleNotCancellableReply,
+  teamReasonOf,
+  type SaleCancelTeamReason,
+} from '../domain/sale-cancel-copy';
+import { saleFolioIn } from '../domain/sale-cancel-request';
+import { money } from '../domain/whatsapp-format';
+
+export interface MinimalSaleCancelDeps {
+  readonly api: Pick<ChatbotApiClient, 'getOrderHistory' | 'cancelSale'>;
+  /** `CHATBOT_API_CASHIER_USER_ID` (the actor of the cancel). */
+  readonly cashierUserId: string;
+  /** A team request (askTeam) for an order the bot cannot cancel; `true`
+   *  when it was created or queued. Absent → the failure copy. */
+  readonly team?: (input: {
+    senderId: string;
+    question: string;
+    summary: string;
+  }) => Promise<boolean>;
+  /** Test seams. */
+  readonly clock?: () => number;
+  readonly newAttemptId?: () => string;
+}
+
+export type MinimalSaleCancelTurn =
+  | {
+      readonly kind: 'reply';
+      readonly reply: string;
+      readonly interactive?: CustomerReplyInteractive;
+      /** The sale is cancelled now: the caller cleans the local state that
+       *  referenced it (placed sale, payment offer). */
+      readonly canceledSaleId?: string;
+    }
+  /** A tapped button that no longer answers anything. */
+  | { readonly kind: 'stale' };
+
+/** How long the question (or the pick) waits for its answer. */
+export const SALE_CANCEL_PENDING_TTL_MS = 5 * 60 * 1000;
+const PICK_MAX = 10;
+const REASON = 'CUSTOMER_REQUEST' as const;
+
+type Pending =
+  | {
+      readonly kind: 'confirm';
+      readonly saleId: string;
+      readonly folio: string | null;
+      readonly attempt: string;
+      readonly expiresAt: number;
+    }
+  | {
+      readonly kind: 'pick';
+      readonly orders: readonly OrderHistoryResponse[];
+      readonly reply: string;
+      readonly expiresAt: number;
+    };
+
+/** «cancela», «cancélalo», «sí, cancélalo»: a yes to the question. */
+const BARE_CANCEL =
+  /^(?:si\s+)?(?:cancel(?:a|ar|alo|ala|enlo|elo)|anul(?:a|alo|enlo))(?:\s+(?:por favor|porfa))?$/;
+const fold = (text: string): string =>
+  text
+    .normalize('NFD')
+    .replace(/\p{M}/gu, '')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim();
+
+type Phone = { phoneCountryCode: string; phone: string };
+
+/**
+ * natural-language T19b (S23, owner decision 2026-12-10): the customer
+ * cancels a PLACED order (A-…) from WhatsApp, always with confirmation.
+ * Deterministic: the only I/O is the order history and the v2 cancel
+ * (`CHATBOT_API_CANCEL_V2`; the caller offers this only with the flag on).
+ *
+ *  - `requestCancel` resolves the order (named folio, a reference to the
+ *    orders the bot just named — T17 `referencedOrder` —, or the only open
+ *    order; several → which), then: an open cancel request → «ya está en
+ *    revisión»; `cancellable: false` (shipped, delivered, shipment active,
+ *    not confirmed) → the explanation + a team request; already cancelled →
+ *    says so; otherwise the ONE question «¿Cancelo su pedido *A-…* ($X)?»
+ *    (+ «Le reembolsamos $Y.» when paid) with [Sí, cancelar] [No]. It NEVER
+ *    cancels.
+ *  - `handle` answers that question: a tapped [Sí, cancelar] (self
+ *    contained: sale + attempt, so it works after a restart and a
+ *    redelivered tap replays) or a typed yes while it is live POSTs the
+ *    cancel; «No» keeps it; anything else spends it.
+ *  - The X-Idempotency-Key is per ATTEMPT (one per question asked): a new
+ *    question after a rejected request never replays the old 202.
+ *
+ * The question is process-local with a 5-minute expiry (no gate kind, no
+ * migration), like the backorder cancel question.
+ */
+export class MinimalSaleCancelService {
+  private readonly logger = new Logger(MinimalSaleCancelService.name);
+  private readonly clock: () => number;
+  private readonly newAttemptId: () => string;
+  private readonly pending = new Map<string, Pending>();
+
+  constructor(private readonly deps: MinimalSaleCancelDeps) {
+    this.clock = deps.clock ?? (() => Date.now());
+    this.newAttemptId =
+      deps.newAttemptId ?? (() => randomUUID().replace(/-/g, '').slice(0, 16));
+  }
+
+  hasPendingQuestion(senderId: string): boolean {
+    return this.livePending(senderId) !== null;
+  }
+
+  /** Forget the question (another flow asked something newer). */
+  dismiss(senderId: string): void {
+    this.pending.delete(senderId);
+  }
+
+  /**
+   * A tap of this flow's buttons, or the reply to its live question.
+   * `null`: not ours (the question, if any, is spent).
+   */
+  async handle(input: {
+    senderId: string;
+    text: string;
+    interactiveReplyId?: string;
+  }): Promise<MinimalSaleCancelTurn | null> {
+    const { senderId } = input;
+    const phone = parseMexicanWhatsAppPhone(senderId);
+    if (phone === null) return null;
+    const pending = this.livePending(senderId);
+    if (input.interactiveReplyId !== undefined) {
+      const intent = parseInteractiveReplyId(input.interactiveReplyId);
+      // Another button is another message: it spends the question.
+      this.pending.delete(senderId);
+      if (intent?.kind !== 'sale_cancel') return null;
+      if (intent.action === 'no')
+        return this.reply(
+          saleCancelKeptReply(
+            pending?.kind === 'confirm' && pending.saleId === intent.reference
+              ? pending.folio
+              : null,
+          ),
+        );
+      if (intent.action === 'pick') {
+        const history = await this.history(phone);
+        if (history === null)
+          return this.reply(SALE_CANCEL_HISTORY_FAILED_REPLY);
+        const chosen = history.find((o) => o.saleId === intent.reference);
+        return chosen === undefined
+          ? { kind: 'stale' }
+          : this.decide(senderId, input.text, chosen);
+      }
+      return this.cancel(senderId, phone, {
+        saleId: intent.reference,
+        attempt: intent.attempt ?? '',
+        folio:
+          pending?.kind === 'confirm' && pending.saleId === intent.reference
+            ? pending.folio
+            : null,
+      });
+    }
+    if (pending === null) return null;
+    // Spent before any await, so a double yes cancels once.
+    this.pending.delete(senderId);
+    if (pending.kind === 'confirm') {
+      const verdict = BARE_CANCEL.test(fold(input.text))
+        ? 'accept'
+        : classifyConfirmationReply(input.text);
+      if (verdict === 'accept') return this.cancel(senderId, phone, pending);
+      if (verdict === 'decline')
+        return this.reply(saleCancelKeptReply(pending.folio));
+      return null;
+    }
+    const folio = saleFolioIn(input.text);
+    const chosen =
+      (folio === null
+        ? null
+        : pending.orders.find((o) => o.folio?.toUpperCase() === folio)) ??
+      referencedOrder(input.text, pending.orders, [pending.reply]);
+    return chosen === null || chosen === undefined
+      ? null
+      : this.decide(senderId, input.text, chosen);
+  }
+
+  /**
+   * The customer asked to cancel (deterministic route or cancelMyOrder).
+   * `'none'`: no order to talk about (nothing open, nothing named, or an
+   * unusable sender) — nothing was asked. Never cancels.
+   */
+  async requestCancel(input: {
+    senderId: string;
+    text: string;
+    /** A folio the customer wrote (the caller checked it was said). */
+    folio: string | null;
+    /** The bot's last messages, newest first («el otro», «el primero»). */
+    botTexts: readonly string[];
+  }): Promise<MinimalSaleCancelTurn | 'none'> {
+    const { senderId } = input;
+    const phone = parseMexicanWhatsAppPhone(senderId);
+    if (phone === null) return 'none';
+    // A new request replaces any older question.
+    this.pending.delete(senderId);
+    const history = await this.history(phone);
+    if (history === null) return this.reply(SALE_CANCEL_HISTORY_FAILED_REPLY);
+    const named = input.folio ?? saleFolioIn(input.text);
+    if (named !== null) {
+      const hit = history.find((o) => o.folio?.toUpperCase() === named);
+      if (hit !== undefined) return this.decide(senderId, input.text, hit);
+    }
+    const open = history.filter(isOpenOrder);
+    const referenced = referencedOrder(input.text, history, input.botTexts);
+    if (referenced !== null)
+      return this.decide(senderId, input.text, referenced);
+    if (open.length === 0) return 'none';
+    if (open.length === 1) return this.decide(senderId, input.text, open[0]);
+    return this.askWhich(senderId, open.slice(0, PICK_MAX));
+  }
+
+  // ------------------------------------------------------------ internals
+
+  private reply(
+    reply: string,
+    interactive?: CustomerReplyInteractive,
+  ): MinimalSaleCancelTurn {
+    return {
+      kind: 'reply',
+      reply,
+      ...(interactive === undefined ? {} : { interactive }),
+    };
+  }
+
+  private livePending(senderId: string): Pending | null {
+    const pending = this.pending.get(senderId);
+    if (pending === undefined) return null;
+    if (this.clock() >= pending.expiresAt) {
+      this.pending.delete(senderId);
+      return null;
+    }
+    return pending;
+  }
+
+  private async history(phone: Phone): Promise<OrderHistoryResponse[] | null> {
+    try {
+      return await this.deps.api.getOrderHistory(
+        phone.phone,
+        phone.phoneCountryCode,
+      );
+    } catch (error) {
+      this.logFailure('history', error);
+      return null;
+    }
+  }
+
+  /** One order: in review, blocked (team), cancelled, or the question. */
+  private async decide(
+    senderId: string,
+    text: string,
+    order: OrderHistoryResponse,
+  ): Promise<MinimalSaleCancelTurn> {
+    if (
+      order.pendingCancellation != null ||
+      order.cancelBlockReason === 'CANCEL_PENDING_APPROVAL'
+    )
+      return this.reply(saleCancelAlreadyPendingReply(order.folio));
+    if (
+      order.cancelBlockReason === 'CANCELED' ||
+      order.paymentState === 'CANCELED'
+    )
+      return this.reply(saleAlreadyCanceledReply(order.folio));
+    const blocked =
+      order.cancellable === false
+        ? (teamReasonOf(order.cancelBlockReason) ?? 'NOT_CONFIRMED')
+        : // An older backend without `cancellable`: the delivery state.
+          order.cancellable === undefined &&
+            (order.deliveryStatus === 'SHIPPED' ||
+              order.deliveryStatus === 'DELIVERED')
+          ? (order.deliveryStatus as SaleCancelTeamReason)
+          : null;
+    if (blocked !== null)
+      return this.toTeam(senderId, text, order.folio, blocked);
+    const attempt = this.newAttemptId();
+    this.pending.set(senderId, {
+      kind: 'confirm',
+      saleId: order.saleId,
+      folio: order.folio,
+      attempt,
+      expiresAt: this.clock() + SALE_CANCEL_PENDING_TTL_MS,
+    });
+    return this.reply(
+      saleCancelQuestion(order),
+      saleCancelButtons(order.saleId, attempt, saleCancelPrompt(order.folio)),
+    );
+  }
+
+  private askWhich(
+    senderId: string,
+    orders: readonly OrderHistoryResponse[],
+  ): MinimalSaleCancelTurn {
+    const reply = saleCancelPickReply(orders);
+    this.pending.set(senderId, {
+      kind: 'pick',
+      orders,
+      reply,
+      expiresAt: this.clock() + SALE_CANCEL_PENDING_TTL_MS,
+    });
+    return this.reply(
+      reply,
+      saleCancelPick(
+        orders.map((order) => ({
+          saleId: order.saleId,
+          folio: order.folio ?? 'Pedido sin folio',
+          amount: money(order.totalCents),
+        })),
+        SALE_CANCEL_PICK_PROMPT,
+      ) ?? undefined,
+    );
+  }
+
+  /** L1: shipped / delivered → explain and pass the case to the team. */
+  private async toTeam(
+    senderId: string,
+    text: string,
+    folio: string | null,
+    reason: SaleCancelTeamReason,
+  ): Promise<MinimalSaleCancelTurn> {
+    const summary = saleCancelTeamSummary(folio, reason);
+    let created = false;
+    if (this.deps.team !== undefined)
+      try {
+        created = await this.deps.team({
+          senderId,
+          question: text.trim() === '' ? summary : text,
+          summary,
+        });
+      } catch {
+        created = false;
+      }
+    this.logger.log(
+      `sale cancel blocked: reason=${reason} team=${created ? 'requested' : 'failed'}`,
+    );
+    return this.reply(
+      `${saleCancelBlockedLead(folio, reason)} ${
+        created ? SALE_CANCEL_TEAM_REPLY : SALE_CANCEL_TEAM_FAILED_REPLY
+      }`,
+    );
+  }
+
+  private async cancel(
+    senderId: string,
+    phone: Phone,
+    target: { saleId: string; attempt: string; folio: string | null },
+  ): Promise<MinimalSaleCancelTurn> {
+    const dto = {
+      reason: REASON,
+      cashierUserId: this.deps.cashierUserId,
+      customer: phone,
+      idempotencyKey: saleCancelIdempotencyKey({
+        saleId: target.saleId,
+        reason: REASON,
+        senderId,
+        attemptId: target.attempt,
+      }),
+    };
+    let response: CancelSaleResponse;
+    try {
+      try {
+        response = await this.deps.api.cancelSale(target.saleId, dto);
+      } catch (error) {
+        // The same key is still running: one retry with the same key.
+        if (codeOf(error) !== 'IDEMPOTENCY_KEY_IN_FLIGHT') throw error;
+        response = await this.deps.api.cancelSale(target.saleId, dto);
+      }
+    } catch (error) {
+      this.logFailure('cancel', error);
+      return this.failure(senderId, target.folio, error);
+    }
+    if (isCancelPendingApproval(response)) {
+      this.logger.log('sale cancel: PENDING_APPROVAL');
+      return this.reply(SALE_CANCEL_PENDING_REPLY);
+    }
+    const folio = textOrNull(response.folio) ?? target.folio;
+    const refund = response.refund ?? null;
+    const pendingCents =
+      refund !== null && isCount(refund.refundPendingCents)
+        ? refund.refundPendingCents
+        : refund === null && isCount(response.refundedCents)
+          ? response.refundedCents
+          : 0;
+    this.logger.log(
+      `sale cancel: CANCELED via=${response.canceledVia ?? 'none'} refund=${pendingCents > 0 ? 'pending' : 'none'}`,
+    );
+    return {
+      kind: 'reply',
+      reply: saleCanceledReply(folio, pendingCents),
+      canceledSaleId: target.saleId,
+    };
+  }
+
+  private failure(
+    senderId: string,
+    folio: string | null,
+    error: unknown,
+  ): Promise<MinimalSaleCancelTurn> | MinimalSaleCancelTurn {
+    const text = 'Quiero cancelar mi pedido';
+    switch (codeOf(error)) {
+      case 'SALE_NOT_FOUND':
+        return this.reply(SALE_CANCEL_NOT_FOUND_REPLY);
+      case 'SALE_NOT_CANCELLABLE':
+        return this.reply(saleNotCancellableReply(folio));
+      case 'SALE_DELIVERED_CANNOT_CANCEL':
+        return this.toTeam(senderId, text, folio, 'SHIPPED');
+      case 'SHIPMENT_ACTIVE':
+        return this.toTeam(senderId, text, folio, 'SHIPMENT_ACTIVE');
+      case 'REFUND_DESTINATION_REQUIRED':
+      case 'CLABE_INVALID':
+      case 'STORE_CREDIT_NOT_AVAILABLE':
+        return this.toTeam(senderId, text, folio, 'REFUND_REVIEW');
+      default:
+        return this.reply(SALE_CANCEL_FAILED_REPLY);
+    }
+  }
+
+  /** Status and code only: a body could carry customer data. */
+  private logFailure(what: string, error: unknown): void {
+    const status = error instanceof ChatbotApiError ? error.statusCode : null;
+    this.logger.warn(
+      `sale cancel ${what} failed: status=${status ?? 'none'} code=${codeOf(error) ?? 'none'}`,
+    );
+  }
+}
+
+const codeOf = (error: unknown): string | null =>
+  error instanceof ChatbotApiError ? (error.errorCode ?? null) : null;
+const isCount = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isInteger(value) && value >= 0;
+const textOrNull = (value: unknown): string | null =>
+  typeof value === 'string' && value.trim() !== '' ? value : null;

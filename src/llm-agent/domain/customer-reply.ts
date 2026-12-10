@@ -124,6 +124,11 @@ const ORDER_PAY = 'order_pay';
 const CART_CLEAR = 'cart_clear';
 // natural-language T21 (S24c): the available-quantity offer (`yes` / `no`).
 const STOCK_PARTIAL = 'stock_partial';
+// natural-language T19b (S23): cancel a placed order. `yes:<saleId>:<attempt>`
+// (the attempt scopes the backend idempotency key), `no:<saleId>`,
+// `pick:<saleId>`.
+const SALE_CANCEL = 'sale_cancel';
+const SALE_CANCEL_ATTEMPT = /^[A-Za-z0-9]{6,36}$/;
 /** `backend:<id>`, `local:<id>`, `other` («Otra mascota» / «Es otra
  *  mascota») or `forgotten` (T4c-2b: a just-forgotten pet). T6b: `legacy`
  *  (the removed single profile pet) still parses, so a tap on an older
@@ -300,7 +305,18 @@ export type InteractiveReplyIntent =
    * pagar?»; the reference is the SALE id, re-checked against the
    * customer's own open orders (order history read by phone).
    */
-  | { kind: 'order_pay'; reference: string };
+  | { kind: 'order_pay'; reference: string }
+  /**
+   * natural-language T19b (S23): [Sí, cancelar] / [No] under «¿Cancelo su
+   * pedido *A-…*?» and the which-order pick; the reference is the SALE id.
+   * A yes carries the attempt (its idempotency key); no / pick carry none.
+   */
+  | {
+      kind: 'sale_cancel';
+      action: 'yes' | 'no' | 'pick';
+      reference: string;
+      attempt: string | null;
+    };
 
 /** Parse a reply id the bot issued; anything else (unknown, forged) is `null`. */
 export function parseInteractiveReplyId(
@@ -384,6 +400,19 @@ export function parseInteractiveReplyId(
         ? null
         : { kind: 'payment_method', method, reference: tail.slice(split + 1) };
     }
+    case SALE_CANCEL: {
+      const parts = tail === null ? [] : tail.split(':');
+      const [action, reference, attempt] = parts;
+      if (reference === undefined || !BACKORDER_REFERENCE.test(reference))
+        return null;
+      if (action === 'yes')
+        return parts.length === 3 && SALE_CANCEL_ATTEMPT.test(attempt)
+          ? { kind: 'sale_cancel', action, reference, attempt }
+          : null;
+      return (action === 'no' || action === 'pick') && parts.length === 2
+        ? { kind: 'sale_cancel', action, reference, attempt: null }
+        : null;
+    }
     case ORDER_PAY:
       return tail !== null && BACKORDER_REFERENCE.test(tail)
         ? { kind: 'order_pay', reference: tail }
@@ -443,6 +472,11 @@ export function interactiveReplyText(id: unknown, title: unknown): string {
     case 'backorder_cancel':
       // A yes is the neutral affirmative; a no is «No»; a pick keeps its
       // folio title (it only selects which backorder the question is about).
+      if (intent.action === 'yes') return INTERACTIVE_CONFIRM_TEXT;
+      return intent.action === 'no'
+        ? INTERACTIVE_BACKORDER_KEEP_TEXT
+        : fallback;
+    case 'sale_cancel':
       if (intent.action === 'yes') return INTERACTIVE_CONFIRM_TEXT;
       return intent.action === 'no'
         ? INTERACTIVE_BACKORDER_KEEP_TEXT
@@ -672,6 +706,64 @@ export function backorderCancelPick(
       title: fitInteractiveText(option.folio, INTERACTIVE_LIMITS.rowTitle),
       description: fitInteractiveText(
         option.description,
+        INTERACTIVE_LIMITS.rowDescription,
+      ),
+    })),
+    prompt,
+  };
+}
+
+/**
+ * natural-language T19b (S23): «Sí, cancelar» / «No» under «¿Cancelo su
+ * pedido *A-…*?», bound to the sale and the attempt. Same titles in usted
+ * and tú.
+ */
+export function saleCancelButtons(
+  saleId: string,
+  attempt: string,
+  prompt: string,
+): CustomerReplyInteractive {
+  return {
+    type: 'buttons',
+    buttons: [
+      { id: `${SALE_CANCEL}:yes:${saleId}:${attempt}`, title: 'Sí, cancelar' },
+      {
+        id: `${SALE_CANCEL}:no:${saleId}`,
+        title: INTERACTIVE_BACKORDER_KEEP_TEXT,
+      },
+    ],
+    prompt,
+  };
+}
+
+/**
+ * natural-language T19b: which of several open orders to cancel. Up to
+ * three are buttons titled by folio; four to ten a list (folio, amount).
+ * `null` below two.
+ */
+export function saleCancelPick(
+  options: ReadonlyArray<{ saleId: string; folio: string; amount: string }>,
+  prompt: string,
+): CustomerReplyInteractive | null {
+  if (options.length < 2) return null;
+  const usable = options.slice(0, INTERACTIVE_LIMITS.rows);
+  if (usable.length <= INTERACTIVE_LIMITS.buttons)
+    return {
+      type: 'buttons',
+      buttons: usable.map((option) => ({
+        id: `${SALE_CANCEL}:pick:${option.saleId}`,
+        title: fitInteractiveText(option.folio, INTERACTIVE_LIMITS.buttonTitle),
+      })),
+      prompt,
+    };
+  return {
+    type: 'list',
+    buttonText: 'Ver pedidos',
+    rows: usable.map((option) => ({
+      id: `${SALE_CANCEL}:pick:${option.saleId}`,
+      title: fitInteractiveText(option.folio, INTERACTIVE_LIMITS.rowTitle),
+      description: fitInteractiveText(
+        option.amount,
         INTERACTIVE_LIMITS.rowDescription,
       ),
     })),

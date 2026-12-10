@@ -389,13 +389,23 @@ export type StaffCancelReason =
   | 'CUSTOMER_UNREACHABLE'
   | 'OTHER';
 
-export interface RequestCancelledPayload {
-  requestId: string;
-  reason: StaffCancelReason;
-  cancelledBy: 'STAFF';
-  /** Sent verbatim with the team prefix when present. */
-  customerNote?: string;
-}
+export type RequestCancelledPayload =
+  | {
+      requestId: string;
+      reason: StaffCancelReason;
+      cancelledBy: 'STAFF';
+      /** Sent verbatim with the team prefix when present. */
+      customerNote?: string;
+    }
+  /** natural-language T19b (backend sale-cancel contract v2 §5.5): the
+   *  system closed the request (`SALE_CANCELED`: the pending receipt of a
+   *  cancelled sale). Nothing is said to the customer. Any reason text is
+   *  accepted so a new system reason never rejects the page. */
+  | {
+      requestId: string;
+      reason: string;
+      cancelledBy: 'SYSTEM';
+    };
 
 interface FeedItemEnvelope {
   cursor: string;
@@ -687,6 +697,32 @@ export const isSalePaymentReminderItem = (
   item: FeedItem,
 ): item is SalePaymentReminderItem => item.type === SALE_PAYMENT_REMINDER_TYPE;
 
+/** natural-language T19b (backend sale-cancel contract v2 §7.4): staff
+ *  cancelled a bot sale from the POS. Same envelope as `sale.pickup_*`
+ *  (requestId null, top-level saleId); once per sale; never deferred
+ *  (PROVIDER_ACCEPTED, DELIVERY_UNKNOWN or STALE). The other cancel-contract
+ *  types (`sale.cancel_*`, `refund.settled`) stay unknown (STALE) until T2/T3. */
+export const SALE_CANCELED_BY_STAFF_TYPE = 'sale.canceled_by_staff';
+
+export interface SaleCanceledByStaffPayload {
+  saleId: string;
+  folio: string | null;
+  canceledAt: string | null;
+  /** `refund.refundPendingCents` (what the team owes); `null` when the
+   *  refund is `null` (nothing paid) or the member is missing. */
+  refundPendingCents: number | null;
+}
+
+export type SaleCanceledByStaffItem = SaleFeedItemEnvelope & {
+  type: 'sale.canceled_by_staff';
+  payload: SaleCanceledByStaffPayload;
+};
+
+/** True for the typed staff-cancel sale items. */
+export const isSaleCanceledByStaffItem = (
+  item: FeedItem,
+): item is SaleCanceledByStaffItem => item.type === SALE_CANCELED_BY_STAFF_TYPE;
+
 /** Restock backorder (backend T2, docs/contracts/restock-backorder-bot-contract.md,
  *  "Feed envelope"): every feed type of the `backorder.` family. Items carry
  *  `requestId: null` and NO `saleId`; the backorder id is inside the payload.
@@ -753,6 +789,7 @@ export type FeedItem =
   | ScheduledConversationItem
   | SalePickupItem
   | SalePaymentReminderItem
+  | SaleCanceledByStaffItem
   | BackorderFeedItem
   | UnknownFeedItem;
 
@@ -1303,6 +1340,12 @@ const CANCEL_REASONS: ReadonlySet<unknown> = new Set([
 function parseCancelled(
   p: Record<string, unknown>,
 ): RequestCancelledPayload | undefined {
+  // T19b: a system close (e.g. SALE_CANCELED) used to fail this parser and
+  // reject the whole feed page.
+  if (p.cancelledBy === 'SYSTEM')
+    return isText(p.requestId) && isText(p.reason)
+      ? { requestId: p.requestId, reason: p.reason, cancelledBy: 'SYSTEM' }
+      : undefined;
   const note = p.customerNote ?? undefined;
   if (
     !isText(p.requestId) ||
@@ -1394,6 +1437,17 @@ export function parseFeedItem(item: unknown): FeedItem | null {
   if (item.type === SALE_PAYMENT_REMINDER_TYPE)
     return (
       parseSalePaymentReminderItem(item, item.cursor, item.deliveryId) ?? {
+        type: 'unknown',
+        rawType: item.type,
+        cursor: item.cursor,
+        deliveryId: item.deliveryId,
+        raw: item,
+      }
+    );
+  // T19b: a malformed staff-cancel item is ACKed STALE as unknown too.
+  if (item.type === SALE_CANCELED_BY_STAFF_TYPE)
+    return (
+      parseSaleCanceledByStaffItem(item, item.cursor, item.deliveryId) ?? {
         type: 'unknown',
         rawType: item.type,
         cursor: item.cursor,
@@ -1992,6 +2046,63 @@ function parseBackorderItem(
       customerFirstName: text(payload.customerFirstName),
       version: isCount(payload.version) ? payload.version : null,
       raw: payload,
+    },
+  };
+}
+
+/** `sale.canceled_by_staff` (T19b): the `sale.pickup_*` envelope rules
+ *  (requestId null or absent, envelope saleId, a payload copy must agree), a
+ *  nullable folio; `refund` is an object or null (its `refundPendingCents`
+ *  read loosely). Null (→ unknown) when malformed. The phone, the name and
+ *  the masked destination are not kept. */
+function parseSaleCanceledByStaffItem(
+  item: Record<string, unknown>,
+  cursor: string,
+  deliveryId: string,
+): SaleCanceledByStaffItem | null {
+  const optional = (value: unknown): value is string | null | undefined =>
+    value === undefined || isNullableString(value);
+  const { payload } = item;
+  if (
+    (item.requestId !== undefined && item.requestId !== null) ||
+    !optional(item.conversationRef) ||
+    !optional(item.notBefore) ||
+    !optional(item.expiresAt) ||
+    !isRecord(payload) ||
+    !optional(payload.conversationRef)
+  )
+    return null;
+  const saleId = item.saleId;
+  if (
+    !isText(saleId) ||
+    (payload.saleId !== undefined && payload.saleId !== saleId) ||
+    !(payload.folio === undefined || isNullableString(payload.folio)) ||
+    !(
+      payload.refund === undefined ||
+      payload.refund === null ||
+      isRecord(payload.refund)
+    )
+  )
+    return null;
+  const refund = isRecord(payload.refund) ? payload.refund : null;
+  return {
+    type: 'sale.canceled_by_staff',
+    cursor,
+    deliveryId,
+    requestId: null,
+    saleId,
+    conversationRef:
+      [item.conversationRef, payload.conversationRef].find(isText) ?? null,
+    notBefore: item.notBefore ?? null,
+    expiresAt: item.expiresAt ?? null,
+    payload: {
+      saleId,
+      folio: isText(payload.folio) ? payload.folio : null,
+      canceledAt: isInstantText(payload.canceledAt) ? payload.canceledAt : null,
+      refundPendingCents:
+        refund !== null && isCount(refund.refundPendingCents)
+          ? refund.refundPendingCents
+          : null,
     },
   };
 }

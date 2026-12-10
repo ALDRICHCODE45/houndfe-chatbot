@@ -275,6 +275,33 @@ export interface OrderHistoryResponse {
    *  A DELIVERY order may have `shippingAddress: null`. Absent from older
    *  backends and when the value is unknown to this bot (logged by name). */
   fulfillmentMode?: OrderFulfillmentMode | null;
+  /** natural-language T19b (backend sale-cancel contract v2 §2, T1,
+   *  additive): `POST …/cancel` would pass the state and delivery rules now.
+   *  Absent from older backends (and when malformed). */
+  cancellable?: boolean;
+  /** T19b: why not (`null` when `cancellable`); first that applies. Absent
+   *  from older backends and when the value is unknown to this bot. */
+  cancelBlockReason?: CancelBlockReason | null;
+  /** T19b (contract T2): the open CANCELLATION request of the order;
+   *  `null` before T2 and with none open. Tolerant: absent when malformed. */
+  pendingCancellation?: PendingCancellation | null;
+}
+
+/** Backend sale-cancel contract v2 §2 (`CANCEL_PENDING_APPROVAL` from T2). */
+export const CANCEL_BLOCK_REASONS = [
+  'CANCELED',
+  'NOT_CONFIRMED',
+  'DELIVERED',
+  'SHIPPED',
+  'SHIPMENT_ACTIVE',
+  'CANCEL_PENDING_APPROVAL',
+] as const;
+export type CancelBlockReason = (typeof CANCEL_BLOCK_REASONS)[number];
+
+export interface PendingCancellation {
+  requestId: string;
+  folio: string | null;
+  requestedAt: string | null;
 }
 
 export const ORDER_FULFILLMENT_MODES = ['DELIVERY', 'PICKUP'] as const;
@@ -358,6 +385,22 @@ const orderHistorySchema = z.array(
     paymentState: salePaymentStateField,
     // T16 (additive, tolerant): an unknown value reads as absent (unknown).
     fulfillmentMode: historyFulfillmentMode.optional().catch(undefined),
+    // T19b (additive, tolerant): a malformed value reads as absent.
+    cancellable: z.boolean().optional().catch(undefined),
+    cancelBlockReason: z
+      .enum(CANCEL_BLOCK_REASONS)
+      .nullable()
+      .optional()
+      .catch(undefined),
+    pendingCancellation: z
+      .object({
+        requestId: z.string().min(1),
+        folio: z.string().nullable().optional().catch(null),
+        requestedAt: z.string().nullable().optional().catch(null),
+      })
+      .nullable()
+      .optional()
+      .catch(undefined),
   }),
 );
 
@@ -433,12 +476,34 @@ export function parseOrderHistoryResponse(
   return {
     ...read,
     value: read.value.map((order) => {
-      const { paymentDueAt, paymentState, fulfillmentMode, ...rest } = order;
+      const {
+        paymentDueAt,
+        paymentState,
+        fulfillmentMode,
+        cancellable,
+        cancelBlockReason,
+        pendingCancellation,
+        ...rest
+      } = order;
       return {
         ...rest,
         ...(paymentDueAt === undefined ? {} : { paymentDueAt }),
         ...(paymentState === undefined ? {} : { paymentState }),
         ...(fulfillmentMode === undefined ? {} : { fulfillmentMode }),
+        ...(cancellable === undefined ? {} : { cancellable }),
+        ...(cancelBlockReason === undefined ? {} : { cancelBlockReason }),
+        ...(pendingCancellation === undefined
+          ? {}
+          : {
+              pendingCancellation:
+                pendingCancellation === null
+                  ? null
+                  : {
+                      requestId: pendingCancellation.requestId,
+                      folio: pendingCancellation.folio ?? null,
+                      requestedAt: pendingCancellation.requestedAt ?? null,
+                    },
+            }),
       };
     }),
   };

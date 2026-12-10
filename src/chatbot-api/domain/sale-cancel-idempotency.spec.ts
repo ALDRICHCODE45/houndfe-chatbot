@@ -11,6 +11,7 @@ describe('saleCancelIdempotencyKey', () => {
     saleId: SALE,
     reason: 'CUSTOMER_REQUEST',
     senderId: '5215512349901',
+    attemptId: 'attempt-1',
   } as const;
 
   it('is a lowercase UUIDv5 within the backend 1-128 printable bound', () => {
@@ -20,7 +21,7 @@ describe('saleCancelIdempotencyKey', () => {
     );
   });
 
-  it('is stable for the same sale + reason + sender (a retry replays)', () => {
+  it('is stable for the same sale + reason + sender + attempt (a retry replays)', () => {
     expect(saleCancelIdempotencyKey(base)).toBe(
       saleCancelIdempotencyKey({ ...base }),
     );
@@ -40,6 +41,16 @@ describe('saleCancelIdempotencyKey', () => {
     expect(
       saleCancelIdempotencyKey({ ...base, senderId: '5215512349902' }),
     ).not.toBe(key);
+  });
+
+  it('T19b: a new attempt gets a new key (no replay of a rejected attempt), the same attempt replays', () => {
+    const key = saleCancelIdempotencyKey(base);
+    expect(
+      saleCancelIdempotencyKey({ ...base, attemptId: 'attempt-2' }),
+    ).not.toBe(key);
+    expect(saleCancelIdempotencyKey({ ...base, attemptId: 'attempt-1' })).toBe(
+      key,
+    );
   });
 
   it('never embeds the phone in clear text', () => {

@@ -1,0 +1,384 @@
+import type { ConfigService } from '@nestjs/config';
+import { generateText } from 'ai';
+import { MockLanguageModelV4 } from 'ai/test';
+import type {
+  BackorderBot,
+  BackorderClient,
+} from '../../backorders/domain/backorder';
+import type { ChatbotApiClient } from '../../chatbot-api/domain/chatbot-api.client';
+import type { OrderHistoryResponse } from '../../chatbot-api/domain/dtos/sales.dto';
+import { InMemoryConversationStore } from '../../conversation/infrastructure/in-memory-conversation.store';
+import type { AskTeamOutcome } from '../../human-requests/application/human-request-create.service';
+import type { CustomerState } from '../domain/customer-state';
+import type { GenerateTextFn } from '../infrastructure/generate-text.provider';
+import { InMemoryMinimalCatalogSessionStore } from '../infrastructure/in-memory-minimal-catalog-session.store';
+import { CostGuardService } from './cost-guard.service';
+import { MinimalBackorderManageService } from './minimal-backorder-manage.service';
+import { MinimalCartService } from './minimal-cart.service';
+import { MinimalCatalogAgentService } from './minimal-catalog-agent.service';
+import { MinimalPaymentService } from './minimal-payment.service';
+import { MinimalSaleCancelService } from './minimal-sale-cancel.service';
+
+/**
+ * natural-language T19b (S23) through the real customer turn: with
+ * CHATBOT_API_CANCEL_V2 on, «cancela mi pedido A-…» / the cancelMyOrder tool
+ * ask «¿Cancelo su pedido *A-…* ($X)?» with buttons and only the yes POSTs
+ * the cancel; the placed sale is forgotten. With the flag off nothing of it
+ * exists (no tool, no route): today's behaviour. Backorder cancel unchanged.
+ */
+const SENDER = '5215550001111';
+const SALE = '55555555-5555-4555-8555-555555555555';
+const BACKORDER_ID = '8c1d0000-1111-4222-8333-444455556666';
+const PRODUCT = '11111111-1111-4111-8111-111111111111';
+
+const placedOrder = (
+  patch: Partial<OrderHistoryResponse> = {},
+): OrderHistoryResponse => ({
+  saleId: SALE,
+  folio: 'A-202612-000046',
+  confirmedAt: '2026-12-10T17:00:00.000Z',
+  channel: 'ONLINE',
+  deliveryStatus: 'PENDING',
+  paymentStatus: 'CREDIT',
+  totalCents: 45900,
+  paidCents: 0,
+  debtCents: 45900,
+  items: [
+    {
+      productId: PRODUCT,
+      variantId: null,
+      productName: 'Croquetas Adulto Pollo 4 kg (sim)',
+      variantName: null,
+      quantity: 1,
+      unitPriceCents: 45900,
+    },
+  ],
+  payments: [],
+  shippingAddress: null,
+  paymentState: 'PENDING',
+  cancellable: true,
+  cancelBlockReason: null,
+  pendingCancellation: null,
+  ...patch,
+});
+
+const backorder = (): BackorderBot => ({
+  id: BACKORDER_ID,
+  folio: 'BO-000012',
+  status: 'WAITING',
+  productId: PRODUCT,
+  productName: 'Croquetas Adulto 18 kg',
+  variantId: null,
+  variantName: null,
+  quantity: 2,
+  referencePriceCents: 114900,
+  currentPriceCents: null,
+  finalPriceCents: null,
+  scheduledAt: '2026-12-01T12:00:00.000Z',
+  estimatedAt: '2026-12-27T15:00:00.000Z',
+  estimatedArrivalDays: 7,
+  reservedAt: null,
+  reservedUntil: null,
+  reminderAt: null,
+  queuePosition: 1,
+  saleId: null,
+  cancelledByKind: null,
+  cancelReason: null,
+  branchName: 'Centro',
+  customerFirstName: 'Rosa',
+});
+
+const step = (content: unknown[], finish = 'tool-calls') => ({
+  content,
+  finishReason: { unified: finish, raw: undefined },
+  usage: { inputTokens: { total: 1 }, outputTokens: { total: 1 } },
+  warnings: [],
+});
+const call = (name: string, input: unknown = {}) =>
+  step([
+    {
+      type: 'tool-call',
+      toolCallId: `${name}-${Math.random()}`,
+      toolName: name,
+      input: JSON.stringify(input),
+    },
+  ]);
+const say = (text = 'Listo.') => step([{ type: 'text', text }], 'stop');
+
+function setup(
+  options: {
+    flag?: boolean;
+    history?: OrderHistoryResponse[];
+    backorders?: BackorderBot[];
+  } = {},
+) {
+  const store = new InMemoryConversationStore();
+  const history = options.history ?? [placedOrder()];
+  const api = {
+    searchCatalog: jest.fn(() => Promise.resolve([])),
+    getOrderHistory: jest.fn(() => Promise.resolve(history)),
+    cancelSale: jest.fn(() =>
+      Promise.resolve({
+        outcome: 'CANCELED',
+        saleId: SALE,
+        folio: 'A-202612-000046',
+        status: 'CANCELED',
+        canceledAt: '2026-12-10T18:00:05.000Z',
+        canceledVia: 'BOT',
+        refundedCents: 0,
+        restockedItems: [],
+        refund: null,
+      }),
+    ),
+    getCheckoutStatus: jest.fn(() =>
+      Promise.resolve({ status: 'not_observed', checkout: null }),
+    ),
+  };
+  const client = api as unknown as ChatbotApiClient;
+  const config = {
+    get: (key: string) =>
+      key === 'CHATBOT_API_CANCEL_V2'
+        ? (options.flag ?? true)
+        : key === 'chatbotApi.cashierUserId'
+          ? 'cashier'
+          : { model: 'm', maxSteps: 5, historyTurns: 12 },
+  } as unknown as ConfigService;
+  let steps: unknown[] = [];
+  const seen: Array<{ tools?: Record<string, unknown>; system?: unknown }> = [];
+  const generate: GenerateTextFn = async (input) => {
+    seen.push(input);
+    const script = steps;
+    let index = 0;
+    return generateText({
+      ...input,
+      model: new MockLanguageModelV4({
+        doGenerate: async () =>
+          script[index++] as Awaited<
+            ReturnType<MockLanguageModelV4['doGenerate']>
+          >,
+      }),
+    });
+  };
+  const team = {
+    askTeam: jest.fn<Promise<AskTeamOutcome>, [unknown]>(() =>
+      Promise.resolve({ kind: 'registered', requestId: 'r-1' }),
+    ),
+  };
+  const cart = new MinimalCartService(client, store);
+  const payment = new MinimalPaymentService(client, store, team);
+  const backorders = {
+    createBackorder: jest.fn(),
+    getBackorder: jest.fn(),
+    listBackorders: jest.fn().mockResolvedValue(options.backorders ?? []),
+    cancelBackorder: jest.fn().mockResolvedValue(backorder()),
+  } satisfies Record<keyof BackorderClient, jest.Mock>;
+  const manage = new MinimalBackorderManageService({ backorders });
+  const customerState = {
+    read: jest.fn(
+      (): Promise<CustomerState> =>
+        Promise.resolve({
+          readAt: new Date('2026-12-10T18:00:00.000Z'),
+          backorders: options.backorders ?? [],
+          orders: history,
+          restockRequests: [],
+        }),
+    ),
+  };
+  const saleCancel = new MinimalSaleCancelService({
+    api: client,
+    cashierUserId: 'cashier',
+    team: async (input) => (await team.askTeam(input)).kind !== 'failed',
+  });
+  const sessionStore = new InMemoryMinimalCatalogSessionStore();
+  const agent = new MinimalCatalogAgentService(
+    client,
+    generate,
+    new CostGuardService(100000),
+    config,
+    sessionStore,
+    undefined,
+    undefined,
+    cart,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    team,
+    payment,
+    undefined,
+    manage,
+    undefined,
+    undefined,
+    undefined,
+    customerState,
+    undefined,
+    saleCancel,
+  );
+  const turn = (
+    text: string,
+    script: unknown[] = [say('Inventado')],
+    interactiveReplyId?: string,
+  ) => {
+    steps = script;
+    return agent.tryHandle({
+      senderId: SENDER,
+      text,
+      inboundAt: '2026-12-10T18:00:00.000Z',
+      ...(interactiveReplyId === undefined ? {} : { interactiveReplyId }),
+    });
+  };
+  const seedPlacedSale = () =>
+    store.create(SENDER, {
+      lastMessageAt: new Date().toISOString(),
+      data: {
+        minimalCart: {
+          items: [],
+          idempotencyKey: '',
+          placedSale: {
+            saleId: SALE,
+            folio: 'A-202612-000046',
+            totalCents: 45900,
+          },
+        },
+      },
+    });
+  return {
+    api,
+    store,
+    team,
+    seen,
+    turn,
+    payment,
+    backorders,
+    seedPlacedSale,
+  };
+}
+
+const reply = (decision: unknown) => (decision as { reply: string }).reply;
+const buttons = (decision: unknown) =>
+  (
+    decision as {
+      interactive?: { buttons?: Array<{ id: string; title: string }> };
+    }
+  ).interactive?.buttons ?? [];
+const QUESTION = '¿Cancelo su pedido *A-202612-000046* ($459.00)?';
+
+describe('cancel a placed order through the customer turn (T19b)', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  it('flag on: «cancela mi pedido A-…» asks (no model, no cancel); the tap cancels and forgets the placed sale', async () => {
+    const h = setup();
+    await h.seedPlacedSale();
+    const asked = await h.turn('cancela mi pedido A-202612-000046');
+    expect(reply(asked)).toBe(QUESTION);
+    expect(buttons(asked).map((b) => b.title)).toEqual(['Sí, cancelar', 'No']);
+    expect(h.seen).toHaveLength(0);
+    expect(h.api.cancelSale).not.toHaveBeenCalled();
+    const yes = buttons(asked)[0].id;
+    const done = await h.turn('SÍ', [say('Inventado')], yes);
+    expect(reply(done)).toBe('Listo, cancelé su pedido *A-202612-000046*.');
+    expect(h.api.cancelSale).toHaveBeenCalledTimes(1);
+    expect(h.api.cancelSale).toHaveBeenCalledWith(
+      SALE,
+      expect.objectContaining({
+        reason: 'CUSTOMER_REQUEST',
+        customer: { phoneCountryCode: '52', phone: '5550001111' },
+      }),
+    );
+    await expect(h.payment.placedSale(SENDER)).resolves.toBeNull();
+  });
+
+  it('flag on: a typed «sí» answers the live question; tú customer gets the tú pair', async () => {
+    const h = setup();
+    expect(reply(await h.turn('oye, cancela mi pedido porfa'))).toBe(
+      '¿Cancelo tu pedido *A-202612-000046* ($459.00)?',
+    );
+    expect(reply(await h.turn('sí'))).toBe(
+      'Listo, cancelé tu pedido *A-202612-000046*.',
+    );
+  });
+
+  it('flag on: «¿si cancelo mi pedido me cobran algo?» never asks or cancels (model answers; the tool guard refuses)', async () => {
+    const h = setup();
+    const decision = await h.turn('¿si cancelo mi pedido me cobran algo?', [
+      call('cancelMyOrder', { folio: null }),
+      say('Si no lo ha pagado, no se le cobra nada.'),
+    ]);
+    expect(reply(decision)).toContain('no se le cobra nada');
+    expect(h.api.cancelSale).not.toHaveBeenCalled();
+    expect(reply(decision)).not.toContain('¿Cancelo');
+  });
+
+  it('flag on: the model’s cancelMyOrder asks the same question (rule + tool offered)', async () => {
+    const h = setup();
+    const decision = await h.turn(
+      'Buenas, me equivoqué, ya no lo voy a querer, mejor anúlenlo',
+      [call('cancelMyOrder', { folio: null }), say('Inventado')],
+    );
+    expect(reply(decision)).toBe(QUESTION);
+    expect(Object.keys(h.seen[0].tools ?? {})).toContain('cancelMyOrder');
+    expect(String(h.seen[0].system)).toContain('cancelMyOrder:');
+    expect(h.api.cancelSale).not.toHaveBeenCalled();
+  });
+
+  it('flag on: a shipped order is explained and goes to the team, never asked', async () => {
+    const h = setup({
+      history: [
+        placedOrder({
+          deliveryStatus: 'SHIPPED',
+          cancellable: false,
+          cancelBlockReason: 'SHIPPED',
+        }),
+      ],
+    });
+    const decision = await h.turn('cancela mi pedido A-202612-000046');
+    expect(reply(decision)).toContain('ya va en camino');
+    expect(reply(decision)).toContain('Ya pasé su caso al equipo');
+    expect(h.team.askTeam).toHaveBeenCalledTimes(1);
+    expect(buttons(decision)).toEqual([]);
+  });
+
+  it('flag on: generic «ya no quiero el pedido» with an active backorder is not the deterministic sale route', async () => {
+    const h = setup({ backorders: [backorder()] });
+    await h.turn('ya no quiero el pedido', [say('¿Cuál de sus pedidos?')]);
+    expect(h.api.cancelSale).not.toHaveBeenCalled();
+    expect(h.seen).toHaveLength(1);
+  });
+
+  it('flag on: backorder wording keeps the backorder cancel flow (unchanged)', async () => {
+    const h = setup({ backorders: [backorder()] });
+    const decision = await h.turn('cancela el BO-000012');
+    expect(reply(decision)).toBe(
+      '¿Cancelo su pedido BO-000012 de 2 × Croquetas Adulto 18 kg?',
+    );
+    expect(buttons(decision)[0].id).toBe(
+      `backorder_cancel:yes:${BACKORDER_ID}`,
+    );
+    expect(h.api.cancelSale).not.toHaveBeenCalled();
+  });
+
+  it('flag off: no cancelMyOrder tool, no deterministic route; a stale sale_cancel tap cancels nothing', async () => {
+    const h = setup({ flag: false });
+    await h.turn('cancela mi pedido A-202612-000046', [say('Inventado')]);
+    expect(h.seen).toHaveLength(1);
+    expect(Object.keys(h.seen[0].tools ?? {})).not.toContain('cancelMyOrder');
+    expect(String(h.seen[0].system)).not.toContain('cancelMyOrder');
+    await h.turn('SÍ', [say('Inventado')], `sale_cancel:yes:${SALE}:abcdef12`);
+    expect(h.api.cancelSale).not.toHaveBeenCalled();
+    expect(h.api.getOrderHistory).not.toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({ cancel: true }),
+    );
+  });
+});
+
+describe('cancelMyOrder is offered only with something to cancel (T19b)', () => {
+  it('flag on, no placed order and an empty history: no tool, no rule', async () => {
+    const h = setup({ history: [] });
+    await h.turn('hola, ¿qué croquetas tienen?', [say('Tenemos varias.')]);
+    expect(Object.keys(h.seen[0].tools ?? {})).not.toContain('cancelMyOrder');
+    expect(String(h.seen[0].system)).not.toContain('cancelMyOrder');
+  });
+});

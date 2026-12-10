@@ -174,6 +174,17 @@ import {
   REPORT_PAYMENT_RULE,
   TALK_TO_HUMAN_RULE,
 } from '../domain/action-tools';
+import { saleCancelV2Enabled } from '../../chatbot-api/domain/sale-cancel-flag';
+import { CANCEL_ORDER_RULE } from '../domain/sale-cancel-copy';
+import {
+  classifySaleCancelRequest,
+  isPlacedOrderCancelAsk,
+  saleFolioIn,
+} from '../domain/sale-cancel-request';
+import {
+  MinimalSaleCancelService,
+  type MinimalSaleCancelTurn,
+} from './minimal-sale-cancel.service';
 import {
   asksForStorePerson,
   folioSaidByCustomer,
@@ -1202,6 +1213,7 @@ const CART_CLOSING_RULE =
 /** natural-language T3: each action tool's prompt rule. */
 const ACTION_TOOL_RULES: Readonly<Record<string, string>> = Object.freeze({
   cancelMyBackorder: CANCEL_BACKORDER_RULE,
+  cancelMyOrder: CANCEL_ORDER_RULE,
   confirmMyBackorder: CONFIRM_BACKORDER_RULE,
   talkToHuman: TALK_TO_HUMAN_RULE,
   changeAppointment: CHANGE_APPOINTMENT_RULE,
@@ -2126,6 +2138,9 @@ export class MinimalCatalogAgentService
   private readonly petWarmUps = new Map<string, Promise<void>>();
   /** Durable copy of the payment offer; `undefined` without gates. */
   private readonly paymentOffers?: DurablePaymentOffer;
+  /** natural-language T19b: `CHATBOT_API_CANCEL_V2` (off: no placed-order
+   *  cancel route or tool, today's behaviour). */
+  private readonly saleCancelOn: boolean;
   /** T4c-2a: durable which-pet question; `undefined` without gates. */
   private readonly petChoices?: DurablePetChoice;
   /**
@@ -2221,7 +2236,12 @@ export class MinimalCatalogAgentService
     @Optional()
     @Inject(ConversationActionsRegistry)
     private readonly actions?: Pick<ConversationActionsRegistry, 'port'>,
+    // natural-language T19b (S23): cancel a placed order (A-…) from the
+    // chat, with confirmation; used only with CHATBOT_API_CANCEL_V2.
+    @Optional()
+    private readonly saleCancel?: MinimalSaleCancelService,
   ) {
+    this.saleCancelOn = saleCancel !== undefined && saleCancelV2Enabled(config);
     const llm = config.get<{
       model: string;
       maxSteps: number;
@@ -2327,6 +2347,12 @@ export class MinimalCatalogAgentService
         const answered = await this.answerCartQuestions(input);
         if (answered !== null) return answered;
       }
+      // natural-language T19b (S23): the reply to «¿Cancelo su pedido
+      // *A-…*?» (typed while it is live) or a tap of its buttons / pick.
+      if (this.saleCancelOn) {
+        const answered = await this.answerSaleCancelReply(input);
+        if (answered !== null) return answered;
+      }
       // Restock backorder S1: the reply right after the estimate's offer
       // answers it first (a tap, or a bare yes / no), without the model.
       if (this.backorder !== undefined) {
@@ -2350,6 +2376,14 @@ export class MinimalCatalogAgentService
       }
       if (this.backorderManage !== undefined) {
         const answered = await this.answerBackorderRequest(input);
+        if (answered !== null) return answered;
+      }
+      // natural-language T19b (S23): «cancela mi pedido A-…», «ya no quiero
+      // el pedido» about a PLACED order asks the confirmation (never cancels
+      // by itself). After the backorder route, so backorder wording (and
+      // generic wording with only a backorder open) keeps its own flow.
+      if (this.saleCancelOn && input.interactiveReplyId === undefined) {
+        const answered = await this.answerSaleCancelRequest(input);
         if (answered !== null) return answered;
       }
       // natural-language T11 (S12): «¿qué productos son?», «¿cuánto era?»
@@ -3216,6 +3250,10 @@ export class MinimalCatalogAgentService
         // natural-language T18 (S22b): reached only when the order is not
         // one of the customer's open orders any more (or no payment service).
         return answer({ reply: STALE_BUTTON_FALLBACK });
+      case 'sale_cancel':
+        // natural-language T19b: reached only with CHATBOT_API_CANCEL_V2 off
+        // (or the service failed): nothing is cancelled.
+        return answer({ reply: STALE_BUTTON_FALLBACK });
       case 'pet_pick':
         return { decision: await this.answerPetChoiceTap(input, intent.ref) };
       case 'pick': {
@@ -3690,6 +3728,7 @@ export class MinimalCatalogAgentService
   ): Promise<boolean> {
     if (this.backorderManage?.hasPendingQuestion(senderId) === true)
       return true;
+    if (this.saleCancel?.hasPendingQuestion(senderId) === true) return true;
     if (this.pendingReorder(senderId) !== null) return true;
     if (this.orderAvailable() && this.order!.offerStatus(senderId) !== null)
       return true;
@@ -4195,6 +4234,110 @@ export class MinimalCatalogAgentService
     return this.decision(
       location === undefined ? { reply } : { reply, location },
     );
+  }
+
+  /**
+   * natural-language T19b (S23): a tap of the sale-cancel buttons (or pick),
+   * or the reply to its live question. `null`: not ours. Never throws.
+   */
+  private async answerSaleCancelReply(input: {
+    senderId: string;
+    text: string;
+    interactiveReplyId?: string;
+  }): Promise<MinimalCatalogAgentDecision | null> {
+    const service = this.saleCancel!;
+    if (
+      input.interactiveReplyId !== undefined
+        ? parseInteractiveReplyId(input.interactiveReplyId)?.kind !==
+          'sale_cancel'
+        : !service.hasPendingQuestion(input.senderId)
+    )
+      return null;
+    let turn: MinimalSaleCancelTurn | null;
+    try {
+      turn = await service.handle(input);
+    } catch (error) {
+      this.logger.warn(
+        `sale cancel turn failed: ${error instanceof Error ? error.name : 'unknown'}`,
+      );
+      return null;
+    }
+    if (turn === null) return null;
+    traceLog(this.logger, 'minimal_catalog sale_cancel answered');
+    return this.presentSaleCancelTurn(input, turn);
+  }
+
+  /**
+   * natural-language T19b (S23): a typed request to cancel a placed order.
+   * Generic wording («ya no quiero el pedido») with an active backorder is
+   * left to the model (it has both cancel tools and the state). `null`: not
+   * a request, or no order to talk about. Never throws.
+   */
+  private async answerSaleCancelRequest(input: {
+    senderId: string;
+    text: string;
+  }): Promise<MinimalCatalogAgentDecision | null> {
+    const request = classifySaleCancelRequest(input.text);
+    if (request === null) return null;
+    if (request.generic && this.customerState !== undefined) {
+      const backorders = (await this.readCustomerState(input.senderId))
+        .backorders;
+      if (backorders === null || backorders.length > 0) return null;
+    }
+    let turn: MinimalSaleCancelTurn | 'none';
+    try {
+      turn = await this.saleCancel!.requestCancel({
+        senderId: input.senderId,
+        text: input.text,
+        folio: request.folio,
+        botTexts: recentAssistantTexts(
+          this.sessionStore.read(input.senderId),
+          3,
+        ),
+      });
+    } catch (error) {
+      this.logger.warn(
+        `sale cancel request failed: ${error instanceof Error ? error.name : 'unknown'}`,
+      );
+      return null;
+    }
+    if (turn === 'none') return null;
+    traceLog(this.logger, 'minimal_catalog sale_cancel requested');
+    return this.presentSaleCancelTurn(input, turn);
+  }
+
+  /**
+   * natural-language T19b: a sale-cancel turn as the customer gets it
+   * (styled, recorded, buttons kept). A cancelled sale drops this chat's
+   * local state that referenced it (placed sale; the recorded turn spends
+   * the payment offer). Shared by the routes and the cancelMyOrder tool.
+   */
+  private async presentSaleCancelTurn(
+    input: { senderId: string; text: string },
+    turn: MinimalSaleCancelTurn,
+  ): Promise<MinimalCatalogAgentDecision> {
+    this.order?.dismiss(input.senderId);
+    if (turn.kind === 'reply' && turn.canceledSaleId !== undefined)
+      await this.payment?.forgetPlacedSale(input.senderId, turn.canceledSaleId);
+    const style = this.customerStyle(input.senderId, input.text);
+    const reply = applyCustomerStyle(
+      turn.kind === 'stale' ? STALE_BUTTON_FALLBACK : turn.reply,
+      style,
+    );
+    this.recordTurn(
+      input.senderId,
+      [
+        { role: 'user', content: input.text },
+        { role: 'assistant', content: reply },
+      ],
+      [],
+    );
+    return turn.kind === 'reply' && turn.interactive !== undefined
+      ? this.decision({
+          reply,
+          interactive: styleInteractivePrompt(turn.interactive, style),
+        })
+      : this.decision({ reply });
   }
 
   private async answerBackorderRequest(input: {
@@ -6730,6 +6873,65 @@ export class MinimalCatalogAgentService
             return turn === null
               ? 'no_active_backorder'
               : this.presentBackorderManageTurn(input, turn);
+          });
+        },
+      });
+    // natural-language T19b (S23): cancel a PLACED order (A-…), only with
+    // CHATBOT_API_CANCEL_V2. Asks the confirmation (or explains why not and
+    // passes the case to the team); never cancels by itself.
+    const saleCancel = this.saleCancel;
+    // Only when the customer has a placed order (or it could not be read):
+    // no prompt noise for a customer with nothing to cancel.
+    if (
+      saleCancel !== undefined &&
+      this.saleCancelOn &&
+      (customerState === null ||
+        customerState.orders === null ||
+        customerState.orders.length > 0 ||
+        placed !== null)
+    )
+      tools.cancelMyOrder = tool({
+        description:
+          'Pide cancelar un pedido registrado de este cliente (folio A-…, ' +
+          'no un apartado BO-). La aplicación le pregunta si lo cancela (con ' +
+          'botones) o le explica por qué no se puede y avisa al equipo; ' +
+          'nunca lo cancela directo. NO la use si dice que NO lo cancelen ni ' +
+          'para una pregunta sobre cancelar («¿si cancelo me cobran algo?»): ' +
+          'respóndale. folio: el folio A- que dijo el cliente, o null.',
+        inputSchema: z.strictObject({
+          folio: z.string().trim().max(40).nullable(),
+        }),
+        execute: ({ folio }) => {
+          if (keepsBackorder(input.text))
+            return Promise.resolve(
+              refused('cancelMyOrder', 'customer_keeps_the_order'),
+            );
+          if (!isPlacedOrderCancelAsk(input.text))
+            return Promise.resolve(
+              refused(
+                'cancelMyOrder',
+                /\bbo\s*-?\s*\d/i.test(input.text)
+                  ? 'backorder_folio_use_cancelMyBackorder'
+                  : 'not_a_cancel_request_answer_the_question',
+              ),
+            );
+          // «folio solo si lo dijo», enforced: only the folio the customer
+          // wrote is used (the model's argument is never trusted alone).
+          void folio;
+          const named = saleFolioIn(input.text);
+          return act('cancelMyOrder', async () => {
+            const turn = await saleCancel.requestCancel({
+              senderId,
+              text: input.text,
+              folio: named,
+              botTexts: recentAssistantTexts(
+                this.sessionStore.read(senderId),
+                3,
+              ),
+            });
+            return turn === 'none'
+              ? 'no_open_order_to_cancel'
+              : this.presentSaleCancelTurn(input, turn);
           });
         },
       });

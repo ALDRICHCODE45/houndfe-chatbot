@@ -15,16 +15,26 @@ export const SALE_CANCEL_IDEMPOTENCY_NAMESPACE = uuidV5(
  * never cancels twice. A UUID also becomes the backend CANCELLATION request's
  * `sourceRequestId`. The phone never appears in clear text in the key.
  *
- * Caveat (T19): after the team rejects a cancel request the same key replays
- * the old 202; a fresh attempt then needs a new key (attempt-scoped).
+ * T19b: scoped to one ATTEMPT (`attemptId`): the same attempt retried (a
+ * redelivered confirmation tap, a retried tool call) replays the backend's
+ * stored answer; a new attempt (a new confirmation question after the team
+ * rejected a cancel request) gets a new key, so it never replays the old 202.
  */
 export function saleCancelIdempotencyKey(input: {
   saleId: string;
   reason: string;
   senderId: string;
+  /** The attempt: the confirmation question's id, or the tool call id. */
+  attemptId: string;
 }): string {
   return uuidV5(
-    ['sale-cancel', input.saleId, input.reason, input.senderId].join('\n'),
+    [
+      'sale-cancel',
+      input.saleId,
+      input.reason,
+      input.senderId,
+      input.attemptId,
+    ].join('\n'),
     SALE_CANCEL_IDEMPOTENCY_NAMESPACE,
   );
 }

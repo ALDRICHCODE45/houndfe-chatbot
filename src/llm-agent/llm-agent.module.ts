@@ -91,6 +91,7 @@ import { MinimalRestockRequestService } from './application/minimal-restock-requ
 import { BackorderGates } from './application/gates/backorder.gates';
 import { MinimalBackorderConfirmService } from './application/minimal-backorder-confirm.service';
 import { MinimalBackorderManageService } from './application/minimal-backorder-manage.service';
+import { MinimalSaleCancelService } from './application/minimal-sale-cancel.service';
 import { MinimalBackorderOfferService } from './application/minimal-backorder-offer.service';
 import { CustomerProfileService } from '../customer-profile/application/customer-profile.service';
 import { CustomerPetsService } from '../customer-profile/application/customer-pets.service';
@@ -426,6 +427,35 @@ const PAYMENT_RESUME_STEP_BINDING = Symbol('PAYMENT_RESUME_STEP_BINDING');
       inject: [BACKORDER_CLIENT],
       useFactory: (backorders: BackorderClient) =>
         new MinimalBackorderManageService({ backorders }),
+    },
+    {
+      // natural-language T19b (S23): cancel a placed order (A-…) from the
+      // chat with confirmation. Built always; the agent uses it only with
+      // CHATBOT_API_CANCEL_V2. Its question is process-local (no gate kind).
+      provide: MinimalSaleCancelService,
+      inject: [
+        CHATBOT_API_CLIENT,
+        ConfigService,
+        { token: HumanRequestCreateService, optional: true },
+      ],
+      useFactory: (
+        api: ChatbotApiClient,
+        config: ConfigService,
+        team?: HumanRequestCreateService,
+      ) =>
+        new MinimalSaleCancelService({
+          api,
+          cashierUserId:
+            config.get<string>('chatbotApi.cashierUserId')?.trim() ?? '',
+          ...(team === undefined
+            ? {}
+            : {
+                team: async (input) => {
+                  const outcome = await team.askTeam(input);
+                  return outcome.kind !== 'failed';
+                },
+              }),
+        }),
     },
     {
       // Restock backorder S6 (T5b): confirm a RESERVED backorder (tap or bare
