@@ -102,6 +102,9 @@ describe('sim example scenarios', () => {
       'backorder-status',
       'forget-data-no',
       'owed-list',
+      'owed-yes',
+      'reserved-status',
+      'store-hours',
       'talk-to-human',
     ]);
     for (const s of seeded) {
@@ -178,6 +181,40 @@ describe('sim expectations', () => {
     expect(checkExpectation({ regex: /x/ }, [], CUSTOMER).failures).toContain(
       'the bot sent no customer message in scope',
     );
+  });
+
+  it('location: true needs a pin in scope, false forbids one (T18)', () => {
+    const pin = event({
+      seq: 4,
+      type: 'location',
+      location: { latitude: 19.37, longitude: -99.17, name: 'Sucursal' },
+    });
+    expect(checkExpectation({ location: true }, [pin], CUSTOMER)).toEqual({
+      ok: true,
+      failures: [],
+    });
+    expect(checkExpectation({ location: false }, events, CUSTOMER).ok).toBe(
+      true,
+    );
+    expect(
+      checkExpectation({ location: true }, events, CUSTOMER).failures,
+    ).toEqual(['no store pin (location message) sent']);
+    expect(
+      checkExpectation({ location: false }, [...events, pin], CUSTOMER)
+        .failures,
+    ).toEqual(['unexpected store pin (location message)']);
+    expect(
+      parseScenario({
+        name: 'x',
+        steps: [{ send: 'hola' }, { expect: { location: true } }],
+      }).steps[1],
+    ).toEqual({ expect: { location: true } });
+    expect(() =>
+      parseScenario({
+        name: 'x',
+        steps: [{ expect: { location: 'yes' } }],
+      }),
+    ).toThrow(/location: boolean expected/);
   });
 
   it('tap finds the latest button or row by id or title', () => {

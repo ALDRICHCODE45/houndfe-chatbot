@@ -8,6 +8,7 @@ import {
   customerStateContext,
   isOpenOrder,
   myOrdersReply,
+  statedOrderAnswer,
   statedOrderCopy,
   type CustomerState,
 } from './customer-state';
@@ -966,6 +967,31 @@ describe('a partial folio and a model-written status (T17, S20)', () => {
     expect(copy).not.toContain('$129.00');
   });
 
+  // natural-language T18 (S22b), sim 2026-12-10: right after the transfer
+  // details of A-202612-000043, «¿tengo algo pendiente de pagar?» → the model
+  // wrote only A-202612-000046 with its amount; the single-order copy then
+  // dropped the others and the «¿Quiere pagar alguno?» offer.
+  it('an owed question answered by the model with ONE owed order and its amount → the owed list (with the pay offer)', () => {
+    const answer = statedOrderAnswer(
+      state,
+      'Tiene pendiente el pedido *A-202612-000046* por $459.00.',
+      '¿tengo algo pendiente de pagar?',
+    );
+    expect(answer?.reply).toContain('pendientes de pago:');
+    expect(answer?.reply).toContain('A-202612-000043');
+    expect(answer?.payOffer?.length).toBeGreaterThan(0);
+  });
+
+  it('existing behavior: without an owed question, ONE named order keeps its own copy', () => {
+    const answer = statedOrderAnswer(
+      state,
+      'Su pedido *A-202612-000046* es de $459.00.',
+      '¿cuánto era el de las croquetas?',
+    );
+    expect(answer?.reply).toContain('Su pedido *A-202612-000046*');
+    expect(answer?.reply).not.toContain('pendientes de pago:');
+  });
+
   it('a model text listing only owed orders with amounts → the owed list', () => {
     const copy = statedOrderCopy(
       state,
@@ -974,8 +1000,53 @@ describe('a partial folio and a model-written status (T17, S20)', () => {
     expect(copy).toContain('Tiene 2 pedidos pendientes de pago:');
   });
 
+  // natural-language T18 (S22c), sim 2026-12-10: «¿y la arena ya llegó?» →
+  // the model wrote «Su pedido *A-000010* de arena … ya llegó» (an invented
+  // folio, no amount, no buttons). A status claim about ONE open order
+  // (folio, or its number) is the server copy too, with its buttons.
   it.each([
-    ['no amount', 'Su pedido BO-000010 ya llegó; ¿quiere que se lo confirme?'],
+    'Su pedido BO-000010 ya llegó; ¿quiere que se lo confirme?',
+    'Su pedido *A-000010* de arena aglomerante (2 unidades de 10 kg) ya llegó y está apartado hasta el 10 de diciembre.',
+  ])(
+    'a status claim naming ONE open order, no amount → the server copy with the confirm buttons: %s',
+    (text) => {
+      const answer = statedOrderAnswer(state, text);
+      expect(answer?.reply).toContain('¡Ya llegó su pedido *BO-000010*!');
+      expect(answer?.reply).toContain('¿Lo confirmamos?');
+      expect(answer?.interactive).toMatchObject({ type: 'buttons' });
+    },
+  );
+
+  it('a status claim with no folio → the one open order the customer’s product words name', () => {
+    const answer = statedOrderAnswer(
+      state,
+      'Sí, ya llegó y está apartado para usted.',
+      '¿y la arena ya llegó?',
+    );
+    expect(answer?.reply).toContain('*BO-000010*');
+  });
+
+  it.each([
+    [
+      'no amount, no status claim',
+      'Su pedido BO-000010: con gusto le ayudo.',
+      undefined,
+    ],
+    [
+      'a sale (not a backorder) without an amount (T17 rule kept)',
+      'Sí, todavía tiene pendiente de pago el pedido A-202612-000046.',
+      undefined,
+    ],
+    [
+      'a status claim whose product words name no order',
+      'Sí, ya llegó.',
+      '¿ya llegó lo del perro?',
+    ],
+  ])('%s → null', (_label, text, customer) => {
+    expect(statedOrderAnswer(state, text, customer)).toBeNull();
+  });
+
+  it.each([
     ['no folio of the state', 'El arnés cuesta $289.00.'],
     [
       'a backorder and a sale with amounts (no single answer)',

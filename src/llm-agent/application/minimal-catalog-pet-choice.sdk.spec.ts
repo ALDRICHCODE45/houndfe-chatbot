@@ -746,10 +746,10 @@ describe('T6b a pet_choice row from an older build with the `legacy` ref', () =>
    */
   describe('T2-fix J3: which-pet question and the store block', () => {
     // The fake backend's branch (scripts/eval EvalFakeApi default).
+    // T18 (S22a): «¿dónde están?» → the address (no hours line).
     const STORE =
       'Nos encuentra en *Tienda de mascotas HoundFe — Sucursal Centro*\n' +
-      'Av. Insurgentes Sur 1000, Del Valle, Benito Juárez, Ciudad de México, 03100\n' +
-      '*Horario:* Lunes a sábado: 09:00–19:00. Domingo: 10:00–14:00.';
+      'Av. Insurgentes Sur 1000, Del Valle, Benito Juárez, Ciudad de México, 03100';
     const TEXT = 'busco croquetas, ¿y dónde están?';
 
     it('askWhichPet first → getStoreInfo answers store_info_deferred; the question is unchanged and carries no pin', async () => {

@@ -6,6 +6,11 @@ import {
   backorderItemLines,
   backorderStatusDetailReply,
 } from './backorder-copy';
+import {
+  reservedBackorderConfirm,
+  withReservedConfirm,
+} from './backorder-status-confirm';
+import type { CustomerReplyInteractive } from './customer-reply';
 import type { OrderDetailAsk } from './order-detail-request';
 import { bold, money } from './whatsapp-format';
 
@@ -624,6 +629,18 @@ function summary(
 }
 
 /**
+ * natural-language T18 (S22): the getMyOrders answer with what rides on
+ * it: `interactive` (S22c: the confirm buttons of ONE arrived backorder)
+ * and `payOffer` (S22b: the sale ids that can be paid now when the answer
+ * ends with «¿Quiere pagar alguno? / ¿Quiere pagarlo?», in list order).
+ */
+export interface MyOrdersAnswer {
+  readonly reply: string;
+  readonly interactive?: CustomerReplyInteractive;
+  readonly payOffer?: readonly string[];
+}
+
+/**
  * The server-owned answer of getMyOrders. One open thing (or one match of
  * the focus): its full sentence (the canonical backorder status copy, the
  * placed order line, the restock line). Several: a compact summary (lead,
@@ -635,6 +652,14 @@ export function myOrdersReply(
   state: CustomerState,
   requested: MyOrdersFocus = {},
 ): string {
+  return myOrdersAnswer(state, requested).reply;
+}
+
+/** `myOrdersReply` with its buttons and pay offer (T18, S22b/S22c). */
+export function myOrdersAnswer(
+  state: CustomerState,
+  requested: MyOrdersFocus = {},
+): MyOrdersAnswer {
   const now = state.readAt;
   const focus = normalizeFocus(requested);
   const entries: Entry[] = [
@@ -651,21 +676,33 @@ export function myOrdersReply(
     state.orders === null ||
     state.restockRequests === null;
   if (entries.length === 0)
-    return unknown ? MY_ORDERS_FAILED_REPLY : MY_ORDERS_NONE_REPLY;
+    return {
+      reply: unknown ? MY_ORDERS_FAILED_REPLY : MY_ORDERS_NONE_REPLY,
+    };
   const focused = isFocused(focus);
   const matched = focused ? applyFocus(entries, focus) : entries;
   if (matched.length === 0)
-    return unknown ? MY_ORDERS_FAILED_REPLY : noMatchReply(focus);
+    return { reply: unknown ? MY_ORDERS_FAILED_REPLY : noMatchReply(focus) };
   // T14 (S16): what is owed closes with the offer to pay, when something
-  // can be paid now.
-  const payable =
-    isOwedQuestion(focus) &&
-    matched.some((e) => e.type === 'order' && unpaid(e.order));
+  // can be paid now. T18 (S22b): those orders are the offer a «sí» answers.
+  const payableIds = isOwedQuestion(focus)
+    ? matched.flatMap((e) =>
+        e.type === 'order' && unpaid(e.order) ? [e.order.saleId] : [],
+      )
+    : [];
+  const payable = payableIds.length > 0;
+  // T18 (S22c): ONE arrived backorder → «¿Lo confirmamos?» and the buttons.
+  const confirm =
+    matched.length === 1 && matched[0].type === 'backorder'
+      ? reservedBackorderConfirm(matched[0].backorder, now)
+      : null;
   const body =
     matched.length === 1
       ? payable
         ? `${entrySentence(matched[0], now)}\n\n${OWED_NEXT_STEP_ONE}`
-        : entrySentence(matched[0], now)
+        : confirm !== null
+          ? withReservedConfirm(entrySentence(matched[0], now), confirm)
+          : entrySentence(matched[0], now)
       : isOwedQuestion(focus)
         ? summary(
             `Tiene ${matched.length} pedidos pendientes de pago:`,
@@ -688,7 +725,11 @@ export function myOrdersReply(
             matched,
             now,
           );
-  return unknown ? `${body}\n${MY_ORDERS_PARTIAL_NOTE}` : body;
+  return {
+    reply: unknown ? `${body}\n${MY_ORDERS_PARTIAL_NOTE}` : body,
+    ...(confirm === null ? {} : { interactive: confirm.interactive }),
+    ...(payable ? { payOffer: payableIds } : {}),
+  };
 }
 
 function backorderFact(b: BackorderBot, now: Date): string {
@@ -809,13 +850,67 @@ export function statedOrderCopy(
   state: CustomerState,
   modelText: string,
 ): string | null {
-  if (!AMOUNT_IN_TEXT.test(modelText)) return null;
+  return statedOrderAnswer(state, modelText)?.reply ?? null;
+}
+
+/** A model text that states an order status («ya llegó», «en espera»…). */
+const STATUS_CLAIM =
+  /\b(?:ya llego|llego|apartad[oa]s?|en espera|pendiente de pago|pagad[oa]|en camino|entregad[oa]|enviad[oa]|llega aprox)\b/;
+/** The customer asks what is owed («¿tengo algo pendiente de pagar?»). */
+const OWED_ASK =
+  /\b(?:pendientes? de pag\w*|pendientes? por pagar|debo|debemos|les debo|le debo|falta pagar|me falta pagar|adeudo|por pagar)\b/;
+/** Folio-like tokens a model wrote («BO-000010», «A-000010»). */
+const FOLIO_TOKENS = /\b[a-z]{1,3}-\d[\d-]*\d\b/gi;
+
+/**
+ * `statedOrderCopy` with its buttons and pay offer (T18, S22b/S22c). T18
+ * (S22c), sim: also a model status claim WITHOUT an amount about ONE
+ * arrived backorder (RESERVED, hold live) — named by its folio or its number (the model wrote «A-000010» for
+ * BO-000010), or, with no folio at all, the one order the customer's
+ * product words (`customerText`) name — so an arrived backorder never loses
+ * its confirm buttons to a paraphrase.
+ */
+export function statedOrderAnswer(
+  state: CustomerState,
+  modelText: string,
+  customerText?: string,
+): MyOrdersAnswer | null {
   const entries: Entry[] = [
     ...(state.backorders ?? []).map(
       (backorder) => ({ type: 'backorder', backorder }) as const,
     ),
     ...(state.orders ?? []).map((order) => ({ type: 'order', order }) as const),
   ];
+  if (!AMOUNT_IN_TEXT.test(modelText)) {
+    if (!STATUS_CLAIM.test(fold(modelText))) return null;
+    const tokens = modelText.match(FOLIO_TOKENS) ?? [];
+    const claimed =
+      tokens.length > 0
+        ? entries.filter((entry) => {
+            const folio = entryFolio(entry);
+            return (
+              folio !== null &&
+              tokens.some(
+                (token) =>
+                  folioKey(token) === folioKey(folio) ||
+                  folioNumber(token) === folioNumber(folio),
+              )
+            );
+          })
+        : present(customerText)
+          ? applyFocus(entries, { product: customerText })
+          : [];
+    // Only an arrived backorder (its confirm buttons are the point): a
+    // paraphrased sale or WAITING status keeps the T2/T17 rule (the model
+    // text stays without an amount), so an owed question is never narrowed
+    // to one sale.
+    const only = claimed.length === 1 ? claimed[0] : null;
+    return only !== null &&
+      only.type === 'backorder' &&
+      reservedBackorderConfirm(only.backorder, state.readAt) !== null
+      ? myOrdersAnswer(state, { folio: only.backorder.folio })
+      : null;
+  }
   const named = entries.filter((entry) => {
     const folio = entryFolio(entry);
     return (
@@ -825,13 +920,23 @@ export function statedOrderCopy(
       )
     );
   });
+  // T18 (S22b), sim: an owed question («¿tengo algo pendiente de
+  // pagar?») the model answered with only some owed orders → the whole
+  // owed list, with the offer a «sí» answers.
+  if (
+    named.length >= 1 &&
+    present(customerText) &&
+    OWED_ASK.test(fold(customerText)) &&
+    named.every((entry) => entry.type === 'order' && owes(entry.order))
+  )
+    return myOrdersAnswer(state, { kind: 'unpaid' });
   if (named.length === 1)
-    return myOrdersReply(state, { folio: entryFolio(named[0]) });
+    return myOrdersAnswer(state, { folio: entryFolio(named[0]) });
   if (
     named.length >= 2 &&
     named.every((entry) => entry.type === 'order' && owes(entry.order))
   )
-    return myOrdersReply(state, { kind: 'unpaid' });
+    return myOrdersAnswer(state, { kind: 'unpaid' });
   return null;
 }
 
@@ -847,6 +952,15 @@ export function orderDetailFollowUpReply(
   previousBotText: string,
   ask?: OrderDetailAsk,
 ): string | null {
+  return orderDetailFollowUpAnswer(state, previousBotText, ask)?.reply ?? null;
+}
+
+/** `orderDetailFollowUpReply` with its buttons (T18, S22c). */
+export function orderDetailFollowUpAnswer(
+  state: CustomerState,
+  previousBotText: string,
+  ask?: OrderDetailAsk,
+): MyOrdersAnswer | null {
   const folios = [
     ...(state.backorders ?? []).map((b) => b.folio),
     ...(state.orders ?? []).flatMap((o) => (o.folio === null ? [] : [o.folio])),
@@ -863,9 +977,9 @@ export function orderDetailFollowUpReply(
   if (named.length !== 1) return null;
   if (ask !== undefined && SHOWN_ITEM_LINE.test(previousBotText)) {
     const short = shortDetail(state, named[0], ask);
-    if (short !== null) return short;
+    if (short !== null) return { reply: short };
   }
-  return myOrdersReply(state, { folio: named[0] });
+  return myOrdersAnswer(state, { folio: named[0] });
 }
 
 /** T13 (S14): the item line of a detail block («   3 × $89.00 = *$267.00*»). */

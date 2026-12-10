@@ -86,7 +86,7 @@ export default defineScenario({
 });
 ```
 
-Steps: `send`, `tap`, `template`, `image`, `document`, `location`, `wait`, `expect` (`contains`, `regex`, `not`, `buttons`, `ops`, `scope: 'turn' | 'scenario'`), `note`. A plain string pattern matches as a case- and accent-insensitive substring. `'/.../flags'` is a regex. By default, `expect` checks the messages sent since the last customer step.
+Steps: `send`, `tap`, `template`, `image`, `document`, `location`, `wait`, `expect` (`contains`, `regex`, `not`, `buttons`, `ops`, `location: true | false` (a store pin was / was not sent), `scope: 'turn' | 'scenario'`), `note`. A plain string pattern matches as a case- and accent-insensitive substring. `'/.../flags'` is a regex. By default, `expect` checks the messages sent since the last customer step.
 
 Reports: `scripts/sim/out/<timestamp>-<name>.md` (steps + transcript) and `.json` (with every Graph event). Exit code is `1` if any scenario fails.
 
@@ -97,12 +97,15 @@ Reports: `scripts/sim/out/<timestamp>-<name>.md` (steps + transcript) and `.json
 | `20-owed-list.ts`        | **backend seed**          | owed list → «¿cómo le pago el primero?» → «y el otro, ¿lo puedo pagar en la tienda?» (S15-S20) |
 | `30-talk-to-human.ts`    | **backend seed**          | «prefiero que me atienda alguien de la tienda, porfa»                                          |
 | `40-forget-data-no.ts`   | **backend seed**          | forget my data → No (S4a)                                                                      |
+| `50-store-hours.ts`      | **backend seed**          | hours first + «¿Le comparto la ubicación?» → «sí» → address + pin; «¿dónde están?»; both (S22a) |
+| `60-owed-yes.ts`         | **backend seed**          | owed list → «sí» → which (buttons) → tap; «sí, el primero»; «el de 459» (S22b)                 |
+| `70-reserved-status.ts`  | **backend seed**          | BO-000010 status with [Confirmar pedido] [Ya no lo quiero]; taps «Ya no lo quiero» → No (S22c) |
 
 The seeded scenarios use the houndfe-backend `pnpm seed:chatbot-sim` data (`houndfe-backend/.tmp/chatbot-sim.json`, read-only): customer Mariana, BO-000011 WAITING (3 × «Alimento Húmedo Gato Salmón 12 latas (sim)»), BO-000010 RESERVED (2 × «Arena Aglomerante Lavanda 10 kg (sim)»), and the latest 5 orders of the order history: A-202612-000046 and A-202612-000043 unpaid PICKUP ($459.00 each), A-202612-000047 with a receipt in review, two paid. The pay-in-store step needs a backend whose order history carries `fulfillmentMode` (houndfe-backend 8427c480+); an older build answers that it cannot tell pickup from delivery. Adjust the expectations if the seed changes (new sales push older ones out of the latest 5).
 
 ### Options (`.env.sim`)
 
-`SIM_APP_PORT` (3900), `SIM_GRAPH_PORT` (3901), `SIM_CUSTOMER_WA_ID`, `SIM_CUSTOMER_NAME`, `SIM_QUIET_MS` (1500), `SIM_MAX_TURN_MS` (90000), `SIM_STATUS_WEBHOOKS=1` (the fake Graph posts signed sent/delivered/read webhooks back to the app), `SIM_SEEDED=1`.
+`SIM_LOG=1` (also print the app's log lines: agent traces, tool calls, routes), `SIM_APP_PORT` (3900), `SIM_GRAPH_PORT` (3901), `SIM_CUSTOMER_WA_ID`, `SIM_CUSTOMER_NAME`, `SIM_QUIET_MS` (1500), `SIM_MAX_TURN_MS` (90000), `SIM_STATUS_WEBHOOKS=1` (the fake Graph posts signed sent/delivered/read webhooks back to the app), `SIM_SEEDED=1`.
 
 ## Smoke test without the backend
 

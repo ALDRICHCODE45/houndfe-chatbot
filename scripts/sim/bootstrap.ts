@@ -13,7 +13,7 @@
  */
 import 'reflect-metadata';
 import type { INestApplication } from '@nestjs/common';
-import { ValidationPipe } from '@nestjs/common';
+import { ConsoleLogger, ValidationPipe } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import type { AppModule as AppModuleClass } from '../../src/app.module';
 import { AppConfigModule } from '../../src/config/config.module';
@@ -172,6 +172,13 @@ export async function startSim(
       rawBody: true,
       logger: options.logLevels ?? ['error', 'warn'],
     });
+    // SIM_LOG=1: the app's log lines too (agent traces: tool calls,
+    // routes), to see why a turn answered as it did. The testing module's
+    // own logger drops log and warn lines, so a console logger replaces it.
+    if (process.env.SIM_LOG === '1')
+      app.useLogger(
+        new ConsoleLogger('sim', { logLevels: ['log', 'warn', 'error'] }),
+      );
     // Same pipeline as src/main.ts.
     app.useGlobalPipes(
       new ValidationPipe({ whitelist: true, transform: true }),

@@ -12,7 +12,7 @@
  *   { location: { latitude, longitude, name?, address? } }
  *   { wait: { pattern, timeoutMs?, ops? } }   wait for an outbound message
  *                                             (feed-driven notices)
- *   { expect: { contains?, regex?, not?, buttons?, ops?, scope? } }
+ *   { expect: { contains?, regex?, not?, buttons?, ops?, location?, scope? } }
  *   { note: 'texto' }                         printed in the transcript
  *
  * Patterns: a plain string matches as a case-insensitive substring; a string
@@ -44,6 +44,8 @@ export interface Expectation {
   buttons?: string[];
   /** Pattern that must match a message sent to the ops phone. */
   ops?: Pattern;
+  /** T18: `true` a store pin (location message) was sent; `false` none. */
+  location?: boolean;
   /** `turn` (default): messages since the last customer step. */
   scope?: 'turn' | 'scenario';
 }
@@ -228,7 +230,15 @@ function parseStep(raw: unknown, path: string): Step {
     case 'expect': {
       if (!isObject(value))
         throw new ScenarioError(`${path}.expect: object expected`);
-      const known = ['contains', 'regex', 'not', 'buttons', 'ops', 'scope'];
+      const known = [
+        'contains',
+        'regex',
+        'not',
+        'buttons',
+        'ops',
+        'location',
+        'scope',
+      ];
       const unknown = Object.keys(value).filter((k) => !known.includes(k));
       if (unknown.length > 0) {
         throw new ScenarioError(
@@ -263,6 +273,11 @@ function parseStep(raw: unknown, path: string): Step {
       }
       if (value.ops !== undefined)
         e.ops = toPattern(value.ops, `${path}.expect.ops`);
+      if (value.location !== undefined) {
+        if (typeof value.location !== 'boolean')
+          throw new ScenarioError(`${path}.expect.location: boolean expected`);
+        e.location = value.location;
+      }
       if (value.scope !== undefined) {
         if (value.scope !== 'turn' && value.scope !== 'scenario') {
           throw new ScenarioError(
@@ -473,6 +488,13 @@ export function checkExpectation(
       );
     }
   }
+  if (expectation.location !== undefined) {
+    const pinned = customer.some((e) => e.location !== undefined);
+    if (expectation.location && !pinned)
+      failures.push('no store pin (location message) sent');
+    if (!expectation.location && pinned)
+      failures.push('unexpected store pin (location message)');
+  }
   if (
     customer.length === 0 &&
     (contains.length > 0 ||
@@ -537,6 +559,7 @@ export function stepLabel(step: Step): string {
   if (e.not) parts.push(`not ${[e.not].flat().map(describePattern).join(' ')}`);
   if (e.buttons) parts.push(`buttons ${JSON.stringify(e.buttons)}`);
   if (e.ops) parts.push(`ops ${describePattern(e.ops)}`);
+  if (e.location !== undefined) parts.push(`location ${e.location}`);
   return `expect ${parts.join('; ')}`;
 }
 

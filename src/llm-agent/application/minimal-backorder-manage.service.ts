@@ -21,6 +21,10 @@ import {
   isActiveBackorder,
 } from '../domain/backorder-copy';
 import {
+  reservedBackorderConfirm,
+  withReservedConfirm,
+} from '../domain/backorder-status-confirm';
+import {
   backorderFolioIn,
   classifyBackorderRequest,
   type BackorderRequest,
@@ -284,12 +288,15 @@ export class MinimalBackorderManageService {
 
   private status(active: readonly BackorderBot[]): MinimalBackorderManageTurn {
     const now = new Date(this.clock());
-    return this.reply(
-      active.length === 1
-        ? // natural-language T11 (S12): one order → its items too.
-          backorderStatusDetailReply(active[0], now)
-        : backorderStatusListReply(active, now),
-    );
+    if (active.length !== 1)
+      return this.reply(backorderStatusListReply(active, now));
+    // natural-language T11 (S12): one order → its items too.
+    const reply = backorderStatusDetailReply(active[0], now);
+    // natural-language T18 (S22c): an arrived one → the notice's buttons.
+    const confirm = reservedBackorderConfirm(active[0], now);
+    return confirm === null
+      ? this.reply(reply)
+      : this.reply(withReservedConfirm(reply, confirm), confirm.interactive);
   }
 
   /** The one confirmation question; recorded so a typed yes answers it. */

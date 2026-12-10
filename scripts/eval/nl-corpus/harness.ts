@@ -118,8 +118,13 @@ const AGENT_ROUTES: Record<string, (text: string) => string> = {
   answerOrderPayInStore: () => 'order.pay-in-store',
   // natural-language T17 (S20): «¿cómo le pago el primero?» (earlier order).
   answerOrderPayment: () => 'order.payment',
+  // natural-language T18 (S22b): «sí» / «el primero» after «¿Quiere pagar
+  // alguno? Le paso los datos para transferencia.» (or a tapped folio).
+  answerOrdersPayOffer: () => 'order.pay-offer',
   answerBackorderConfirm: () => 'backorder.confirm',
   consumeInteractive: () => 'interactive',
+  // natural-language T18 (S22a): «sí» after «¿Le comparto la ubicación?».
+  answerStoreLocationOffer: () => 'store.location-offer',
   answerPetChoiceText: () => 'pet-choice',
   acceptReorder: () => 'reorder.accept',
   answerReorder: () => 'reorder.decline',
@@ -157,6 +162,10 @@ export interface NlTurnResult {
   beforeReply?: string;
   /** T14: the reply buttons the turn sent (id and title), if any. */
   buttons?: { id: string; title: string }[];
+  /** T18: the list rows the turn sent (id and title), if any. */
+  rows?: { id: string; title: string; description?: string }[];
+  /** T18: the store pin the turn sent, if any. */
+  location?: { latitude: number; longitude: number };
 }
 
 /** The outcome tokens of one turn (see `NlOutcome`). */
@@ -923,6 +932,8 @@ export async function buildNlWorld(
     const inboundAt = new Date().toISOString();
     let reply = '';
     let buttons: { id: string; title: string }[] | undefined;
+    let rows: NlTurnResult['rows'];
+    let location: NlTurnResult['location'];
     let error: string | undefined;
     try {
       // 1. Dispatcher (3c): a clear «quiero hablar con una persona».
@@ -976,6 +987,19 @@ export async function buildNlWorld(
               id,
               title,
             }));
+          if (decision.interactive?.type === 'list')
+            rows = decision.interactive.rows.map((row) => ({
+              id: row.id,
+              title: row.title,
+              ...(row.description === undefined
+                ? {}
+                : { description: row.description }),
+            }));
+          if (decision.location !== undefined)
+            location = {
+              latitude: decision.location.latitude,
+              longitude: decision.location.longitude,
+            };
           if (!inModel && route === null) route = 'unknown';
           if (inModel) route = null;
         }
@@ -998,6 +1022,8 @@ export async function buildNlWorld(
       llmCalls: meter.calls,
       usage: { ...meter.usage },
       ...(buttons === undefined ? {} : { buttons }),
+      ...(rows === undefined ? {} : { rows }),
+      ...(location === undefined ? {} : { location }),
       ...(error === undefined ? {} : { error }),
     };
   };

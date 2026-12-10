@@ -374,3 +374,60 @@ export function unknownFulfilmentPayInStoreReply(
 export function orderAlreadyPaidReply(folio: string | null): string {
   return `Su pedido${folioPart(folio)} ya está pagado.`;
 }
+
+// ------------------------------------------------- T18 (S22b): pay offer
+
+/** A reply that names the order and nothing else starts like this. */
+const REFERENCE_START =
+  /^(?:(?:el|la|ese|esa|este|esta|aquel|aquella)\b|[a-z]{1,3}-\d)/;
+/** Already paid, or about to be: never a yes to the transfer details. */
+const PAID_WORDS =
+  /\b(?:pague|pagado|pagada|transferi|deposite|ya lo|ya la|manana|luego|despues)\b/;
+
+/**
+ * T18 (S22b): the whole reply only points at one order («el primero», «el
+ * de 459», «la de las croquetas», a folio): no question, nothing about a
+ * payment already made or deferred, short. `false` for anything else.
+ */
+export function mentionsOrderReference(text: string): boolean {
+  if (/[¿?]/.test(text) || text.length > 60) return false;
+  const own = fold(text).trim();
+  return (
+    REFERENCE_START.test(own) &&
+    !PAID_WORDS.test(own) &&
+    !IN_STORE.test(own) &&
+    parseReference(text) !== null
+  );
+}
+
+/** A leading yes («sí,», «va», «ok») and the punctuation after it. */
+const LEADING_YES =
+  /^\s*(?:s[ií]+p?|va|ok|okay|okey|claro|dale|sale|perfecto|listo)(?![\p{L}\p{N}])[\s,.;:!¡]*/iu;
+
+/** «sí, el primero» → «el primero»; the whole text when it starts otherwise. */
+export function withoutLeadingYes(text: string): string {
+  return text.replace(LEADING_YES, '').trim();
+}
+
+export const ORDER_PAY_WHICH_PROMPT = '¿Cuál quiere pagar?';
+
+/** S22b: which of the payable orders («• A-1 · $459.00» per order). */
+export function orderPayWhichReply(
+  orders: ReadonlyArray<
+    Pick<OrderHistoryResponse, 'folio' | 'debtCents' | 'totalCents'>
+  >,
+): string {
+  return [
+    ORDER_PAY_WHICH_PROMPT,
+    '',
+    ...orders.map(
+      (order) =>
+        `• ${order.folio ?? 'Pedido sin folio'} · ${money(owedCents(order))}`,
+    ),
+  ].join('\n');
+}
+
+/** S22b: can be paid now (not paid, no receipt waiting for review). */
+export function orderPayableNow(order: OrderHistoryResponse): boolean {
+  return payable(order);
+}

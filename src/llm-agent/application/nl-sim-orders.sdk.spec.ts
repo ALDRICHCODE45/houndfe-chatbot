@@ -281,7 +281,11 @@ describe('natural-language T17 (S20): the model never states an order amount of 
     expect(result.reply).toContain('3 × $389.00 = *$1,167.00*');
   });
 
-  it('existing behavior: a model text without an amount stays', async () => {
+  // natural-language T18 (S22c) changed this on purpose: an ARRIVED
+  // backorder paraphrased without an amount is the server copy too, so its
+  // confirm buttons are never lost (sim 2026-12-10: «Su pedido *A-000010*
+  // … ya llegó»). A sale or a WAITING backorder keeps the T2/T17 rule.
+  it('T18 (S22c): an arrived backorder paraphrased without an amount → the server copy with the confirm buttons', async () => {
     const world = await buildNlWorld(
       'bo_reserved',
       textOnlyGenerate('Con gusto, su pedido BO-000002 ya llegó.'),
@@ -291,6 +295,26 @@ describe('natural-language T17 (S20): the model never states an order amount of 
       'oiga, ¿y las croquetas del perro ya están?',
       0,
     );
-    expect(result.reply).toBe('Con gusto, su pedido BO-000002 ya llegó.');
+    expect(result.reply).toContain('¡Ya llegó su pedido *BO-000002*!');
+    expect(result.reply.endsWith('¿Lo confirmamos?')).toBe(true);
+    expect(result.buttons?.map((b) => b.title)).toEqual([
+      'Confirmar pedido',
+      'Ya no lo quiero',
+    ]);
+  });
+
+  it('existing behavior: a WAITING backorder text without an amount stays', async () => {
+    const world = await buildNlWorld(
+      'bo_waiting',
+      textOnlyGenerate('Con gusto, su pedido BO-000002 sigue en espera.'),
+      llm,
+    );
+    const result = await world.turn(
+      'oiga, ¿y las croquetas del perro ya están?',
+      0,
+    );
+    expect(result.reply).toBe(
+      'Con gusto, su pedido BO-000002 sigue en espera.',
+    );
   });
 });

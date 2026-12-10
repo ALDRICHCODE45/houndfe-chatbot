@@ -529,7 +529,7 @@ describe('status from the chat, through the customer turn', () => {
     expect(h.backorders.cancelBackorder).not.toHaveBeenCalled();
   });
 
-  it('RESERVED is answered without offering checkout (T5 owns it)', async () => {
+  it("RESERVED is answered without offering checkout (T5 owns it); T18 (S22c): the notice's confirm buttons", async () => {
     const h = setup({
       active: [
         backorder({
@@ -540,9 +540,19 @@ describe('status from the chat, through the customer turn', () => {
     });
     const decision = await h.turn('¿ya llegó lo que aparté?');
     expect(reply(decision)).toBe(
-      `¡Ya llegó su pedido *BO-000012*! Se lo tenemos apartado hasta el 21 de noviembre a las 9:00 a. m.${ITEM}`,
+      `¡Ya llegó su pedido *BO-000012*! Se lo tenemos apartado hasta el 21 de noviembre a las 9:00 a. m.${ITEM}\n\n¿Lo confirmamos?`,
     );
-    expect(interactiveOf(decision)).toBeUndefined();
+    expect(interactiveOf(decision)).toEqual({
+      type: 'buttons',
+      buttons: [
+        { id: `backorder_confirm:${BACKORDER_ID}`, title: 'Confirmar pedido' },
+        {
+          id: `backorder_cancel:pick:${BACKORDER_ID}`,
+          title: 'Ya no lo quiero',
+        },
+      ],
+      prompt: '¿Lo confirmamos?',
+    });
   });
 
   it('with an unpaid placed sale and generic wording, the existing sale path keeps the turn', async () => {

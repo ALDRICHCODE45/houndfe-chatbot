@@ -103,6 +103,7 @@ import {
   orderConfirmationButtons,
   ORDER_BUTTONS_PROMPT,
   INTERACTIVE_LIMITS,
+  orderPayPick,
   parseInteractiveReplyId,
   PET_CHOICE_FORGOTTEN_REF,
   PET_CHOICE_OTHER_REF,
@@ -192,10 +193,12 @@ import {
   MY_ORDERS_NONE_REPLY,
   customerStateContext,
   MY_ORDERS_KINDS,
+  myOrdersAnswer,
   myOrdersReply,
-  orderDetailFollowUpReply,
+  type MyOrdersAnswer,
+  orderDetailFollowUpAnswer,
   ordersWithFolio,
-  statedOrderCopy,
+  statedOrderAnswer,
   type CustomerState,
   type PendingBackorderOffer,
 } from '../domain/customer-state';
@@ -213,8 +216,13 @@ import {
   orderFulfilment,
   payInStoreInfoReply,
   orderPaid,
+  mentionsOrderReference,
+  ORDER_PAY_WHICH_PROMPT,
+  orderPayableNow,
+  orderPayWhichReply,
   owedCents,
   referencedOrder,
+  withoutLeadingYes,
   refersToOrderPayment,
   unknownFulfilmentPayInStoreReply,
 } from '../domain/order-payment';
@@ -332,6 +340,13 @@ import {
   storePin,
   truncateOnWord,
 } from '../domain/whatsapp-format';
+import {
+  asksStoreInfo,
+  statesStoreInfo,
+  storeHoursReply,
+  storeInfoFocus,
+  storeLocationReply,
+} from '../domain/store-info';
 import type { BranchInfo } from '../../chatbot-api/domain/dtos/branch.dto';
 import type { OrderHistoryResponse } from '../../chatbot-api/domain/dtos/sales.dto';
 import { ChatbotApiError } from '../../chatbot-api/domain/errors';
@@ -877,10 +892,13 @@ function answeringToolCalled(result: {
 }
 
 /** T2 H2: the store block's lead («Nos encuentra en *<sucursal>*»). */
+function storeLead(style: CustomerStyle): string {
+  return style.register === 'tu' ? 'Nos encuentras en ' : 'Nos encuentra en ';
+}
+
+/** T2 H2: the full store block (name, address, hours). */
 function storeInfoReply(branch: BranchInfo, style: CustomerStyle): string {
-  const lead =
-    style.register === 'tu' ? 'Nos encuentras en ' : 'Nos encuentra en ';
-  return storeLines(lead, branch).join('\n');
+  return storeLines(storeLead(style), branch).join('\n');
 }
 
 // T3 (S4-S6): one complementary product after a cart add, validated and
@@ -1086,7 +1104,11 @@ type ExpirationReply = { attempted: boolean; value: string | null };
  * natural-language T2 (S1/S2): the customer state read once for this run
  * (snapshot and getMyOrders share it) and the server-owned status answer.
  */
-type CustomerStateRun = { state: CustomerState; value: string | null };
+type CustomerStateRun = {
+  state: CustomerState;
+  /** T18 (S22): the answer with its buttons and pay offer. */
+  value: MyOrdersAnswer | null;
+};
 
 /**
  * natural-language T3 (S3): the one action of this run. `value` is the
@@ -1782,13 +1804,28 @@ type TurnRecordExtras = {
   paymentOffer?: { saleId: string; yes?: 'in_store' };
   catalogRestockOffer?: CatalogRestockOffer & { acceptsYes: boolean };
   petChoice?: PetChoice;
+  /** natural-language T18 (S22b): the owed orders a «sí» picks from. */
+  ordersPayOffer?: { saleIds: string[] };
+  /** natural-language T18 (S22a): «¿Le comparto la ubicación?» was asked. */
+  storeLocationOffer?: true;
 };
 
 /**
  * T2-fix J2/J3/J5: the store part of a run: the styled store block and its
  * pin after a good read, or the fixed unavailable line.
  */
-type StorePart = { text: string; location?: CustomerReplyLocation };
+type StorePart = {
+  text: string;
+  location?: CustomerReplyLocation;
+  /** T18 (S22a): the part ends with «¿Le comparto la ubicación?». */
+  locationOffer?: true;
+  /**
+   * T18 (S22a): what an `append` sends instead (the full block and its
+   * pin): after another reply (a checkout summary, a cart question) a
+   * second yes/no question would make the next «sí» ambiguous.
+   */
+  appended?: { text: string; location?: CustomerReplyLocation };
+};
 
 /**
  * T2-fix-2 K5: one reply of a model run, before the run's single exit step
@@ -1823,6 +1860,8 @@ function withStorePart<T extends CustomerReply>(
   mode: 'append' | 'replace' | 'defer',
 ): T {
   if (part === null || mode === 'defer') return decision;
+  if (mode === 'append' && part.appended !== undefined)
+    return withStorePart(decision, part.appended, mode);
   const append = (text: string) => `${text}\n\n${part.text}`;
   const fallback = decision.interactive?.textFallback;
   return {
@@ -2246,6 +2285,18 @@ export class MinimalCatalogAgentService
         input.interactiveReplyId === undefined
       ) {
         const answered = await this.answerOrderPayment(input);
+        if (answered !== null) return answered;
+      }
+      // natural-language T18 (S22b): «sí» / «sí, el primero» / «el de 459»
+      // right after «¿Quiere pagar alguno? Le paso los datos para
+      // transferencia.» (or a tapped folio of the which-one question).
+      if (this.customerState !== undefined && this.payment !== undefined) {
+        const answered = await this.answerOrdersPayOffer(input);
+        if (answered !== null) return answered;
+      }
+      // natural-language T18 (S22a): «sí» to «¿Le comparto la ubicación?».
+      if (input.interactiveReplyId === undefined) {
+        const answered = await this.answerStoreLocationOffer(input);
         if (answered !== null) return answered;
       }
       // Restock backorder S6: a tap of the notice's Confirm button (or of the
@@ -3060,6 +3111,10 @@ export class MinimalCatalogAgentService
       case 'forget_data':
         // Reached only without the profile store: nothing to forget.
         return answer({ reply: STALE_BUTTON_FALLBACK });
+      case 'order_pay':
+        // natural-language T18 (S22b): reached only when the order is not
+        // one of the customer's open orders any more (or no payment service).
+        return answer({ reply: STALE_BUTTON_FALLBACK });
       case 'pet_pick':
         return { decision: await this.answerPetChoiceTap(input, intent.ref) };
       case 'pick': {
@@ -3642,17 +3697,15 @@ export class MinimalCatalogAgentService
     if (previous === null || !/[A-Z]{1,3}-\d/i.test(previous)) return null;
     // T13 (S14): when that message already showed the detail, the answer is
     // short and only what was asked (items or total).
-    const detail = orderDetailFollowUpReply(
+    const detail = orderDetailFollowUpAnswer(
       await this.readCustomerState(input.senderId),
       previous,
       ask,
     );
     if (detail === null) return null;
     traceLog(this.logger, 'minimal_catalog order_detail_follow_up answered');
-    const reply = applyCustomerStyle(
-      detail,
-      this.customerStyle(input.senderId, input.text),
-    );
+    const style = this.customerStyle(input.senderId, input.text);
+    const reply = applyCustomerStyle(detail.reply, style);
     this.recordTurn(
       input.senderId,
       [
@@ -3661,7 +3714,13 @@ export class MinimalCatalogAgentService
       ],
       [],
     );
-    return this.decision({ reply });
+    // T18 (S22c): an arrived backorder keeps its confirm buttons.
+    return detail.interactive === undefined
+      ? this.decision({ reply })
+      : this.decision({
+          reply,
+          interactive: styleInteractivePrompt(detail.interactive, style),
+        });
   }
 
   /**
@@ -3871,6 +3930,172 @@ export class MinimalCatalogAgentService
     );
   }
 
+  /**
+   * natural-language T18 (S22b): the reply right after the owed list's «¿Quiere
+   * pagar alguno? / ¿Quiere pagarlo? Le paso los datos para transferencia.»
+   * (recorded as `ordersPayOffer`) or after the which-one question:
+   *  - a reference («sí, el primero», «el de 178», a folio) to ONE order the
+   *    bot named → that order's payment (the T17 path; this chat's own order
+   *    → its transfer details);
+   *  - a plain yes, or a reference that fits several («el de 459» twice):
+   *    one payable order → its payment; several → «¿Cuál quiere pagar?»
+   *    with a button (or list row) per payable order, offer kept;
+   *  - a tapped `order_pay:<saleId>` → that order, only when it is one of
+   *    the customer's own open orders (live read by phone).
+   * Anything else (no offer, «no», another question, unreadable) → `null`.
+   */
+  private async answerOrdersPayOffer(input: {
+    senderId: string;
+    text: string;
+    inboundEvent?: unknown;
+    interactiveReplyId?: string;
+    inboundAt?: string;
+  }): Promise<MinimalCatalogAgentDecision | null> {
+    const payment = this.payment;
+    if (payment === undefined) return null;
+    const { senderId } = input;
+    const turns = this.sessionStore.read(senderId);
+    let chosen: OrderHistoryResponse | null = null;
+    let which: OrderHistoryResponse[] | null = null;
+    if (input.interactiveReplyId !== undefined) {
+      const tap = parseInteractiveReplyId(input.interactiveReplyId);
+      if (tap?.kind !== 'order_pay') return null;
+      const orders = (await this.readCustomerState(senderId)).orders;
+      chosen = orders?.find((order) => order.saleId === tap.reference) ?? null;
+      if (chosen === null) return null;
+    } else {
+      const offer = turns.at(-1)?.ordersPayOffer;
+      if (offer === undefined) return null;
+      const yes = classifyConfirmationReply(input.text) === 'accept';
+      const rest = withoutLeadingYes(input.text);
+      const refers = rest !== '' && mentionsOrderReference(rest);
+      if (!yes && !refers) return null;
+      const orders = (await this.readCustomerState(senderId)).orders;
+      if (orders === null) return null;
+      if (refers)
+        chosen = referencedOrder(rest, orders, recentAssistantTexts(turns, 3));
+      if (chosen === null) {
+        const payable = offer.saleIds.flatMap((saleId) => {
+          const order = orders.find((candidate) => candidate.saleId === saleId);
+          return order !== undefined && orderPayableNow(order) ? [order] : [];
+        });
+        if (payable.length === 0) return null;
+        if (payable.length === 1) chosen = payable[0];
+        else which = payable;
+      }
+    }
+    const style = this.customerStyle(senderId, input.text);
+    if (which !== null) {
+      traceLog(this.logger, 'minimal_catalog order_pay_offer which');
+      this.order?.dismiss(senderId);
+      const reply = applyCustomerStyle(orderPayWhichReply(which), style);
+      const interactive = orderPayPick(
+        which.map((order) => ({
+          saleId: order.saleId,
+          folio: order.folio ?? 'Pedido sin folio',
+          amount: money(owedCents(order)),
+        })),
+        ORDER_PAY_WHICH_PROMPT,
+      );
+      this.recordTurn(
+        senderId,
+        [
+          { role: 'user', content: input.text },
+          { role: 'assistant', content: reply },
+        ],
+        [],
+        undefined,
+        undefined,
+        { ordersPayOffer: { saleIds: which.map((order) => order.saleId) } },
+      );
+      return interactive === null
+        ? this.decision({ reply })
+        : this.decision({
+            reply,
+            interactive: styleInteractivePrompt(interactive, style),
+          });
+    }
+    if (chosen === null) return null;
+    let answer: MinimalPlacedOrderStatus;
+    try {
+      const placed = await payment.placedSale(senderId);
+      if (placed?.saleId === chosen.saleId) {
+        // This chat's own order: its transfer details (the customer said
+        // yes to «Le paso los datos para transferencia»).
+        const own = await this.sendPaymentDetails(input, chosen.saleId);
+        if (own !== null)
+          traceLog(this.logger, 'minimal_catalog order_pay_offer own_order');
+        return own;
+      }
+      answer = await this.orderPaymentAnswer(input, chosen, placed);
+    } catch (error) {
+      this.logger.warn(
+        `order pay offer failed: ${error instanceof Error ? error.name : 'unknown'}`,
+      );
+      return null;
+    }
+    traceLog(this.logger, 'minimal_catalog order_pay_offer answered');
+    this.order?.dismiss(senderId);
+    const reply = applyCustomerStyle(answer.reply, style);
+    this.recordTurn(
+      senderId,
+      [
+        { role: 'user', content: input.text },
+        { role: 'assistant', content: reply },
+      ],
+      [],
+    );
+    return this.decision({ reply });
+  }
+
+  /**
+   * natural-language T18 (S22a): «sí» right after the hours answer's «¿Le
+   * comparto la ubicación?» (recorded as `storeLocationOffer`) → the name,
+   * the address and the store pin from a fresh branch read. Anything else,
+   * or a failed read → `null` (the other routes and the model answer).
+   */
+  private async answerStoreLocationOffer(input: {
+    senderId: string;
+    text: string;
+  }): Promise<MinimalCatalogAgentDecision | null> {
+    const { senderId } = input;
+    if (this.sessionStore.read(senderId).at(-1)?.storeLocationOffer !== true)
+      return null;
+    if (classifyConfirmationReply(input.text) !== 'accept') return null;
+    const getBranch = this.chatbotApi.getBranch?.bind(this.chatbotApi);
+    if (getBranch === undefined) return null;
+    let branch: BranchInfo;
+    try {
+      branch = await getBranch();
+    } catch (error) {
+      this.logger.warn(
+        `store location offer: branch read failed: ${describeBranchReadError(error)}`,
+      );
+      return null;
+    }
+    if (branch.address === null && branch.location === null) return null;
+    traceLog(this.logger, 'minimal_catalog store_location_offer answered');
+    this.order?.dismiss(senderId);
+    const style = this.customerStyle(senderId, input.text);
+    const reply = applyCustomerStyle(
+      storeLocationReply(branch, storeLead(style)) ??
+        storeInfoReply(branch, style),
+      style,
+    );
+    this.recordTurn(
+      senderId,
+      [
+        { role: 'user', content: input.text },
+        { role: 'assistant', content: reply },
+      ],
+      [],
+    );
+    const location = storePin(branch);
+    return this.decision(
+      location === undefined ? { reply } : { reply, location },
+    );
+  }
+
   private async answerBackorderRequest(input: {
     senderId: string;
     text: string;
@@ -4036,6 +4261,8 @@ export class MinimalCatalogAgentService
         last?.paymentOffer !== undefined ||
         last?.catalogRestockOffer !== undefined ||
         last?.interactiveChoice !== undefined ||
+        last?.ordersPayOffer !== undefined ||
+        last?.storeLocationOffer !== undefined ||
         (last?.cartContext?.pending ?? null) !== null
       )
         return false;
@@ -5150,11 +5377,12 @@ export class MinimalCatalogAgentService
     // (`withStorePart`) and records the turn; no branch threads it by hand.
     // A turn that did not call getStoreInfo (or got store_info_deferred)
     // has none, so every reply is then byte-identical to before.
-    const storePart = this.storeReplyPart(
+    let storePart = this.storeReplyPart(
       storeInfoRun,
       style,
       styled,
       askTeamRun !== null && askTeamRun.value === null,
+      input.text,
     );
     const finish = (
       turn: RunReply,
@@ -5176,7 +5404,10 @@ export class MinimalCatalogAgentService
         [...currentIds],
         persistedCartContext(),
         persistedImages(),
-        turn.record,
+        // T18 (S22a): a «sí» to the hours answer's offer sends the pin.
+        mode === 'replace' && storePart?.locationOffer === true
+          ? { ...turn.record, storeLocationOffer: true }
+          : turn.record,
       );
       return decision;
     };
@@ -5290,8 +5521,9 @@ export class MinimalCatalogAgentService
     const stateReply = stateRun?.value ?? null;
     if (stateReply !== null) {
       // natural-language T2: the live status in the deterministic copy;
-      // model text never states an order status of its own.
-      return finish({ decision: { reply: styled(stateReply) } });
+      // model text never states an order status of its own. T18 (S22):
+      // with its confirm buttons and the pay offer a «sí» answers.
+      return finish(this.stateRunReply(stateReply, style));
     }
     // T4c-2b Q3: a statement naming a diminutive («mi perrito Brunito…»)
     // of a known, just-forgotten or (K3) archived pet asks before any write;
@@ -5710,17 +5942,62 @@ export class MinimalCatalogAgentService
         store: 'replace',
       });
     }
+    // natural-language T18 (S22a), sim: the model wrote the store hours or
+    // address from memory (the store was already in the history) instead
+    // of calling getStoreInfo: the server store answer goes instead, read
+    // now and shaped by what was asked. Never with an open appointment
+    // («¿a qué hora me atienden?» may mean it).
+    if (
+      storeInfoRun !== null &&
+      !storeInfoRun.attempted &&
+      storePart === null &&
+      appointmentContext === '' &&
+      asksStoreInfo(input.text) &&
+      statesStoreInfo(text)
+    ) {
+      storeInfoRun.attempted = true;
+      try {
+        const branch = await storeInfoRun.read();
+        if (branch.address === null && branch.hours === null)
+          storeInfoRun.unavailable = true;
+        else storeInfoRun.value = branch;
+      } catch (error) {
+        storeInfoRun.unavailable = true;
+        this.logger.warn(
+          `minimal_catalog model_stated_store read failed trace=${traceId}: ${describeBranchReadError(error)}`,
+        );
+      }
+      storePart = this.storeReplyPart(
+        storeInfoRun,
+        style,
+        styled,
+        askTeamRun !== null && askTeamRun.value === null,
+        input.text,
+      );
+      if (storePart !== null) {
+        traceLog(
+          this.logger,
+          `minimal_catalog model_stated_store replaced=server_copy trace=${traceId}`,
+        );
+        return finish({
+          decision: { reply: storePart.text },
+          store: 'replace',
+        });
+      }
+    }
     // natural-language T17 (S20), live sim: the model wrote an order status
     // with an amount of its own (an invented backorder price): the server
     // copy of that order (or the owed list) goes instead.
     const stated =
-      stateRun === null ? null : statedOrderCopy(stateRun.state, text);
+      stateRun === null
+        ? null
+        : statedOrderAnswer(stateRun.state, text, input.text);
     if (stated !== null) {
       traceLog(
         this.logger,
         `minimal_catalog model_stated_order replaced=server_copy trace=${traceId}`,
       );
-      return finish({ decision: { reply: styled(stated) } });
+      return finish(this.stateRunReply(stated, style));
     }
     // Same carry when the model wrote the offer itself (a stock check after
     // the search skips the rendered options): exactly one product presented
@@ -6082,6 +6359,31 @@ export class MinimalCatalogAgentService
   }
 
   /**
+   * natural-language T18 (S22): a getMyOrders answer (or the server copy
+   * that replaced a model status) as the run's reply: styled, with the
+   * confirm buttons of ONE arrived backorder (S22c) and the owed orders a
+   * «sí» to «¿Quiere pagar alguno?» answers (S22b).
+   */
+  private stateRunReply(
+    answer: MyOrdersAnswer,
+    style: CustomerStyle,
+  ): RunReply {
+    const reply = applyCustomerStyle(answer.reply, style);
+    return {
+      decision:
+        answer.interactive === undefined
+          ? { reply }
+          : {
+              reply,
+              interactive: styleInteractivePrompt(answer.interactive, style),
+            },
+      ...(answer.payOffer === undefined
+        ? {}
+        : { record: { ordersPayOffer: { saleIds: [...answer.payOffer] } } }),
+    };
+  }
+
+  /**
    * natural-language T2 (S1/S2): getMyOrders answers the customer's own
    * backorders, placed orders (payment and delivery) and open restock
    * requests from this run's live read, in the deterministic status copy.
@@ -6139,7 +6441,7 @@ export class MinimalCatalogAgentService
           }
           // T10 (S11): the server filters by the model's focus; a later
           // (more precise) call of the same run replaces the earlier one.
-          run.value = myOrdersReply(run.state, focus);
+          run.value = myOrdersAnswer(run.state, focus);
           traceLog(
             this.logger,
             `minimal_catalog tool getMyOrders focus=${
@@ -6155,7 +6457,7 @@ export class MinimalCatalogAgentService
           return {
             ok: true as const,
             presentedByApplication: true as const,
-            answer: run.value,
+            answer: run.value.reply,
           };
         },
       }),
@@ -6685,6 +6987,11 @@ export class MinimalCatalogAgentService
     return this.profiles?.nowMs() ?? Date.now();
   }
 
+  /** natural-language T18 (S22a): «hoy» of the store hours (same clock). */
+  private storeNow(): Date {
+    return new Date(this.profiles?.nowMs() ?? Date.now());
+  }
+
   /**
    * T3-fix E2: pause suggestions for `durationMs`. The service pauses
    * in-process first; a failed durable write is logged, never thrown, so
@@ -6988,12 +7295,36 @@ export class MinimalCatalogAgentService
     style: CustomerStyle,
     styled: (text: string) => string,
     offerTeam: boolean,
+    /** T18 (S22a): the customer's message (what was asked). */
+    customerText = '',
   ): StorePart | null {
     if (run === null) return null;
     if (run.value !== null) {
-      const location = storePin(run.value);
-      const text = styled(storeInfoReply(run.value, style));
-      return location === undefined ? { text } : { text, location };
+      const branch = run.value;
+      const location = storePin(branch);
+      const focus = storeInfoFocus(customerText);
+      // T18 (S22a): hours asked → hours first and the offer, no pin yet
+      // (as the whole reply; after another reply, the full block).
+      if (focus === 'hours') {
+        const hours = storeHoursReply(branch, this.storeNow());
+        if (hours !== null) {
+          const full = styled(storeInfoReply(branch, style));
+          const appended =
+            location === undefined ? { text: full } : { text: full, location };
+          return hours.offersLocation
+            ? { text: styled(hours.text), locationOffer: true, appended }
+            : { text: styled(hours.text), appended };
+        }
+      }
+      // T18 (S22a): location asked → the address (and the pin).
+      const text =
+        focus === 'location'
+          ? (storeLocationReply(branch, storeLead(style)) ??
+            storeInfoReply(branch, style))
+          : storeInfoReply(branch, style);
+      return location === undefined
+        ? { text: styled(text) }
+        : { text: styled(text), location };
     }
     return run.unavailable
       ? { text: storeInfoUnavailableLine(style, offerTeam) }
@@ -8574,6 +8905,12 @@ export class MinimalCatalogAgentService
         ...(interactive.catalogRestockOffer === undefined
           ? {}
           : { catalogRestockOffer: interactive.catalogRestockOffer }),
+        ...(interactive.ordersPayOffer === undefined
+          ? {}
+          : { ordersPayOffer: interactive.ordersPayOffer }),
+        ...(interactive.storeLocationOffer === undefined
+          ? {}
+          : { storeLocationOffer: interactive.storeLocationOffer }),
       },
     ]);
   }

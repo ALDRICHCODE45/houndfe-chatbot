@@ -432,11 +432,19 @@ describe('status from the chat (S8)', () => {
       }),
     ]);
     const turn = await w.say('¿ya llegó lo que aparté?');
+    // natural-language T18 (S22c): the arrival notice's question and buttons.
     expect(turn).toEqual({
       kind: 'reply',
-      reply: `¡Ya llegó su pedido *BO-000012*! Se lo tenemos apartado hasta el 21 de noviembre a las 9:00 a. m.${ITEM}`,
+      reply: `¡Ya llegó su pedido *BO-000012*! Se lo tenemos apartado hasta el 21 de noviembre a las 9:00 a. m.${ITEM}\n\n¿Lo confirmamos?`,
+      interactive: {
+        type: 'buttons',
+        buttons: [
+          { id: `backorder_confirm:${ID}`, title: 'Confirmar pedido' },
+          { id: `backorder_cancel:pick:${ID}`, title: 'Ya no lo quiero' },
+        ],
+        prompt: '¿Lo confirmamos?',
+      },
     });
-    expect((turn as { interactive?: unknown }).interactive).toBeUndefined();
   });
 
   it('RESERVED with a deadline already past does not state it', async () => {
@@ -446,9 +454,12 @@ describe('status from the chat (S8)', () => {
         reservedUntil: '2026-11-19T15:00:00.000Z',
       }),
     ]);
-    expect(replyOf(await w.say('¿ya llegó lo que aparté?'))).toBe(
+    const turn = await w.say('¿ya llegó lo que aparté?');
+    expect(replyOf(turn)).toBe(
       `¡Ya llegó su pedido *BO-000012*! Estamos confirmando con el equipo hasta cuándo se lo tenemos apartado.${ITEM}`,
     );
+    // T18 (S22c): an expired hold offers no confirm button.
+    expect((turn as { interactive?: unknown }).interactive).toBeUndefined();
   });
 
   it('PM times read «p. m.»', async () => {
@@ -459,7 +470,7 @@ describe('status from the chat (S8)', () => {
       }),
     ]);
     expect(replyOf(await w.say('¿ya llegó lo que aparté?'))).toBe(
-      `¡Ya llegó su pedido *BO-000012*! Se lo tenemos apartado hasta el 21 de noviembre a las 3:30 p. m.${ITEM}`,
+      `¡Ya llegó su pedido *BO-000012*! Se lo tenemos apartado hasta el 21 de noviembre a las 3:30 p. m.${ITEM}\n\n¿Lo confirmamos?`,
     );
   });
 

@@ -230,11 +230,11 @@ describe('S2 reorder: presenting the last order', () => {
   });
 
   it('T2-fix-2 K5: getStoreInfo in the same run → the offer, then the store block; buttons kept; the text sent without the buttons carries it', async () => {
-    // The fake backend's branch (EvalFakeApi default), usted.
+    // The fake backend's branch (EvalFakeApi default), usted. T18 (S22a):
+    // «¿dónde están?» → the address (no hours line).
     const store =
       'Nos encuentra en *Tienda de mascotas HoundFe — Sucursal Centro*\n' +
-      'Av. Insurgentes Sur 1000, Del Valle, Benito Juárez, Ciudad de México, 03100\n' +
-      '*Horario:* Lunes a sábado: 09:00–19:00. Domingo: 10:00–14:00.';
+      'Av. Insurgentes Sur 1000, Del Valle, Benito Juárez, Ciudad de México, 03100';
     const text = 'Quiero lo mismo de la vez pasada, ¿y dónde están?';
     const base = await harness().turn(text, REORDER);
     const decision = await harness().turn(text, [

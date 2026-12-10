@@ -34,6 +34,9 @@ const HOURS = 'Lunes a sábado: 09:00–19:00. Domingo: 10:00–14:00.';
 const NAME = 'Tienda de mascotas HoundFe — Sucursal Centro';
 const STORE_USTED = `Nos encuentra en *${NAME}*\n${ADDRESS}\n*Horario:* ${HOURS}`;
 const STORE_TU = `Nos encuentras en *${NAME}*\n${ADDRESS}\n*Horario:* ${HOURS}`;
+/** natural-language T18 (S22a): «¿dónde están?» → the address (no hours). */
+const LOCATION_USTED = `Nos encuentra en *${NAME}*\n${ADDRESS}`;
+const LOCATION_TU = `Nos encuentras en *${NAME}*\n${ADDRESS}`;
 const PIN = {
   latitude: 19.3907,
   longitude: -99.1716,
@@ -308,10 +311,20 @@ describe('T2: store location and hours (getStoreInfo)', () => {
     expect(decision.reply).not.toContain('Horario');
   });
 
-  it('H2: address null → name and hours (the pin without an address label)', async () => {
+  it('H2/T18 (S22a): address null, hours asked → the hours and the offer (the pin waits for a «sí»)', async () => {
     const decision = await world({
       branch: { ...BRANCH, address: null },
     }).turn('¿A qué hora abren?', asksStore());
+    expect(decision.reply).toBe(
+      `*Horario:* ${HOURS}\n\nEstamos en *${NAME}*. ¿Le comparto la ubicación?`,
+    );
+    expect(decision).not.toHaveProperty('location');
+  });
+
+  it('H2: address null, both asked → name and hours (the pin without an address label)', async () => {
+    const decision = await world({
+      branch: { ...BRANCH, address: null },
+    }).turn('¿Dónde están y a qué hora abren?', asksStore());
     expect(decision.reply).toBe(
       `Nos encuentra en *${NAME}*\n*Horario:* ${HOURS}`,
     );
@@ -360,7 +373,8 @@ describe('T2: store location and hours (getStoreInfo)', () => {
       { ok: false, error: 'store_info_settled' },
     ]);
     expect(w.getBranch).toHaveBeenCalledTimes(1);
-    expect(decision.reply).toBe(STORE_USTED);
+    // T18 (S22a): a location question → the address (no hours line).
+    expect(decision.reply).toBe(LOCATION_USTED);
   });
 
   it('a turn that never asks keeps the model reply and carries no pin', async () => {
@@ -389,7 +403,8 @@ describe('T2: store location and hours (getStoreInfo)', () => {
         [search('arena para gato'), call('getStoreInfo'), say('Sí tenemos.')],
       ]);
       expect(base.reply).toContain('Arena');
-      expect(decision.reply).toBe(`${base.reply}\n\n${STORE_USTED}`);
+      // T18 (S22a): «dónde están» → the address (no hours line).
+      expect(decision.reply).toBe(`${base.reply}\n\n${LOCATION_USTED}`);
       expect(decision.location).toEqual(PIN);
       expect(decision.media).toEqual(base.media);
       expect(w.lastRecorded()).toBe(decision.reply);
@@ -414,7 +429,8 @@ describe('T2: store location and hours (getStoreInfo)', () => {
         [search('arena sílice'), add(SILICE), call('getStoreInfo'), say()],
       ]);
       expect(base.interactive).toBeDefined();
-      expect(decision.reply).toBe(`${base.reply}\n\n${STORE_TU}`);
+      // T18 (S22a): «dónde están» → the address (no hours line).
+      expect(decision.reply).toBe(`${base.reply}\n\n${LOCATION_TU}`);
       expect(decision.interactive).toEqual(base.interactive);
       expect(decision.media).toEqual(base.media);
       expect(decision.location).toEqual(PIN);
@@ -438,7 +454,8 @@ describe('T2: store location and hours (getStoreInfo)', () => {
       ];
       const base = await world({ team: true }).turn(text, runs(false));
       const decision = await world({ team: true }).turn(text, runs(true));
-      expect(decision.reply).toBe(`${base.reply}\n\n${STORE_USTED}`);
+      // T18 (S22a): «dónde están» → the address (no hours line).
+      expect(decision.reply).toBe(`${base.reply}\n\n${LOCATION_USTED}`);
       expect(decision.location).toEqual(PIN);
     });
 

@@ -78,6 +78,18 @@ export type MinimalCatalogTurn = {
    */
   paymentOffer?: { saleId: string; yes?: 'in_store' };
   /**
+   * natural-language T18 (S22b): THIS turn ended with «¿Quiere pagar
+   * alguno? / ¿Quiere pagarlo? Le paso los datos para transferencia.» (or
+   * the which-one question that follows it): the orders that could be paid
+   * then, in list order. Never inherited, so only the next message answers.
+   */
+  ordersPayOffer?: { saleIds: string[] };
+  /**
+   * natural-language T18 (S22a): THIS turn's hours answer ended with «¿Le
+   * comparto la ubicación?» (never inherited).
+   */
+  storeLocationOffer?: true;
+  /**
    * S13d: the ONE agotado product THIS turn's options message offered to ask
    * the team about (never inherited, so only the reply right after it can
    * accept it). Absent in turns stored before S13.

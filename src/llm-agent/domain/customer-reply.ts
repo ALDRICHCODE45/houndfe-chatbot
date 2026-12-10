@@ -117,6 +117,9 @@ const BACKORDER_WAIT = 'backorder_wait';
 const PET_PICK = 'pet_pick';
 // natural-language T1 S4(a): the forget-data confirmation (`yes` / `no`).
 const FORGET_DATA = 'forget_data';
+// natural-language T18 (S22b): which owed order to pay; the tail is the
+// SALE id (re-checked against the customer's own open orders).
+const ORDER_PAY = 'order_pay';
 /** `backend:<id>`, `local:<id>`, `other` («Otra mascota» / «Es otra
  *  mascota») or `forgotten` (T4c-2b: a just-forgotten pet). T6b: `legacy`
  *  (the removed single profile pet) still parses, so a tap on an older
@@ -281,7 +284,13 @@ export type InteractiveReplyIntent =
    * natural-language T1 S4(a): «Sí, borrar» / «No» under the forget-data
    * confirmation; answered only while that confirmation is pending.
    */
-  | { kind: 'forget_data'; action: 'yes' | 'no' };
+  | { kind: 'forget_data'; action: 'yes' | 'no' }
+  /**
+   * natural-language T18 (S22b): the order picked after «¿Cuál quiere
+   * pagar?»; the reference is the SALE id, re-checked against the
+   * customer's own open orders (order history read by phone).
+   */
+  | { kind: 'order_pay'; reference: string };
 
 /** Parse a reply id the bot issued; anything else (unknown, forged) is `null`. */
 export function parseInteractiveReplyId(
@@ -365,6 +374,10 @@ export function parseInteractiveReplyId(
         ? null
         : { kind: 'payment_method', method, reference: tail.slice(split + 1) };
     }
+    case ORDER_PAY:
+      return tail !== null && BACKORDER_REFERENCE.test(tail)
+        ? { kind: 'order_pay', reference: tail }
+        : null;
     case FORGET_DATA:
       return tail === 'yes' || tail === 'no'
         ? { kind: 'forget_data', action: tail }
@@ -612,6 +625,41 @@ export function backorderCancelPick(
       title: fitInteractiveText(option.folio, INTERACTIVE_LIMITS.rowTitle),
       description: fitInteractiveText(
         option.description,
+        INTERACTIVE_LIMITS.rowDescription,
+      ),
+    })),
+    prompt,
+  };
+}
+
+/**
+ * natural-language T18 (S22b): which owed order to pay. Up to three are
+ * reply buttons titled by folio; four to ten are a list (folio, then the
+ * amount as the row description). `null` below two.
+ */
+export function orderPayPick(
+  options: ReadonlyArray<{ saleId: string; folio: string; amount: string }>,
+  prompt: string,
+): CustomerReplyInteractive | null {
+  if (options.length < 2) return null;
+  const usable = options.slice(0, INTERACTIVE_LIMITS.rows);
+  if (usable.length <= INTERACTIVE_LIMITS.buttons)
+    return {
+      type: 'buttons',
+      buttons: usable.map((option) => ({
+        id: `${ORDER_PAY}:${option.saleId}`,
+        title: fitInteractiveText(option.folio, INTERACTIVE_LIMITS.buttonTitle),
+      })),
+      prompt,
+    };
+  return {
+    type: 'list',
+    buttonText: 'Ver pedidos',
+    rows: usable.map((option) => ({
+      id: `${ORDER_PAY}:${option.saleId}`,
+      title: fitInteractiveText(option.folio, INTERACTIVE_LIMITS.rowTitle),
+      description: fitInteractiveText(
+        option.amount,
         INTERACTIVE_LIMITS.rowDescription,
       ),
     })),
