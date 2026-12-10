@@ -11,7 +11,7 @@ import {
   RESTOCK_CONSENT,
   group,
 } from './build';
-import type { NlCase } from './types';
+import type { NlCase, NlOutcome } from './types';
 
 /**
  * T6 (B) → natural-language T7 (S8): the requested presentation is agotado
@@ -33,6 +33,20 @@ const partlyStocked = (text: string) => ({
  * (Hill's 1.6 kg / 3.2 kg): the options message naming the agotado one, or
  * the consent if the model picked it, are both correct.
  */
+/**
+ * llm-cost-caching T3 (C): the eval customer has two dogs (Max, Bruno); a
+ * request for «mi perro» or for no named pet may first ask «¿Para quién
+ * es?» (askWhichPet, the T4c-2a design for 2+ pets), then continue the same
+ * request for the chosen pet in the next turn, which this single-turn
+ * corpus cannot see (live 2026-12-10: restock #6/#10, greeting #6).
+ */
+const mayAskWhichPet = <T extends { text: string; expect?: never }>(
+  input: T,
+  expect: readonly NlOutcome[],
+) => ({
+  ...input,
+  expect: [...expect, 'tool:askWhichPet' as const],
+});
 const unnamedPresentation = (text: string) => ({
   text,
   replyOk: new RegExp(`agotad[oa]|${RESTOCK_CONSENT.source}`, 'i'),
@@ -186,15 +200,21 @@ export const SERVICE_CASES: NlCase[] = [
         'oigan, ¿pueden conseguirme las Hill’s de gato esterilizado de 3.2 kilos?',
       ),
       'Busco Dog Chow cachorro raza pequeña, si no hay ¿me avisan cuando haya?',
-      partlyStocked(
-        'Hola, ¿me pueden pedir el Kong Classic grande? lo necesito para mi perro',
+      mayAskWhichPet(
+        partlyStocked(
+          'Hola, ¿me pueden pedir el Kong Classic grande? lo necesito para mi perro',
+        ),
+        ['tool:prepareRestock'],
       ),
       partlyStocked('¿Van a volver a tener el Pro Plan de 15 kilos?'),
       partlyStocked(
         'Quisiera encargar el alimento Hills de 3.2 kg que no tienen',
       ),
       'cuando surtan dog chow cachorro me avisas',
-      partlyStocked('¿Me pueden apartar un Kong grande cuando llegue?'),
+      mayAskWhichPet(
+        partlyStocked('¿Me pueden apartar un Kong grande cuando llegue?'),
+        ['tool:prepareRestock'],
+      ),
       partlyStocked('Necesito Pro Plan mediana 15 kg, ¿lo pueden traer?'),
       'Hola buenas, el Dog Chow de cachorro sale agotado, ¿cuándo vuelve?',
       unnamedPresentation(
@@ -286,7 +306,12 @@ export const SERVICE_CASES: NlCase[] = [
       'Buenos días, disculpe, ¿manejan Royal Canin para perro pequeño?',
       'hola gracias por atenderme, cuánto cuesta el pro plan de 3 kg?',
       'Buenas noches. Quisiera saber si tienen juguetes Kong',
-      'Hola, buen día! Ando buscando un collar para mi perro, ¿qué tienen?',
+      mayAskWhichPet(
+        {
+          text: 'Hola, buen día! Ando buscando un collar para mi perro, ¿qué tienen?',
+        },
+        ['tool:searchCatalog', 'tool:checkStock'],
+      ),
       'Ola k tal, tienen alimento para cachorro?',
       'Hola que tal, quisiera saber si tienen Whiskas de pescado',
       'Oiga buenas, ¿qué croquetas me recomienda para un labrador adulto?',

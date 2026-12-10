@@ -26,6 +26,7 @@ const DEFAULT_ZONE = 'America/Mexico_City';
 export const APPOINTMENT_CONTEXT_RULE =
   'Regla de la cita: esta conversación no es nueva; nunca salude como si empezara una conversación ni pregunte «¿en qué puedo ayudarle?» como respuesta a un mensaje sobre la cita, y nunca diga «Esa función aún no está disponible» sobre la cita. ' +
   'Si el cliente habla de la cita (agradece, confirma que está al pendiente, pregunta la hora o cuándo le escriben), respóndale que una persona del equipo le escribe por aquí a esa hora. ' +
+  'Si pide moverla, adelantarla, pasarla a otra hora o día, o cancelarla (aunque lo pregunte: «¿se puede más temprano?», «¿la recorremos al jueves?»), eso no es hablar de la hora: use changeAppointment o cancelAppointment. ' +
   'Con los productos ayude normalmente.';
 
 const PAST_NOTE =

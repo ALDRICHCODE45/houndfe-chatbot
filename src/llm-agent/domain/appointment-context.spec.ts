@@ -34,6 +34,17 @@ describe('appointmentContext (S15b)', () => {
     expect(APPOINTMENT_CONTEXT_RULE).toMatch(/productos/);
   });
 
+  // llm-cost-caching T3 (S3): live eval 2026-12-10 (gpt-4.1-mini) answered
+  // «¿me la pueden pasar más tarde?» with the appointment time instead of
+  // offering the free slots: a request to move it is not «talking about it».
+  it('a request to move the appointment (even as a question) goes to the change / cancel action, not the time answer', () => {
+    expect(APPOINTMENT_CONTEXT_RULE).toMatch(
+      /mover(la)?, adelantarla.*(aunque lo pregunte|en pregunta)/i,
+    );
+    expect(APPOINTMENT_CONTEXT_RULE).toContain('changeAppointment');
+    expect(APPOINTMENT_CONTEXT_RULE).toContain('cancelAppointment');
+  });
+
   it('within 3 h after the time: the line plus the in-a-moment note', () => {
     const now = new Date('2026-12-08T16:00:00.000Z');
     const context = appointmentContext(appointment, now);

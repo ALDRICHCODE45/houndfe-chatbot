@@ -10,6 +10,7 @@
  * phrasings of the real request keep working. A blocked call never consumes
  * the one action of the turn: the model answers (or picks the right tool).
  */
+import { petSpeciesWord } from '../../customer-profile/domain/pet-facts';
 import { customerOwnText } from './customer-style';
 
 /** Lower case, no accents, letters / digits / single spaces only. */
@@ -49,6 +50,31 @@ export function isCompletedPaymentReport(text: unknown): boolean {
   return PAYMENT_DONE.some((pattern) => pattern.test(own));
 }
 
+/** llm-cost-caching T3: what the customer paid with or sent as proof. */
+const PAYMENT_NOUN =
+  /\b(?:pago|pagos|comprobante|comprobantes|transferencia|deposito|abono|recibo|captura)\b/;
+/** T3: whether it arrived, was seen, reviewed, registered or confirmed. */
+const PAYMENT_STATE_VERB =
+  /\b(?:llego|llegaron|recibieron|recibio|recibido|vieron|vio|revisaron|reviso|revisado|revision|registr\w*|confirm(?:an|aron|o|ado|ada|en)|reflej\w*|aparece|aparecio|cayo|validaron|valido|checaron|checo)\b/;
+/** T3: a future or announced payment («mañana le confirmo el pago»). */
+const PAYMENT_LATER =
+  /\b(?:voy a|vamos a|manana|al rato|ahorita|en la tarde|en la noche|luego|despues|le confirmo|te confirmo|les confirmo)\b/;
+
+/**
+ * llm-cost-caching T3 (S3): a question about the state of a payment the
+ * customer made («¿ya les llegó mi pago?», «ya vieron mi comprobante?»,
+ * «¿cómo va la revisión de mi pago?», «¿quedó registrado mi pago?»).
+ * reportPayment answers it from the real state (in review, paid, or the
+ * receipt request); future intent and how-to-pay questions are not.
+ */
+export function isPaymentStatusQuestion(text: unknown): boolean {
+  if (typeof text !== 'string') return false;
+  const own = fold(text);
+  if (PAYMENT_NOT_DONE.test(own) || PAYMENT_LATER.test(own)) return false;
+  if (!PAYMENT_NOUN.test(own) || !PAYMENT_STATE_VERB.test(own)) return false;
+  return customerOwnText(text).includes('?') || /\bya\b/.test(own);
+}
+
 // ---------------------------------------------------------- choosePayInStore
 
 /**
@@ -79,6 +105,23 @@ export function isPayInStoreChoice(text: unknown): boolean {
     OTHER_METHOD.test(own) ||
     CANNOT_GO.test(own)
   );
+}
+
+/** T3: the message asks (rather than tells) about the method. */
+const ASKS = /^(?:\w+\s+){0,2}(?:puedo|podria|se puede|como|cual|acepta\w*)\b/;
+
+/**
+ * llm-cost-caching T3 (S3): the customer TELLS another method as the way to
+ * pay («mejor lo pago por transferencia y paso por él»): choosePayInStore is
+ * refused so the model gives the transfer details, instead of the policy
+ * asking again how to pay. A question («¿puedo pagar con transferencia y
+ * recoger?») keeps the policy answer.
+ */
+export function picksTransferInstead(text: unknown): boolean {
+  if (typeof text !== 'string') return false;
+  const own = fold(text);
+  if (!OTHER_METHOD.test(own) || CANNOT_GO.test(own)) return false;
+  return !customerOwnText(text).includes('?') && !ASKS.test(own);
 }
 
 /** T9: the customer names paying (or a way to pay at the counter). */
@@ -231,12 +274,53 @@ export function folioSaidByCustomer(
 const DELIVERY_DATA =
   /\b(?:datos|informacion|info)\s+de\s+(?:entrega|envio|domicilio)\b|\bdireccion\w*\b|\bdomicilio\w*\b/;
 
+/** T9 (S10d): the message is about the delivery data / address. */
+export function isDeliveryDataChange(text: unknown): boolean {
+  return typeof text === 'string' && DELIVERY_DATA.test(fold(text));
+}
+
+/** llm-cost-caching T3 (S3): something else is cancelled / deleted. */
+const NOT_CUSTOMER_DATA =
+  /\b(?:factura|facturas|ticket|tickets|mensaje|mensajes|carrito|cita|pedido|pedidos|apartado|envio|compra)\b/;
+/** T3: words that name the customer's data or record. */
+const CUSTOMER_DATA =
+  /\b(?:datos?|informacion|info|sistema|registro|historial|perfil|de mi|darme de baja)\b/;
+
 /**
  * True when forgetMyData may ask its confirmation for this message; false
  * when it is about the delivery data / address (the model updates the
- * address instead).
+ * address instead) or (T3) names another thing and no customer data.
  */
 export function isForgetMyDataAsk(text: unknown): boolean {
   if (typeof text !== 'string') return false;
-  return !DELIVERY_DATA.test(fold(text));
+  const own = fold(text);
+  if (DELIVERY_DATA.test(own)) return false;
+  // T3: «Anulen la factura» / «borra el último mensaje» name another
+  // thing and no data of the customer: not a forget request.
+  return !(NOT_CUSTOMER_DATA.test(own) && !CUSTOMER_DATA.test(own));
+}
+
+// --------------------------------------------------------------- askWhichPet
+
+/**
+ * llm-cost-caching T3 (S3): the message names a species («mi gata») and none
+ * of the customer's known pets is of a species it names (two dogs): it is
+ * about another animal, so «¿Para quién es?» with the dogs' buttons does not
+ * fit; the model searches directly. False when a known pet's species is
+ * unknown (it could be that one) or no species is named.
+ */
+export function namesOnlyAnotherSpecies(
+  text: unknown,
+  petSpecies: ReadonlyArray<string | undefined>,
+): boolean {
+  if (typeof text !== 'string' || petSpecies.length === 0) return false;
+  if (petSpecies.some((species) => species === undefined)) return false;
+  const named = new Set(
+    fold(text)
+      .split(' ')
+      .map((word) => petSpeciesWord(word))
+      .filter((species) => species !== undefined),
+  );
+  if (named.size === 0) return false;
+  return [...named].every((species) => !petSpecies.includes(species));
 }

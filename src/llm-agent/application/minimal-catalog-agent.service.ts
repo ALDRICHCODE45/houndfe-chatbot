@@ -229,10 +229,14 @@ import {
   isBackorderCancelAsk,
   isBackorderConfirmAsk,
   isCompletedPaymentReport,
+  isDeliveryDataChange,
   isForgetMyDataAsk,
+  isPaymentStatusQuestion,
   isPayInStoreChoice,
   keepsBackorder,
+  namesOnlyAnotherSpecies,
   paysInStoreInWords,
+  picksTransferInstead,
 } from '../domain/action-guards';
 import { isBackorderConfirmWish } from '../domain/backorder-confirm';
 import { backorderFolioIn } from '../domain/backorder-requests';
@@ -776,6 +780,16 @@ const imitatedDeliveryCheck = (text: string): 'confirm' | 'missing' | null =>
       : null;
 
 const toolError = (kind: string) => ({ ok: false as const, error: kind });
+
+/**
+ * llm-cost-caching T3 (S3): sent with every guard refusal of an action tool
+ * (nothing was done): the model answers the customer's message itself.
+ */
+const REFUSED_ACTION_INSTRUCTION =
+  'No es la acción que pidió el cliente y no se hizo nada. Responda su ' +
+  'mensaje con lo que sabe o con otra herramienta que sí aplique; nunca ' +
+  'diga que la función no está disponible («esa función aún no está ' +
+  'disponible»).';
 
 /**
  * llm-cost-caching S2(2): the tool objects declared as unavailable this turn
@@ -5811,7 +5825,16 @@ export class MinimalCatalogAgentService
         traceId,
         restockRun,
         expirationReply,
-        input,
+        // llm-cost-caching T3 (S3): an open backorder (the pickup guard).
+        {
+          ...input,
+          openBackorder:
+            stateRun?.state.backorders?.some(
+              (backorder) =>
+                backorder.status === 'WAITING' ||
+                backorder.status === 'RESERVED',
+            ) === true,
+        },
         cartReply,
         cartConversation,
         checkoutRun,
@@ -7275,7 +7298,13 @@ export class MinimalCatalogAgentService
         this.logger,
         `minimal_catalog tool ${name} result=guarded code=${code} trace=${traceId}`,
       );
-      return { ...toolError(code), guarded: true as const };
+      return {
+        ...toolError(code),
+        guarded: true as const,
+        // llm-cost-caching T3 (S3): after a refusal the model answered
+        // «esa función aún no está disponible» (live eval 2026-12-10).
+        instruction: REFUSED_ACTION_INSTRUCTION,
+      };
     };
     const act = async (
       name: string,
@@ -7594,18 +7623,32 @@ export class MinimalCatalogAgentService
       tools.choosePayInStore = tool({
         ...CHOOSE_PAY_IN_STORE_TOOL,
         execute: () =>
-          act('choosePayInStore', async () => {
-            // T6: a question about paying in store, another method or «no
-            // puedo pasar» answers the policy with the payment buttons; only
-            // a choice sets the hold (an effect with no confirmation).
-            if (!isPayInStoreChoice(input.text))
-              return (
-                (await this.payInStorePolicy(input, placed.saleId)) ??
-                'answer_the_question_pay_in_store_not_chosen'
-              );
-            const decision = await this.sendPayInStore(input, placed.saleId);
-            return decision ?? 'pay_in_store_not_offered';
-          }),
+          // llm-cost-caching T3 (S3): «mejor lo pago por transferencia y
+          // paso por él» chose the transfer: refused (the action is not
+          // consumed) so getPaymentDetails gives the details, instead of the
+          // policy asking again how to pay.
+          picksTransferInstead(input.text)
+            ? Promise.resolve(
+                refused(
+                  'choosePayInStore',
+                  'customer_pays_by_transfer_call_getPaymentDetails',
+                ),
+              )
+            : act('choosePayInStore', async () => {
+                // T6: a question about paying in store, another method or «no
+                // puedo pasar» answers the policy with the payment buttons; only
+                // a choice sets the hold (an effect with no confirmation).
+                if (!isPayInStoreChoice(input.text))
+                  return (
+                    (await this.payInStorePolicy(input, placed.saleId)) ??
+                    'answer_the_question_pay_in_store_not_chosen'
+                  );
+                const decision = await this.sendPayInStore(
+                  input,
+                  placed.saleId,
+                );
+                return decision ?? 'pay_in_store_not_offered';
+              }),
       });
     }
     if (payment !== undefined)
@@ -7620,7 +7663,12 @@ export class MinimalCatalogAgentService
           inputSchema: z.strictObject({}),
           execute: () =>
             // T6: «voy a pagar mañana» / «pago allá» is not a payment made.
-            !isCompletedPaymentReport(input.text)
+            // llm-cost-caching T3 (S3): «¿ya les llegó mi pago?» asks the
+            // real state, which this tool answers (in review, paid, or the
+            // receipt request); refusing it made the model deny a receipt
+            // in review.
+            !isCompletedPaymentReport(input.text) &&
+            !isPaymentStatusQuestion(input.text)
               ? Promise.resolve(
                   refused('reportPayment', 'payment_not_made_yet_answer_it'),
                 )
@@ -7649,7 +7697,9 @@ export class MinimalCatalogAgentService
             ? Promise.resolve(
                 refused(
                   'forgetMyData',
-                  'delivery_address_change_use_updateCheckoutDetails',
+                  isDeliveryDataChange(input.text)
+                    ? 'delivery_address_change_use_updateCheckoutDetails'
+                    : 'not_a_request_to_forget_the_customer_data',
                 ),
               )
             : act('forgetMyData', () =>
@@ -8379,11 +8429,26 @@ export class MinimalCatalogAgentService
         description: ASK_WHICH_PET_DESCRIPTION,
         inputSchema: z.strictObject({}),
         execute: (): Promise<
-          | { ok: false; error: string }
+          | { ok: false; error: string; instruction?: string }
           | { ok: true; presentedByApplication: true }
         > => {
           if (run.attempted || memoryRun.value !== null)
             return Promise.resolve(toolError('pet_choice_settled'));
+          // llm-cost-caching T3 (S3): «mi gata…» with two dogs is about
+          // another animal: no «¿Para quién es?» with the dogs' buttons.
+          if (
+            namesOnlyAnotherSpecies(
+              input.text,
+              pets.knownPets(input.senderId).map((pet) => pet.species),
+            )
+          )
+            return Promise.resolve({
+              ...toolError('request_names_another_species_search_directly'),
+              instruction:
+                'Lo que pide es para otra mascota (otra especie): busque ' +
+                'directo con searchCatalog con esa especie; no pregunte para ' +
+                'quién es ni el nombre de la mascota.',
+            });
           run.attempted = true;
           const known = pets.knownPets(input.senderId);
           // J4: one error code per reason.
@@ -10192,7 +10257,13 @@ export class MinimalCatalogAgentService
     traceId: string,
     restockRun: RestockRun | null,
     expirationReply: ExpirationReply | null,
-    context: { senderId: string; text: string; inboundEvent?: unknown },
+    context: {
+      senderId: string;
+      text: string;
+      inboundEvent?: unknown;
+      /** llm-cost-caching T3: the customer has a WAITING/RESERVED backorder. */
+      openBackorder?: boolean;
+    },
     cartReply: CartReply,
     cartConversation: MinimalCartConversation | null,
     checkoutRun: CheckoutRun | null = null,
@@ -11542,6 +11613,25 @@ export class MinimalCatalogAgentService
                         return toolError(
                           'order_already_placed_answer_about_that_order',
                         );
+                      }
+                      // llm-cost-caching T3 (S3): «¿me pueden cancelar el
+                      // envío y mejor lo recojo?» with an open backorder and
+                      // nothing in the cart is about the backorder: never
+                      // «Su carrito está vacío» (nothing recorded; the model
+                      // answers about it).
+                      if (
+                        context.openBackorder === true &&
+                        (await this.cartIsEmpty(context.senderId))
+                      ) {
+                        trace(
+                          'tool chooseStorePickup result=guarded code=backorder_without_cart',
+                        );
+                        return {
+                          ...toolError(
+                            'no_cart_the_customer_means_the_backorder_answer_about_it',
+                          ),
+                          guarded: true as const,
+                        };
                       }
                       checkoutRun.attempted = true;
                       try {

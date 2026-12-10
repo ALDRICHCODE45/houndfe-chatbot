@@ -286,6 +286,24 @@ describe('T4c-2a which-pet question (S3, S12, S13)', () => {
     });
   });
 
+  // llm-cost-caching T3 (S3): live eval 2026-12-10, greeting_question #11.
+  it('a request that names only a species none of the pets has (two dogs, «mi gata») is not asked «¿Para quién es?»', async () => {
+    const w = world({ current: customer([pet({}), max()]) });
+    const h = w.boot();
+    const decision = await h.turn(
+      'Buenas tardes, mi gata está esterilizada, ¿qué alimento tienen para ella?',
+      ask(),
+    );
+    expect(decision.reply).not.toBe('¿Para quién es?');
+    expect(h.toolOutputs('askWhichPet')).toEqual([
+      expect.objectContaining({
+        ok: false,
+        error: expect.stringContaining('another_species') as unknown,
+      }),
+    ]);
+    await expect(w.gateStore.get(SENDER, 'pet_choice')).resolves.toBeNull();
+  });
+
   it('P2: the multi-pet prompt tells the model to call askWhichPet', async () => {
     const w = world({ current: customer([pet({}), max()]) });
     const h = w.boot();

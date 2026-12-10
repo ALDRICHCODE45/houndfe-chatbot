@@ -33,8 +33,10 @@ export const TALK_TO_HUMAN_RULE =
   'borrar sus datos.';
 
 export const CHANGE_APPOINTMENT_RULE =
-  ' changeAppointment: si quiere mover su cita o llamada a otro día u hora; ' +
-  'la aplicación le muestra los horarios libres.';
+  ' changeAppointment: si quiere mover su cita o llamada a otro día u hora, ' +
+  'adelantarla o atrasarla, también si lo pregunta o lo propone («¿se puede ' +
+  'más temprano?», «¿me escriben mejor en la noche?», «¿y si lo dejamos ' +
+  'para el lunes?»); la aplicación le muestra los horarios libres.';
 
 export const CANCEL_APPOINTMENT_RULE =
   ' cancelAppointment: si ya no necesita su cita o llamada; la aplicación le ' +
@@ -42,12 +44,16 @@ export const CANCEL_APPOINTMENT_RULE =
 
 export const PAY_IN_STORE_RULE =
   ' choosePayInStore: si elige pagar su pedido al recogerlo en la tienda ' +
-  '(efectivo, en caja, en la sucursal; «pago allá»). No para una pregunta ' +
-  'sobre pagar en tienda («¿cuánto tiempo me lo guardan?»), si paga por ' +
-  'transferencia o si no puede pasar: respóndale.';
+  '(efectivo, en caja, en la sucursal; «pago allá»). Para una pregunta ' +
+  'sobre pagar en tienda («¿cuánto tiempo me lo guardan?», «¿puedo pagar ' +
+  'allá?») también llámela: la aplicación explica cómo funciona y le ' +
+  'pregunta cómo pagar, sin apartarlo. Si paga por transferencia use ' +
+  'getPaymentDetails; si no puede pasar, respóndale.';
 
 export const REPORT_PAYMENT_RULE =
-  ' reportPayment: si dice que ya pagó, ya transfirió o ya depositó; la ' +
+  ' reportPayment: si dice que ya pagó, ya transfirió o ya depositó, o ' +
+  'pregunta si ya les llegó, ya revisaron o ya quedó registrado su pago o ' +
+  'su comprobante; la ' +
   'aplicación le dice si su comprobante está en revisión o le pide la foto ' +
   'del comprobante. Nunca si va a pagar después («voy a pagar mañana», «en ' +
   'la tarde te transfiero»).';

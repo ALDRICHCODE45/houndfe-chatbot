@@ -5,9 +5,12 @@ import {
   isBackorderConfirmAsk,
   isCompletedPaymentReport,
   isForgetMyDataAsk,
+  isPaymentStatusQuestion,
   isPayInStoreChoice,
   keepsBackorder,
+  namesOnlyAnotherSpecies,
   paysInStoreInWords,
+  picksTransferInstead,
 } from './action-guards';
 
 /**
@@ -47,6 +50,98 @@ describe('isCompletedPaymentReport', () => {
     'no he podido pagar, el banco no me deja transferir',
   ])('%j is not a completed payment', (text) => {
     expect(isCompletedPaymentReport(text)).toBe(false);
+  });
+});
+
+/**
+ * llm-cost-caching T3 (S3): a question about whether a payment already
+ * arrived / was registered / is being reviewed is answered by reportPayment
+ * from the real state (in review, paid, or the receipt request); refusing it
+ * with «payment not made yet» led the model to deny a receipt in review
+ * (live eval 2026-12-10, order.paid_question #2/#5/#12).
+ */
+describe('isPaymentStatusQuestion', () => {
+  it.each([
+    'Oiga, ¿ya les llegó mi pago?',
+    'ya vieron mi comprobante?',
+    '¿Cómo va la revisión de mi pago?',
+    '¿Quedó registrado mi pago?',
+    '¿Me confirman si ya recibieron el pago de mi pedido?',
+    '¿Ya aparece mi pago?',
+    'buenas, ya les cayó el depósito?',
+    'ya se reflejó mi transferencia?',
+  ])('%j asks the state of a payment', (text) => {
+    expect(isPaymentStatusQuestion(text)).toBe(true);
+  });
+
+  it.each([
+    'voy a pagar mañana',
+    'En la tarde te transfiero',
+    'mañana le confirmo el pago',
+    '¿Cuál es la CLABE para pagar?',
+    '¿Qué formas de pago aceptan?',
+    '¿Puedo pagar con transferencia y recoger en tienda?',
+    '¿cómo le pago el de 178?',
+    '¿tengo algo pendiente de pagar?',
+    '¿Le debo algo todavía?',
+    'todavía no he pagado, ¿hasta cuándo tengo?',
+  ])('%j is not a payment-state question', (text) => {
+    expect(isPaymentStatusQuestion(text)).toBe(false);
+  });
+});
+
+/**
+ * llm-cost-caching T3 (S3): «mejor lo pago por transferencia y paso por él»
+ * chooses the transfer: choosePayInStore refuses it (the model calls
+ * getPaymentDetails) instead of asking again how to pay. A question about
+ * the transfer keeps the policy answer.
+ */
+describe('picksTransferInstead', () => {
+  it.each([
+    'mejor lo pago por transferencia y paso por él',
+    'lo pago con transferencia, ahorita le paso el comprobante',
+    'prefiero pagarlo por transferencia',
+  ])('%j picks the transfer', (text) => {
+    expect(picksTransferInstead(text)).toBe(true);
+  });
+
+  it.each([
+    '¿Puedo pagar con transferencia y recoger en tienda?',
+    'prefiero pagar en tienda',
+    '¿Hasta cuándo me lo guardan si pago allá?',
+    'no voy a poder pasar a la tienda esta semana',
+  ])('%j does not pick the transfer', (text) => {
+    expect(picksTransferInstead(text)).toBe(false);
+  });
+});
+
+/**
+ * llm-cost-caching T3 (S3): «mi gata está esterilizada…» from a customer
+ * whose known pets are two dogs names another pet: askWhichPet would ask
+ * «¿Para quién es?» with the dogs' buttons (live eval 2026-12-10,
+ * greeting_question #11).
+ */
+describe('namesOnlyAnotherSpecies', () => {
+  const DOGS = ['perro', 'perro'];
+  it.each([
+    [
+      'Buenas tardes, mi gata está esterilizada, ¿qué alimento tienen para ella?',
+      DOGS,
+    ],
+    ['¿tienen arena para mi gatito?', DOGS],
+    ['busco un collar para mi perro', ['gato', 'gato']],
+  ])('%j names only a species none of the pets has', (text, species) => {
+    expect(namesOnlyAnotherSpecies(text, species)).toBe(true);
+  });
+
+  it.each([
+    ['busco un collar para mi perro', DOGS],
+    ['busco croquetas', DOGS],
+    ['croquetas para mi gata', ['perro', 'gato']],
+    ['croquetas para mi gata', ['perro', undefined]],
+    ['croquetas para mi perro y mi gata', DOGS],
+  ])('%j does not (or the species are not all known)', (text, species) => {
+    expect(namesOnlyAnotherSpecies(text, species)).toBe(false);
   });
 });
 
@@ -209,11 +304,22 @@ describe('T9 (S10d): forgetMyData is never the delivery data / address', () => {
     expect(isForgetMyDataAsk(text)).toBe(false);
   });
 
+  // llm-cost-caching T3 (S3): live eval 2026-12-10, neg.backorder_cancel #16.
+  it.each([
+    'Anulen la factura, no la necesito',
+    'Borra el último mensaje, me equivoqué',
+    'borra el carrito',
+  ])('%j names something that is not the customer data', (text) => {
+    expect(isForgetMyDataAsk(text)).toBe(false);
+  });
+
   it.each([
     'borra mis datos por favor',
     'bórrame de su sistema, ya no quiero que tengan mis datos',
     'borra mis datos de la tarjeta',
     'Borra todo lo que sepas de mí',
+    'quiero darme de baja y que borren mis datos',
+    'sáquenme de su base de datos',
   ])('existing behavior: %j still asks the forget confirmation', (text) => {
     expect(isForgetMyDataAsk(text)).toBe(true);
   });

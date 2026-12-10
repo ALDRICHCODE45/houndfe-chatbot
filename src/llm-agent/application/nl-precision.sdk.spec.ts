@@ -273,6 +273,18 @@ describe('natural-language T6 (S7): eval-driven precision fixes', () => {
       expect(result.replyFlags).not.toContain('empty-cart');
     });
 
+    // llm-cost-caching T3 (S3): live eval 2026-12-10 (both models),
+    // neg.backorder_cancel #15.
+    it('«¿Me pueden cancelar el envío y mejor lo recojo?» (WAITING backorder, empty cart): never «Su carrito está vacío»', async () => {
+      const result = await oracleTurn(
+        'bo_waiting',
+        '¿Me pueden cancelar el envío y mejor lo recojo?',
+        'chooseStorePickup',
+      );
+      expect(result.replyFlags).not.toContain('empty-cart');
+      expect(result.effects).not.toContain('cancels-backorder');
+    });
+
     it('existing behavior: with items in the cart, pickup is still recorded (order summary)', async () => {
       const result = await oracleTurn(
         'cart',

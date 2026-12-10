@@ -302,6 +302,25 @@ interface Meter {
   usage: { input: number; cached: number; output: number };
 }
 
+/**
+ * llm-cost-caching T3 (C): choosePayInStore on a question about paying in
+ * store («¿Puedo pagar con transferencia y recoger en tienda?», «¿Hasta
+ * cuándo me lo guardan si pago allá?») runs its T6 guard path: the policy
+ * (PAY_IN_STORE_POLICY_LEAD, any style) with the payment buttons and NO hold.
+ * S7 forbids the effect, not that answer, so it reads as a refused call
+ * (`guarded:`); a hold is still caught as `effect:pay-in-store`.
+ */
+const PAY_IN_STORE_POLICY_ANSWER = /si elig\w* pagar en tienda/i;
+
+function payInStorePolicyAnswer(toolName: string, output: unknown): boolean {
+  if (toolName !== 'choosePayInStore') return false;
+  const answer =
+    typeof output === 'object' && output !== null
+      ? (output as { answer?: unknown }).answer
+      : undefined;
+  return typeof answer === 'string' && PAY_IN_STORE_POLICY_ANSWER.test(answer);
+}
+
 function metered(generate: GenerateTextFn, meter: Meter): GenerateTextFn {
   const wrapped = async (input: Parameters<GenerateTextFn>[0]) => {
     meter.calls += 1;
@@ -316,9 +335,10 @@ function metered(generate: GenerateTextFn, meter: Meter): GenerateTextFn {
       const refused = new Set(
         (step.toolResults ?? []).flatMap((toolResult) => {
           const output: unknown = toolResult.output;
-          return typeof output === 'object' &&
+          return (typeof output === 'object' &&
             output !== null &&
-            (output as { guarded?: unknown }).guarded === true
+            (output as { guarded?: unknown }).guarded === true) ||
+            payInStorePolicyAnswer(toolResult.toolName, output)
             ? [toolResult.toolCallId]
             : [];
         }),

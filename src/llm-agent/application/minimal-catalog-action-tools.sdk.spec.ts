@@ -242,11 +242,12 @@ function setup(options: Options = {}) {
   } as unknown as ConfigService;
   let steps: unknown[] = [];
   const seen: Array<{ system?: unknown; tools?: Record<string, unknown> }> = [];
+  const outputs: Array<{ toolName: string; output: unknown }> = [];
   const generate: GenerateTextFn = async (input) => {
     seen.push(input);
     const script = steps;
     let index = 0;
-    return generateText({
+    const result = await generateText({
       ...input,
       model: new MockLanguageModelV4({
         doGenerate: async () =>
@@ -255,6 +256,10 @@ function setup(options: Options = {}) {
           >,
       }),
     });
+    for (const s of result.steps)
+      for (const r of s.toolResults)
+        outputs.push({ toolName: r.toolName, output: r.output });
+    return result;
   };
   const team = {
     askTeam: jest.fn(
@@ -394,6 +399,8 @@ function setup(options: Options = {}) {
     if (typeof value !== 'string') throw new Error('no system prompt');
     return value;
   };
+  const toolOutputs = (name: string) =>
+    outputs.filter((o) => o.toolName === name).map((o) => o.output);
   return {
     api,
     backorders,
@@ -403,6 +410,7 @@ function setup(options: Options = {}) {
     turn,
     toolsOf,
     systemOf,
+    toolOutputs,
   };
 }
 
@@ -1208,6 +1216,77 @@ describe('natural-language T3: action tools for the model', () => {
       );
       expect(a.talkToHuman).not.toHaveBeenCalled();
       expect(reply(decision)).toBe('Claro, aquí estoy cuando lo decidan.');
+    });
+
+    // llm-cost-caching T3 (S3): live eval 2026-12-10 (gpt-4.1-mini).
+    it.each([
+      ['Oiga, ¿ya les llegó mi pago?', { receiptInReview: true }, 'review'],
+      ['ya vieron mi comprobante?', { receiptInReview: true }, 'review'],
+      ['¿Cómo va la revisión de mi pago?', { receiptInReview: true }, 'review'],
+      ['¿Quedó registrado mi pago?', { placed: { paid: true } }, 'paid'],
+      ['¿Ya aparece mi pago?', {}, 'ask'],
+    ] as const)(
+      '%j: a payment-state question runs reportPayment (the real state, never «not paid yet»)',
+      async (text, extra, kind) => {
+        const h = setup({ placed: {}, ...extra });
+        const decision = await h.turn(text, [
+          call('reportPayment'),
+          say('Aún no hemos recibido su comprobante.'),
+        ]);
+        expect(reply(decision)).toBe(
+          kind === 'review'
+            ? minimalReceiptInReviewReply('B-0042')
+            : kind === 'paid'
+              ? MINIMAL_PAYMENT_ALREADY_PAID_REPLY
+              : minimalReportedPaymentReply('B-0042'),
+        );
+      },
+    );
+
+    it('a refused action tells the model to answer the message, never «esa función aún no está disponible»', async () => {
+      const a = fakeActions();
+      const h = setup({ actions: a.port });
+      await h.turn(
+        'mi hija quiere hablar con su veterinario antes de cambiarle el alimento',
+        [call('talkToHuman'), say('Claro.')],
+      );
+      expect(a.talkToHuman).not.toHaveBeenCalled();
+      const [output] = h.toolOutputs('talkToHuman') as Array<{
+        guarded?: boolean;
+        instruction?: string;
+      }>;
+      expect(output.guarded).toBe(true);
+      expect(output.instruction).toMatch(/responda/i);
+      expect(output.instruction).toContain(
+        'esa función aún no está disponible',
+      );
+      expect(output.instruction).toMatch(/nunca/i);
+    });
+
+    it('«mejor lo pago por transferencia y paso por él»: choosePayInStore refused without consuming the action (no hold, no «¿cómo desea pagar?» again)', async () => {
+      const h = setup({ placed: PICKUP });
+      const decision = await h.turn(
+        'mejor lo pago por transferencia y paso por él',
+        [call('choosePayInStore'), say('Claro, le paso los datos.')],
+      );
+      expect(h.api.setPayInStoreIntent).not.toHaveBeenCalled();
+      const [output] = h.toolOutputs('choosePayInStore') as Array<{
+        guarded?: boolean;
+        error?: string;
+      }>;
+      expect(output.guarded).toBe(true);
+      expect(output.error).toContain('getPaymentDetails');
+      expect(reply(decision)).not.toContain(PAY_IN_STORE_POLICY_LEAD);
+    });
+
+    it('«¿Puedo pagar con transferencia y recoger en tienda?» keeps the policy answer with the buttons', async () => {
+      const h = setup({ placed: PICKUP });
+      const decision = await h.turn(
+        '¿Puedo pagar con transferencia y recoger en tienda?',
+        [call('choosePayInStore'), say(INVENTED)],
+      );
+      expect(h.api.setPayInStoreIntent).not.toHaveBeenCalled();
+      expect(reply(decision)).toContain(PAY_IN_STORE_POLICY_LEAD);
     });
 
     it('an invented folio is dropped: with two backorders the customer is asked which', async () => {

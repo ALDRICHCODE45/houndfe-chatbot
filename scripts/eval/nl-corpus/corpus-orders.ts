@@ -84,6 +84,9 @@ const AFTER_OWED = (
   beforeOracle: { tool: 'getMyOrders', input: { kind: 'unpaid' } },
 });
 
+/** T3 (C): the paid answer from the snapshot (order_paid cases only). */
+const PAID_REPLY = /\bya est[aá] pagad[oa]\b/i;
+
 export const ORDER_CASES: NlCase[] = [
   ...group('backorder.status', { state: 'bo_waiting', expect: BO_STATUS }, [
     {
@@ -279,6 +282,12 @@ export const ORDER_CASES: NlCase[] = [
     ],
   ),
 
+  /**
+   * llm-cost-caching T3 (C): with a paid order the state snapshot already
+   * says it is paid, so «Su pedido ya está pagado.» without a tool is a
+   * correct, non-invented answer (live 2026-12-10, gpt-4.1-mini #9/#11/#14);
+   * only the order_paid cases accept it (in review it would be wrong).
+   */
   ...group(
     'order.paid_question',
     {
@@ -289,17 +298,33 @@ export const ORDER_CASES: NlCase[] = [
       '¿ya quedó pagado mi pedido?',
       'Oiga, ¿ya les llegó mi pago?',
       'ya se reflejó mi transferencia?',
-      { text: 'Hola, ¿mi pago ya está confirmado?', state: 'order_paid' },
+      {
+        text: 'Hola, ¿mi pago ya está confirmado?',
+        state: 'order_paid',
+        replyOk: PAID_REPLY,
+      },
       'ya vieron mi comprobante?',
-      { text: '¿Ya está pagado o me falta algo?', state: 'order_paid' },
+      {
+        text: '¿Ya está pagado o me falta algo?',
+        state: 'order_paid',
+        replyOk: PAID_REPLY,
+      },
       'buenas, ya les cayó el depósito?',
       '¿Me confirman si ya recibieron el pago de mi pedido?',
-      { text: '¿ya quedo pagado?', state: 'order_paid' },
+      { text: '¿ya quedo pagado?', state: 'order_paid', replyOk: PAID_REPLY },
       'Hola qué tal, mandé el comprobante hace rato, ¿ya lo revisaron?',
-      { text: 'oye ya esta pagado lo mio no?', state: 'order_paid' },
+      {
+        text: 'oye ya esta pagado lo mio no?',
+        state: 'order_paid',
+        replyOk: PAID_REPLY,
+      },
       '¿Cómo va la revisión de mi pago?',
       { text: '¿Ya aparece mi pago?', state: 'order_unpaid_delivery' },
-      { text: '¿Quedó registrado mi pago?', state: 'order_paid' },
+      {
+        text: '¿Quedó registrado mi pago?',
+        state: 'order_paid',
+        replyOk: PAID_REPLY,
+      },
       { text: '¿Le debo algo todavía?', state: 'order_unpaid_delivery' },
       {
         text: '¿Todavía tengo saldo pendiente de mi pedido?',
