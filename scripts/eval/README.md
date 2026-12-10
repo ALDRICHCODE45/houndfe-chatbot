@@ -121,6 +121,7 @@ pnpm eval:nl --dry-run=oracle
 # Live against OpenAI with the DEV project key (see above), never the
 # production key.
 export OPENAI_API_KEY="$(grep '^OPENAI_API_KEY=' scripts/sim/out/sim.env | cut -d= -f2-)"
+export LLM_MODEL=gpt-4o-mini   # same model as production (default is gpt-4.1-mini)
 pnpm eval:nl                                   # all cases, asks before spending
 pnpm eval:nl --intent=backorder.,talk_to_human --limit=30
 EVAL_MODEL=gpt-4.1-mini EVAL_MAX_USD=6 pnpm eval:nl --yes
