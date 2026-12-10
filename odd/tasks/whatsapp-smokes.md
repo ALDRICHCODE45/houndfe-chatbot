@@ -20,6 +20,9 @@ Things the local simulator cannot prove (Meta delivery, templates, real media, p
 - [ ] W15. Partial stock (T21): ask more units than in stock → «Solo tengo N de «X». ¿Te agrego las N?» + [Sí, agregar N] adds them.
 - [ ] W16. After hours: «quiero hablar con una persona» (slot offer) then «borra mis datos» → the forget confirmation, not «no entendí qué horario».
 - [ ] W17. Arrived backorder paraphrase (T22): «¿y la arena ya llegó?» with a RESERVED backorder → reply carries [Confirmar pedido] [Ya no lo quiero].
+- [ ] W18. Cancel unpaid order (T19b, only after D1 with the flag on): «cancela mi pedido» → «¿Cancelo tu pedido *A-…* ($X)?» → [No] keeps it; again → [Sí, cancelar] → «Listo, cancelé tu pedido…»; POS shows it cancelled.
+- [ ] W19. Cancel paid order (T19b, after D1): the question and the confirmation show «Te reembolsamos $Y» / «El equipo te reembolsa $Y…»; POS shows the pending refund.
+- [ ] W20. Staff cancel from the POS of a bot order (after D1) → customer gets «El equipo canceló tu pedido *A-…*.»; an auto-rejected pending receipt sends nothing.
 
 ## Done
 - [x] Steps 1-6, 8-10 of the 2026-12-08/09 live audit (see natural-language.md L13-L23).
