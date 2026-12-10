@@ -29,6 +29,8 @@ Things the local simulator cannot prove (Meta delivery, templates, real media, p
 - [ ] W23. Paid cancel with refund account (T19f, after D1): «cancela mi pedido» on a paid order → [Sí, cancelar] → «…mándame la CLABE (18 dígitos) y el nombre del titular» → send CLABE and holder in two messages → «…terminación 1234, a nombre de X. ¿Es correcta?» → [Sí, es correcta] → «Listo, cancelé…a la cuenta terminación 1234…»; a wrong CLABE → «Esa CLABE no es válida…».
 - [ ] W24. Refund settled (T19f, after D1): staff settles the refund in the POS → «Listo, el equipo ya te reembolsó $X … a la cuenta terminación 1234.»
 - [ ] W25. Spontaneous CLABE (T19f): send an 18-digit account with no question open → «Por seguridad no guardé ese número de cuenta…».
+- [ ] W26. Store credit refund (T19i, after D1): cancel a paid order → [Transferencia] [Saldo a favor] → Saldo a favor → «…Te abonamos $X como saldo a favor…»; «¿tengo saldo a favor?» → «Tienes $X de saldo a favor.»
+- [ ] W27. Use store credit (T19i, after D1): with balance, place an order → «Tienes $X de saldo a favor. ¿Lo usamos en este pedido?» → [Sí, usar saldo] → summary shows «Saldo a favor: -$X» and «Resta por pagar»; fully covered → «Tu pedido quedó pagado con tu saldo a favor.» (no payment step); partly covered → transfer details for the rest.
 
 ## Done
 - [x] Steps 1-6, 8-10 of the 2026-12-08/09 live audit (see natural-language.md L13-L23).
