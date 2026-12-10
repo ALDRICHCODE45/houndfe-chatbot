@@ -288,7 +288,7 @@ function markdown(
 async function main(): Promise<void> {
   if (dryRun === null && !process.env.OPENAI_API_KEY) {
     console.error(
-      'OPENAI_API_KEY is not set (load .env first: set -a; . ./.env; set +a) or pass --dry-run.',
+      'OPENAI_API_KEY is not set (export the DEV key from scripts/sim/out/sim.env, see scripts/eval/README.md) or pass --dry-run.',
     );
     process.exit(1);
   }

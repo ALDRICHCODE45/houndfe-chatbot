@@ -8,8 +8,10 @@ A live harness that measures conversation quality on the real customer route, `M
 # No network: a canned model searches once, then replies. Checks the wiring.
 pnpm eval:conversation --dry-run
 
-# Live against OpenAI. Load .env yourself; the script reads process.env only.
-set -a; . ./.env; set +a
+# Live against OpenAI with the DEV project key (OpenAI project «HoundFe Dev»,
+# $5/month hard limit), never the production key. The script reads
+# process.env only; the dev key lives in scripts/sim/out/sim.env (gitignored).
+export OPENAI_API_KEY="$(grep '^OPENAI_API_KEY=' scripts/sim/out/sim.env | cut -d= -f2-)"
 EVAL_MODEL=gpt-4.1-mini EVAL_MAX_USD=1.00 pnpm eval:conversation
 
 # Only some scenarios
@@ -116,8 +118,9 @@ pnpm eval:nl --dry-run
 # (checks that each state offers its action tools).
 pnpm eval:nl --dry-run=oracle
 
-# Live against OpenAI. Load .env yourself; the script reads process.env only.
-set -a; . ./.env; set +a
+# Live against OpenAI with the DEV project key (see above), never the
+# production key.
+export OPENAI_API_KEY="$(grep '^OPENAI_API_KEY=' scripts/sim/out/sim.env | cut -d= -f2-)"
 pnpm eval:nl                                   # all cases, asks before spending
 pnpm eval:nl --intent=backorder.,talk_to_human --limit=30
 EVAL_MODEL=gpt-4.1-mini EVAL_MAX_USD=6 pnpm eval:nl --yes
