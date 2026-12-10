@@ -43,6 +43,7 @@ Every variable here has a working default. Leave it unset unless you need a diff
 | `LLM_HISTORY_TURNS`                  | `12`                                    | Conversation turns sent to the model.                                                                       |
 | `LLM_IDLE_TIMEOUT_MS`                | `10800000` (3 h)                        | Idle time after which the next message starts a fresh agent session (earlier history is not sent).        |
 | `LLM_PRICE_INPUT_USD_PER_MTOK`       | `0.15`                                  | USD per million input tokens (gpt-4o-mini list price), used for the spend cap.                              |
+| `LLM_PRICE_CACHED_INPUT_USD_PER_MTOK` | `0.075`                                 | USD per million cached input tokens (gpt-4o-mini), used for the spend cap so it matches the bill.         |
 | `LLM_PRICE_OUTPUT_USD_PER_MTOK`      | `0.6`                                   | USD per million output tokens (gpt-4o-mini list price).                                                     |
 | `LLM_DAILY_BUDGET_USD`               | `10`                                    | LLM spend cap per calendar day (America/Mexico_City).                                                       |
 | `LLM_MONTHLY_BUDGET_USD`             | `200`                                   | LLM spend cap per calendar month (America/Mexico_City).                                                     |

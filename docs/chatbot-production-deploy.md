@@ -43,6 +43,7 @@ The complete list (required, optional overrides with defaults, the sandbox switc
 | `OPENAI_API_KEY`, `LLM_MODEL`          | OpenAI key and model                                                                                                  |
 | `DATABASE_URL`                         | The chatbot's own Postgres                                                                                            |
 | `LLM_PRICE_INPUT_USD_PER_MTOK`         | Default `0.15` (gpt-4o-mini list price, USD per million input tokens). **Update if `LLM_MODEL` changes**              |
+| `LLM_PRICE_CACHED_INPUT_USD_PER_MTOK`  | Default `0.075` (gpt-4o-mini cached input price, USD per million cached input tokens). **Update if `LLM_MODEL` changes** |
 | `LLM_PRICE_OUTPUT_USD_PER_MTOK`        | Default `0.60` (gpt-4o-mini list price, USD per million output tokens). **Update if `LLM_MODEL` changes**             |
 | `LLM_DAILY_BUDGET_USD`                 | Default `10`. LLM spend cap per calendar day (America/Mexico_City). See "LLM cost protection" below                   |
 | `LLM_MONTHLY_BUDGET_USD`               | Default `200`. LLM spend cap per calendar month (America/Mexico_City)                                                 |
