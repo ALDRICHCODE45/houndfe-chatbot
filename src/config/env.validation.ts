@@ -137,6 +137,14 @@ const innerEnvValidationSchema = Joi.object({
    * LLM env pattern — never bind a port without a valid cashier id.
    */
   CHATBOT_API_CASHIER_USER_ID: Joi.string().uuid().required(),
+  /**
+   * T19a (S23): `POST /chatbot-api/sales/:saleId/cancel` v2 body. Default
+   * false = today's body `{reason, cashierUserId}` (the current backend
+   * rejects unknown keys with 400). true = adds `phoneCountryCode` + `phone`
+   * and an `X-Idempotency-Key`; flip it in the same window the backend that
+   * requires them is deployed (docs/contracts/sale-cancel-v2.md).
+   */
+  CHATBOT_API_CANCEL_V2: Joi.boolean().default(false),
   PORT: Joi.number().integer().min(1).max(65535).default(3000),
 
   // ─── LLM agent slice ────────────────────────────────────────────────────

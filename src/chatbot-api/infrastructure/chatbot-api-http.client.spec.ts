@@ -1139,6 +1139,213 @@ describe('ChatbotApiHttpClient', () => {
     expect(resolved).toEqual(replay);
   });
 
+  // ─── cancelSale v2 (T19a, S23): body behind CHATBOT_API_CANCEL_V2; tolerant
+  // response parsing (legacy 200, v2 200 CANCELED, 202 PENDING_APPROVAL)
+  // regardless of the flag.
+  describe('cancelSale v2 (CHATBOT_API_CANCEL_V2)', () => {
+    const SALE = '8c1d0000-1111-4222-8333-444455556666';
+    const CASHIER = '00000000-0000-4000-8000-000000000001';
+    const KEY = 'a3bb189e-8bf9-5888-9912-ace4e6543002';
+    const v2Input = {
+      reason: 'CUSTOMER_REQUEST' as const,
+      cashierUserId: CASHIER,
+      customer: { phoneCountryCode: '52', phone: '5512349901' },
+      idempotencyKey: KEY,
+    };
+    const legacyBody = {
+      saleId: SALE,
+      status: 'CANCELED',
+      refundedCents: 0,
+      restockedItems: [],
+      canceledAt: '2026-12-10T18:02:11.000Z',
+    };
+    let svc: HttpService;
+    beforeEach(() => {
+      svc = new HttpService();
+      httpService = {
+        request: jest
+          .spyOn(svc, 'request')
+          .mockImplementation(() =>
+            throwError(() => new Error('unexpected network request')),
+          ),
+      };
+    });
+    const withFlag = (flag: unknown) =>
+      new ChatbotApiHttpClient(
+        svc,
+        new ConfigService({
+          chatbotApi: {
+            baseUrl: 'https://backend.example.com',
+            serviceKey: 'svc_test_key',
+            branchId: 'branch-123',
+          },
+          ...(flag === undefined ? {} : { CHATBOT_API_CANCEL_V2: flag }),
+        }),
+        sleep,
+      );
+    const sentConfig = () =>
+      httpService.request.mock.calls[0][0] as {
+        data: unknown;
+        headers: Record<string, string>;
+      };
+
+    it.each([
+      ['absent', undefined],
+      ['false', false],
+      ["'false'", 'false'],
+    ])(
+      "flag %s: exactly today's body {reason, cashierUserId} and NO X-Idempotency-Key, even when phone + key are supplied",
+      async (_name, flag) => {
+        httpService.request.mockReturnValue(of(axiosResponse(legacyBody)));
+        await expect(withFlag(flag).cancelSale(SALE, v2Input)).resolves.toEqual(
+          legacyBody,
+        );
+        const cfg = sentConfig();
+        expect(cfg.data).toEqual({
+          reason: 'CUSTOMER_REQUEST',
+          cashierUserId: CASHIER,
+        });
+        expect(Object.keys(cfg.data as object)).toEqual([
+          'reason',
+          'cashierUserId',
+        ]);
+        expect(cfg.headers['X-Idempotency-Key']).toBeUndefined();
+      },
+    );
+
+    it.each([
+      ['true', true],
+      ["'true'", 'true'],
+    ])(
+      'flag %s: v2 body {phoneCountryCode, phone, reason, cashierUserId} + X-Idempotency-Key',
+      async (_name, flag) => {
+        httpService.request.mockReturnValue(of(axiosResponse(legacyBody)));
+        await withFlag(flag).cancelSale(SALE, v2Input);
+        const cfg = sentConfig();
+        expect(cfg.data).toEqual({
+          phoneCountryCode: '52',
+          phone: '5512349901',
+          reason: 'CUSTOMER_REQUEST',
+          cashierUserId: CASHIER,
+        });
+        expect(cfg.headers['X-Idempotency-Key']).toBe(KEY);
+        expect(cfg.headers['Authorization']).toBe('Bearer svc_test_key');
+        expect(cfg.headers['X-Branch-Id']).toBe('branch-123');
+      },
+    );
+
+    it('flag true without the customer phone: no HTTP, ChatbotApiError CANCEL_CUSTOMER_PHONE_REQUIRED', async () => {
+      const noPhone = {
+        reason: v2Input.reason,
+        cashierUserId: v2Input.cashierUserId,
+        idempotencyKey: v2Input.idempotencyKey,
+      };
+      await expect(
+        withFlag(true).cancelSale(SALE, noPhone),
+      ).rejects.toMatchObject({
+        errorCode: 'CANCEL_CUSTOMER_PHONE_REQUIRED',
+        statusCode: null,
+      });
+      expect(httpService.request).not.toHaveBeenCalled();
+    });
+
+    const v2Canceled = {
+      outcome: 'CANCELED',
+      saleId: SALE,
+      folio: 'A-2612-000031',
+      status: 'CANCELED',
+      canceledAt: '2026-12-10T18:02:11.000Z',
+      canceledVia: 'BOT',
+      cancelReason: 'CUSTOMER_REQUEST',
+      refundedCents: 89800,
+      restockedItems: [{ productId: 'p-1', variantId: null, quantity: 2 }],
+      refund: {
+        refundId: 'cmw1',
+        paidCents: 89800,
+        deductions: [],
+        netCents: 89800,
+        storeCreditedCents: 0,
+        refundPendingCents: 89800,
+        destination: null,
+      },
+    };
+    const pending = {
+      outcome: 'PENDING_APPROVAL',
+      saleId: SALE,
+      folio: 'A-2612-000031',
+      status: 'CONFIRMED',
+      requestId: '11111111-1111-4111-8111-111111111111',
+      requestFolio: 'S-000241',
+      requestedAt: '2026-12-10T18:02:11.000Z',
+      refundPreview: {
+        paidCents: 89800,
+        deductions: [],
+        netCents: 89800,
+        destination: null,
+      },
+    };
+
+    it.each([false, true])(
+      'flag %s: v2 200 CANCELED with a refund block resolves as a cancel (outcome CANCELED, legacy fields intact)',
+      async (flag) => {
+        httpService.request.mockReturnValue(of(axiosResponse(v2Canceled)));
+        await expect(withFlag(flag).cancelSale(SALE, v2Input)).resolves.toEqual(
+          v2Canceled,
+        );
+      },
+    );
+
+    it.each([false, true])(
+      'flag %s: 202 PENDING_APPROVAL resolves as the pending shape (requestId + refundPreview), not a cancel',
+      async (flag) => {
+        httpService.request.mockReturnValue(of(axiosResponse(pending, 202)));
+        await expect(withFlag(flag).cancelSale(SALE, v2Input)).resolves.toEqual(
+          {
+            outcome: 'PENDING_APPROVAL',
+            saleId: SALE,
+            folio: 'A-2612-000031',
+            requestId: '11111111-1111-4111-8111-111111111111',
+            requestFolio: 'S-000241',
+            requestedAt: '2026-12-10T18:02:11.000Z',
+            refundPreview: pending.refundPreview,
+          },
+        );
+      },
+    );
+
+    it('a 202 without requestId is an UpstreamError (never read as a cancel)', async () => {
+      const broken: Record<string, unknown> = { ...pending };
+      delete broken.requestId;
+      httpService.request.mockReturnValue(of(axiosResponse(broken, 202)));
+      await expect(
+        withFlag(true).cancelSale(SALE, v2Input),
+      ).rejects.toBeInstanceOf(UpstreamError);
+    });
+
+    it.each([
+      [404, 'SALE_NOT_FOUND'],
+      [422, 'REFUND_DESTINATION_REQUIRED'],
+      [422, 'CLABE_INVALID'],
+      [422, 'STORE_CREDIT_NOT_AVAILABLE'],
+    ])(
+      '%s %s surfaces a ChatbotApiError with the verbatim errorCode',
+      async (status, code) => {
+        httpService.request.mockReturnValue(
+          throwError(() => ({
+            response: {
+              status,
+              data: { statusCode: status, error: code, message: code },
+            },
+          })),
+        );
+        await expect(
+          withFlag(true).cancelSale(SALE, v2Input),
+        ).rejects.toMatchObject({ statusCode: status, errorCode: code });
+        expect(httpService.request).toHaveBeenCalledTimes(1);
+      },
+    );
+  });
+
   // ─── submitRestockIntake (POST /chatbot-api/human-decisions) — HD-R2b2
 
   describe('submitRestockIntake (HD-R2b2)', () => {

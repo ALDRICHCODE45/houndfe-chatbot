@@ -178,6 +178,35 @@ describe('envValidationSchema', () => {
       );
     });
 
+    // T19a (S23): cancel v2 body (phone fields + X-Idempotency-Key) is off
+    // until the backend that accepts it is deployed.
+    it('CHATBOT_API_CANCEL_V2 defaults to false when absent', () => {
+      const { error, value } = envValidationSchema.validate(validEnv, {
+        abortEarly: false,
+      }) as { error?: undefined; value: Record<string, unknown> };
+      expect(error).toBeUndefined();
+      expect(value.CHATBOT_API_CANCEL_V2).toBe(false);
+    });
+
+    it('CHATBOT_API_CANCEL_V2 accepts true/false and rejects other values', () => {
+      for (const [raw, expected] of [
+        ['true', true],
+        ['false', false],
+      ] as const) {
+        const { error, value } = envValidationSchema.validate(
+          { ...validEnv, CHATBOT_API_CANCEL_V2: raw },
+          { abortEarly: false },
+        ) as { error?: undefined; value: Record<string, unknown> };
+        expect(error).toBeUndefined();
+        expect(value.CHATBOT_API_CANCEL_V2).toBe(expected);
+      }
+      const { error } = envValidationSchema.validate(
+        { ...validEnv, CHATBOT_API_CANCEL_V2: 'yes-please' },
+        { abortEarly: false },
+      );
+      expect(error).toBeDefined();
+    });
+
     it('allows PORT to be absent (defaults to 3000)', () => {
       const { error, value } = envValidationSchema.validate(validEnv, {
         abortEarly: false,

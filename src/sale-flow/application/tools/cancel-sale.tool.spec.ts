@@ -2,7 +2,9 @@ import { makeCancelSaleTool as makeCancelSaleToolRaw } from './cancel-sale.tool'
 import type { ToolDeps } from '../tool-deps';
 import { asSchemaVerifiedTool } from '../../../../test/fixtures/sale-flow-tool-schema';
 import type { ChatbotApiClient } from '../../../chatbot-api/domain/chatbot-api.client';
+import { Logger } from '@nestjs/common';
 import type { CancelSaleResult } from '../../../chatbot-api/domain/dtos/sales.dto';
+import { saleCancelIdempotencyKey } from '../../../chatbot-api/domain/sale-cancel-idempotency';
 import {
   ChatbotApiError,
   UpstreamError,
@@ -153,6 +155,13 @@ describe('makeCancelSaleTool', () => {
     expect(cancelSale).toHaveBeenCalledWith('sale-1', {
       reason: 'CUSTOMER_REQUEST',
       cashierUserId: CASHIER,
+      // T19a: always a deterministic key; the client sends it only with
+      // CHATBOT_API_CANCEL_V2 on ('s' is not a Mexican wa_id → no customer).
+      idempotencyKey: saleCancelIdempotencyKey({
+        saleId: 'sale-1',
+        reason: 'CUSTOMER_REQUEST',
+        senderId: 's',
+      }),
     });
     expect(result).toEqual({ ok: true, ...sampleResult });
     // placedSaleId was cleared in the durable write.
@@ -209,6 +218,11 @@ describe('makeCancelSaleTool', () => {
     expect(cancelSale).toHaveBeenCalledWith('sale-1', {
       reason: 'CUSTOMER_REQUEST',
       cashierUserId: 'boot-injected-cashier-id',
+      idempotencyKey: saleCancelIdempotencyKey({
+        saleId: 'sale-1',
+        reason: 'CUSTOMER_REQUEST',
+        senderId: 's',
+      }),
     });
   });
 
@@ -424,5 +438,134 @@ describe('makeCancelSaleTool', () => {
     // No clear write — unknown / transient codes preserve the id so the
     // model can retry the same call later (ADR-18).
     expect(update).not.toHaveBeenCalled();
+  });
+  // ─── T19a (S23): forward-compatible cancel (phone + key, v2 responses) ───
+  describe('T19a forward-compatible cancel', () => {
+    const MX = '5215512349901';
+    const mxState = (): ConversationState => ({
+      senderId: MX,
+      lastMessageAt: '2026-12-10T12:00:00.000Z',
+      data: { placedSaleId: 'sale-1' },
+    });
+    const run = (cancelSale: jest.Mock) => {
+      const { store, update } = stubStore(mxState());
+      const tool = makeCancelSaleTool({
+        chatbotApi: { cancelSale } as unknown as ChatbotApiClient,
+        store,
+        cashierUserId: CASHIER,
+      });
+      return {
+        update,
+        exec: () =>
+          tool.execute(
+            {},
+            { toolCallId: 't', messages: [], context: { senderId: MX } },
+          ),
+      };
+    };
+    let warn: jest.SpyInstance;
+    beforeEach(() => {
+      warn = jest
+        .spyOn(Logger.prototype, 'warn')
+        .mockImplementation(() => undefined);
+    });
+    afterEach(() => warn.mockRestore());
+
+    it('a Mexican sender sends the customer phone (52 + ten digits) and the deterministic key', async () => {
+      const cancelSale = jest.fn().mockResolvedValue(sampleResult);
+      await run(cancelSale).exec();
+      expect(cancelSale).toHaveBeenCalledWith('sale-1', {
+        reason: 'CUSTOMER_REQUEST',
+        cashierUserId: CASHIER,
+        customer: { phoneCountryCode: '52', phone: '5512349901' },
+        idempotencyKey: saleCancelIdempotencyKey({
+          saleId: 'sale-1',
+          reason: 'CUSTOMER_REQUEST',
+          senderId: MX,
+        }),
+      });
+    });
+
+    it('v2 200 CANCELED (refund block) is still a success that clears placedSaleId', async () => {
+      const v2 = {
+        ...sampleResult,
+        outcome: 'CANCELED' as const,
+        folio: 'A-2612-000031',
+        canceledVia: 'BOT',
+        refund: null,
+      };
+      const cancelSale = jest.fn().mockResolvedValue(v2);
+      const { exec, update } = run(cancelSale);
+      await expect(exec()).resolves.toEqual({ ok: true, ...v2 });
+      expect(update).toHaveBeenCalledTimes(1);
+    });
+
+    it('202 PENDING_APPROVAL → the safe in-review reply, NOT a cancel; placedSaleId preserved', async () => {
+      const cancelSale = jest.fn().mockResolvedValue({
+        outcome: 'PENDING_APPROVAL',
+        saleId: 'sale-1',
+        folio: 'A-2612-000031',
+        requestId: '11111111-1111-4111-8111-111111111111',
+        requestFolio: 'S-000241',
+        requestedAt: '2026-12-10T18:02:11.000Z',
+        refundPreview: { paidCents: 89800, netCents: 89800, deductions: [] },
+      });
+      const { exec, update } = run(cancelSale);
+      await expect(exec()).resolves.toEqual({
+        ok: true,
+        outcome: 'PENDING_APPROVAL',
+        folio: 'A-2612-000031',
+        requestFolio: 'S-000241',
+        customerReply:
+          'Su solicitud de cancelación quedó en revisión con el equipo; le aviso por aquí.',
+      });
+      expect(update).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [422, 'REFUND_DESTINATION_REQUIRED'],
+      [422, 'CLABE_INVALID'],
+      [422, 'STORE_CREDIT_NOT_AVAILABLE'],
+      [null, 'CANCEL_CUSTOMER_PHONE_REQUIRED'],
+    ])(
+      '%s %s → {saleNotCancellable, false}, placedSaleId preserved, logged by code (no phone)',
+      async (status, code) => {
+        const cancelSale = jest
+          .fn()
+          .mockRejectedValue(
+            new UpstreamError(code, status, { error: code }, code),
+          );
+        const { exec, update } = run(cancelSale);
+        await expect(exec()).resolves.toEqual({
+          ok: false,
+          error: { kind: 'saleNotCancellable', retryable: false },
+        });
+        expect(update).not.toHaveBeenCalled();
+        const lines = (warn.mock.calls as unknown[][]).map((c) => String(c[0]));
+        expect(lines.some((line) => line.includes(code))).toBe(true);
+        expect(lines.join('\n')).not.toContain('5512349901');
+      },
+    );
+
+    it('SALE_NOT_FOUND (v2 ownership 404) still → {saleNotFound, false} and clears placedSaleId, logged by code', async () => {
+      const cancelSale = jest
+        .fn()
+        .mockRejectedValue(
+          new UpstreamError(
+            'nf',
+            404,
+            { error: 'SALE_NOT_FOUND' },
+            'SALE_NOT_FOUND',
+          ),
+        );
+      const { exec, update } = run(cancelSale);
+      await expect(exec()).resolves.toEqual({
+        ok: false,
+        error: { kind: 'saleNotFound', retryable: false },
+      });
+      expect(update).toHaveBeenCalledTimes(1);
+      const lines = (warn.mock.calls as unknown[][]).map((c) => String(c[0]));
+      expect(lines.some((line) => line.includes('SALE_NOT_FOUND'))).toBe(true);
+    });
   });
 });

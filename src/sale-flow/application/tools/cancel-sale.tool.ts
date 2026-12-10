@@ -1,6 +1,10 @@
+import { Logger } from '@nestjs/common';
 import { tool } from 'ai';
 import { z } from 'zod';
+import { isCancelPendingApproval } from '../../../chatbot-api/domain/dtos/sales.dto';
 import { ChatbotApiError } from '../../../chatbot-api/domain/errors';
+import { saleCancelIdempotencyKey } from '../../../chatbot-api/domain/sale-cancel-idempotency';
+import { parseMexicanWhatsAppPhone } from '../../domain/mexican-whatsapp-phone';
 import type { ToolDeps } from '../tool-deps';
 import { mapChatbotError } from '../error-mapping';
 import {
@@ -45,7 +49,20 @@ import {
  *   6. The error-envelope + state-write split mirrors ADR-9 / ADR-17: the
  *      mapper is pure (no store / senderId) and the tool owns the
  *      `placedSaleId` side effect via `clearPlacedSaleId`.
+ *
+ *   7. T19a (S23, backend cancel v2, forward compatible): every call carries
+ *      the customer's phone (`parseMexicanWhatsAppPhone(senderId)`, omitted
+ *      when the wa_id is not Mexican) and a deterministic
+ *      `saleCancelIdempotencyKey(sale, reason, sender)`; the client sends them
+ *      only with `CHATBOT_API_CANCEL_V2`. A `202 PENDING_APPROVAL` is NOT a
+ *      cancel: the sale stays active, `placedSaleId` is kept (a repeat replays
+ *      the same 202) and the model gets the fixed in-review `customerReply`.
+ *      Every `ChatbotApiError` is logged by code/status (never the phone).
  */
+const CANCEL_PENDING_REPLY =
+  'Su solicitud de cancelación quedó en revisión con el equipo; le aviso por aquí.';
+const logger = new Logger('CancelSaleTool');
+
 export function makeCancelSaleTool(deps: ToolDeps) {
   return tool({
     description:
@@ -65,14 +82,44 @@ export function makeCancelSaleTool(deps: ToolDeps) {
           },
         };
       }
+      const reason = 'CUSTOMER_REQUEST' as const;
+      const phone = parseMexicanWhatsAppPhone(senderId);
       try {
-        const canceledSale = await deps.chatbotApi.cancelSale(placedSaleId, {
-          reason: 'CUSTOMER_REQUEST',
+        const response = await deps.chatbotApi.cancelSale(placedSaleId, {
+          reason,
           cashierUserId: deps.cashierUserId,
+          ...(phone === null
+            ? {}
+            : {
+                customer: {
+                  phoneCountryCode: phone.phoneCountryCode,
+                  phone: phone.phone,
+                },
+              }),
+          idempotencyKey: saleCancelIdempotencyKey({
+            saleId: placedSaleId,
+            reason,
+            senderId,
+          }),
         });
+        if (isCancelPendingApproval(response)) {
+          // The sale is still active: keep placedSaleId, never say "cancelado".
+          return {
+            ok: true as const,
+            outcome: 'PENDING_APPROVAL' as const,
+            folio: response.folio,
+            requestFolio: response.requestFolio,
+            customerReply: CANCEL_PENDING_REPLY,
+          };
+        }
         await clearPlacedSaleId(deps.store, senderId, state);
-        return { ok: true as const, ...canceledSale };
+        return { ok: true as const, ...response };
       } catch (err) {
+        if (err instanceof ChatbotApiError) {
+          logger.warn(
+            `cancelSale failed: code=${err.errorCode ?? 'none'} status=${err.statusCode ?? 'none'}`,
+          );
+        }
         // ADR-18 / Q3-style: re-inspect errorCode for the state write because
         // mapChatbotError has no access to the store. Permanent codes clear
         // the (stale) placedSaleId; transient / unknown codes preserve it so

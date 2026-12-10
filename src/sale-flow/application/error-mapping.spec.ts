@@ -134,6 +134,22 @@ describe('mapChatbotError', () => {
     });
   });
 
+  // T19a (S23): cancel v2 codes the legacy tool cannot resolve (it never asks
+  // for a refund destination) → the safe "no por este medio, a un agente"
+  // outcome, never a crash or a generic validation error.
+  it.each([
+    [422, 'REFUND_DESTINATION_REQUIRED'],
+    [422, 'CLABE_INVALID'],
+    [422, 'STORE_CREDIT_NOT_AVAILABLE'],
+    [null, 'CANCEL_CUSTOMER_PHONE_REQUIRED'],
+  ])('cancel v2 %s %s → {saleNotCancellable, false}', (status, code) => {
+    const err = apiError(status, { error: code }, code);
+    expect(mapChatbotError(err)).toEqual({
+      ok: false,
+      error: { kind: 'saleNotCancellable', retryable: false },
+    });
+  });
+
   it('unrecognized errorCode with 4xx status → falls back to status mapping (validation)', () => {
     // A future / unknown backend code MUST degrade safely to the existing
     // status-keyed mapping rather than the mapper guessing a kind. 422

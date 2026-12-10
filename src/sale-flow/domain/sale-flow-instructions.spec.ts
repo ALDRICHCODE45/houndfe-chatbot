@@ -110,6 +110,15 @@ describe('sale-flow-instructions', () => {
       expect(confirmIdx).toBeGreaterThan(-1);
       expect(historyIdx).toBeGreaterThan(-1);
     });
+
+    it('T19a: step 14 tells the model a PENDING_APPROVAL cancel is not a cancel and to send customerReply verbatim', () => {
+      expect(SALE_FLOW_INSTRUCTIONS).toContain(
+        "Si devuelve `{ ok: true, outcome: 'PENDING_APPROVAL' }`, responde EXACTAMENTE el texto de `customerReply`",
+      );
+      expect(SALE_FLOW_INSTRUCTIONS).toContain(
+        'NUNCA digas que el pedido quedó cancelado',
+      );
+    });
   });
 
   describe('grounded catalog guidance (contract presence, not model compliance)', () => {

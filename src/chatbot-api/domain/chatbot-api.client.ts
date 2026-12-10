@@ -26,7 +26,7 @@ import { CartEvaluationResult, CartItemInput } from './dtos/pricing.dto';
 import {
   BotSaleResponse,
   CancelSaleInput,
-  CancelSaleResult,
+  CancelSaleResponse,
   CreateSaleInput,
   OrderHistoryQuery,
   OrderHistoryResponse,
@@ -131,11 +131,14 @@ export interface ChatbotApiClient {
    *  fakes stay valid (no store-info tool without it). */
   getBranch?(): Promise<BranchInfo>;
   /** `POST /chatbot-api/sales/:saleId/cancel` (scope `sales:write`).
-   *  No client `X-Idempotency-Key` — idempotency is backend-derived
-   *  from `sale:cancel:<saleId>` (SHA-256 of `{saleId, actorId, reason}`).
-   *  The `cancelSale` tool layer always sends `reason: 'CUSTOMER_REQUEST'`
-   *  and the injected `cashierUserId`. */
-  cancelSale(saleId: string, dto: CancelSaleInput): Promise<CancelSaleResult>;
+   *  With `CHATBOT_API_CANCEL_V2` off (default): today's body
+   *  `{reason, cashierUserId}`, no client `X-Idempotency-Key` (backend-derived
+   *  `sale:cancel:<saleId>`). On (T19a): adds the customer's
+   *  `phoneCountryCode` + `phone` and `X-Idempotency-Key`. Resolves today's /
+   *  v2 200 cancel or the v2 202 `PENDING_APPROVAL` shape. The `cancelSale`
+   *  tool layer always sends `reason: 'CUSTOMER_REQUEST'` and the injected
+   *  `cashierUserId`. */
+  cancelSale(saleId: string, dto: CancelSaleInput): Promise<CancelSaleResponse>;
   /** Multipart `POST /chatbot-api/sales/:saleId/receipts` (scope
    *  `sales:write`). `idempotencyKey` is the WhatsApp media id: a retry with
    *  the same key and file returns the same receipt. Exactly one POST per

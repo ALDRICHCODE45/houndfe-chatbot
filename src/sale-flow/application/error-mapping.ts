@@ -57,6 +57,9 @@ function readPromoPayload(err: ChatbotApiError): {
  *   errorCode === 'SALE_NOT_FOUND' (404) -> { saleNotFound, false }
  *   errorCode === 'SALE_NOT_CANCELLABLE' (409) -> { saleNotCancellable, false }
  *   errorCode === 'SALE_DELIVERED_CANNOT_CANCEL' (409) -> { saleNotCancellable, false }
+ *   errorCode === 'REFUND_DESTINATION_REQUIRED' | 'CLABE_INVALID' |
+ *     'STORE_CREDIT_NOT_AVAILABLE' (422) | 'CANCEL_CUSTOMER_PHONE_REQUIRED'
+ *     (local) -> { saleNotCancellable, false }   (T19a, cancel v2)
  *   errorCode === null (legacy) ->
  *      AuthError(401)         -> { auth,     false }
  *      ForbiddenError(403)    -> { forbidden, false }
@@ -125,8 +128,16 @@ export function mapChatbotError(err: unknown): ToolErrorResult {
           ok: false,
           error: { kind: 'saleNotFound', retryable: false },
         };
+      // T19a (S23): the cancel v2 codes after the first two are ones the
+      // legacy tool cannot resolve (it never collects a refund destination; a
+      // wa_id without a Mexican phone cannot prove ownership) → "not by this
+      // channel, a human takes it".
       case 'SALE_NOT_CANCELLABLE':
       case 'SALE_DELIVERED_CANNOT_CANCEL':
+      case 'REFUND_DESTINATION_REQUIRED':
+      case 'CLABE_INVALID':
+      case 'STORE_CREDIT_NOT_AVAILABLE':
+      case 'CANCEL_CUSTOMER_PHONE_REQUIRED':
         return {
           ok: false,
           error: { kind: 'saleNotCancellable', retryable: false },

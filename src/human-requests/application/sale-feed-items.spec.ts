@@ -488,6 +488,134 @@ describe('sale feed items (pay in store S2)', () => {
     expect([...warned, ...logged].join('\n')).not.toContain('5215550001111');
   });
 
+  // T19a (S23): the backend cancel contract v2 (sale-cancel-bot-contract.md
+  // §7) adds five sale items before the bot handles them (T19). Until then
+  // each must be ACKed STALE exactly once (UNKNOWN_TYPE, nothing sent), the
+  // cursor must advance, and a redelivery must not loop.
+  describe('cancel contract v2 feed items (not handled yet)', () => {
+    const CANCEL_TYPES = [
+      'sale.cancel_approved',
+      'sale.cancel_rejected',
+      'sale.cancel_still_pending',
+      'sale.canceled_by_staff',
+      'refund.settled',
+    ] as const;
+    const refund = {
+      refundId: 'cmw1',
+      paidCents: 89800,
+      deductions: [],
+      netCents: 89800,
+      storeCreditedCents: 0,
+      refundPendingCents: 89800,
+      destination: {
+        type: 'BANK_TRANSFER',
+        holderName: 'Juan Pérez López',
+        bankName: 'BBVA MEXICO',
+        clabeLast4: '7891',
+      },
+    };
+    const cancelWire = (deliveryId: string, type: string) => ({
+      cursor: `00000000${deliveryId.padStart(4, '0')}`,
+      deliveryId,
+      type,
+      requestId: null,
+      saleId: SALE,
+      // One of them without a mirrored chat (the payload phone is used).
+      conversationRef: type === 'refund.settled' ? null : REF,
+      notBefore: null,
+      expiresAt: null,
+      payload: {
+        saleId: SALE,
+        folio: 'A-2612-000031',
+        branchName: 'Centro',
+        customerFirstName: 'Rosa',
+        phoneCountryCode: '52',
+        phone: '5512349901',
+        conversationRef: type === 'refund.settled' ? null : REF,
+        requestId: '11111111-1111-4111-8111-111111111111',
+        requestFolio: 'S-000241',
+        canceledAt: '2026-12-10T20:15:00.000Z',
+        cancelReason: 'CUSTOMER_REQUEST',
+        customerReason: 'Tu pedido ya está en ruta; te llega hoy.',
+        refundId: 'cmw1',
+        amountCents: 89800,
+        method: 'BANK_TRANSFER',
+        reference: 'SPEI 0012345678',
+        settledAt: '2026-12-11T16:30:00.000Z',
+        refund,
+      },
+    });
+
+    it.each(CANCEL_TYPES)(
+      '%s parses as unknown (never a rejected page)',
+      async (type) => {
+        const { client, feedPages } = setup();
+        const raw = cancelWire('1', type);
+        feedPages.push({ items: [raw], nextCursor: '000000000001' });
+        await expect(client.readFeed({ after: 'c' })).resolves.toEqual({
+          kind: 'ok',
+          nextCursor: '000000000001',
+          items: [
+            {
+              type: 'unknown',
+              rawType: type,
+              cursor: raw.cursor,
+              deliveryId: '1',
+              raw,
+            },
+          ],
+        });
+      },
+    );
+
+    it.each(CANCEL_TYPES)(
+      '%s: ACK STALE once (UNKNOWN_TYPE), nothing sent, cursor advances, a redelivery is not ACKed again, no phone in logs',
+      async (type) => {
+        const { consumer, store, feedPages, acks, sent } = setup();
+        await store.saveCursor('000000000000');
+        feedPages.push(
+          { items: [cancelWire('1', type)], nextCursor: '000000000001' },
+          {
+            items: [
+              cancelWire('1', type),
+              saleWire('2', 'sale.pickup_reminder'),
+            ],
+            nextCursor: '000000000002',
+          },
+        );
+        await expect(consumer.runOnce()).resolves.toEqual({
+          kind: 'page',
+          items: 1,
+        });
+        await expect(store.readCursor()).resolves.toBe('000000000001');
+        await consumer.runOnce();
+        await expect(store.readCursor()).resolves.toBe('000000000002');
+        expect(sent).toEqual([]);
+        expect(acks.map((a) => [a.deliveryId, a.body.outcome])).toEqual([
+          ['1', 'STALE'],
+          ['2', 'STALE'],
+        ]);
+        await expect(store.getDelivery('1')).resolves.toMatchObject({
+          type,
+          requestId: null,
+          localState: 'STALE',
+          decision: 'UNKNOWN_TYPE',
+          ackState: 'ACKED',
+          ackOutcome: 'STALE',
+        });
+        const lines = [
+          ...(warn.mock.calls as unknown[][]),
+          ...(log.mock.calls as unknown[][]),
+        ].map((c) => String(c[0]));
+        expect(lines.some((line) => line.includes(type))).toBe(true);
+        const all = lines.join('\n');
+        expect(all).not.toContain('5512349901');
+        expect(all).not.toContain('5215550001111');
+        expect(all).not.toContain('Juan Pérez');
+      },
+    );
+  });
+
   it('a redelivered sale item (same deliveryId) is not ACKed or handled twice', async () => {
     const { consumer, store, feedPages, acks, sent } = setup();
     feedPages.push(

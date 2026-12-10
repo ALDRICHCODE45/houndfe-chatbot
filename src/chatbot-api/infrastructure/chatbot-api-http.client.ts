@@ -10,6 +10,7 @@ import { ConfigService } from '@nestjs/config';
 import type { AxiosRequestConfig, AxiosResponse } from 'axios';
 import { lastValueFrom } from 'rxjs';
 import type { AppConfig } from '../../config/configuration';
+import { envBoolean } from '../../config/env-boolean';
 import type {
   ChatbotApiClient,
   HumanRequestsClient,
@@ -165,7 +166,7 @@ import type {
 import type {
   BotSaleResponse,
   CancelSaleInput,
-  CancelSaleResult,
+  CancelSaleResponse,
   CreateSaleInput,
   OrderHistoryQuery,
   OrderHistoryResponse,
@@ -173,6 +174,7 @@ import type {
 } from '../domain/dtos/sales.dto';
 import {
   CancelSaleInputSchema,
+  parseCancelSaleResponse,
   CreateSaleInputSchema,
   dropInvalidHistoryFulfillmentModes,
   dropInvalidHistoryLinePets,
@@ -927,22 +929,76 @@ export class ChatbotApiHttpClient
 
   /**
    * `POST /chatbot-api/sales/:saleId/cancel` (chatbot-api §4.4.10,
-   * scope `sales:write`).
+   * scope `sales:write`). Exactly one POST (never retried).
    *
-   * No client `X-Idempotency-Key` header — the backend derives the
-   * idempotency key from `sale:cancel:<saleId>` (SHA-256 of
-   * `{saleId, actorId, reason}`); a client-minted header would be
-   * ignored / cause a `IDEMPOTENCY_KEY_CONFLICT`. The standard
-   * single-branch auth headers (`Authorization` + `X-Branch-Id`)
-   * apply as usual (ADR-16).
+   * T19a (S23, backend sale-cancel-bot-contract v2): the body depends on
+   * `CHATBOT_API_CANCEL_V2` (default false):
+   *   - off: exactly today's body `{reason, cashierUserId}` and NO
+   *     `X-Idempotency-Key` (the current backend rejects unknown keys with
+   *     400 and derives its own key `sale:cancel:<saleId>`); `customer` and
+   *     `idempotencyKey` are ignored.
+   *   - on: `{phoneCountryCode, phone, reason, cashierUserId}` +
+   *     `X-Idempotency-Key` (when given). Without `customer` nothing is sent:
+   *     `ChatbotApiError` `CANCEL_CUSTOMER_PHONE_REQUIRED` (status null).
+   * The response is read tolerantly whatever the flag says
+   * (`parseCancelSaleResponse`): today's 200, v2 200 `CANCELED` (+ `refund`),
+   * 202 `PENDING_APPROVAL`; a pending body without `saleId`/`requestId` is an
+   * `UpstreamError`. Error codes pass through verbatim (`errorCode`).
    */
-  cancelSale(saleId: string, dto: CancelSaleInput): Promise<CancelSaleResult> {
+  async cancelSale(
+    saleId: string,
+    dto: CancelSaleInput,
+  ): Promise<CancelSaleResponse> {
     const parsed = CancelSaleInputSchema.parse(dto);
-    return this.request<CancelSaleResult>({
+    const legacyBody = {
+      reason: parsed.reason,
+      cashierUserId: parsed.cashierUserId,
+    };
+    let config: AxiosRequestConfig = {
       method: 'POST',
       url: `/chatbot-api/sales/${encodeURIComponent(saleId)}/cancel`,
-      data: { reason: parsed.reason, cashierUserId: parsed.cashierUserId },
-    });
+      data: legacyBody,
+    };
+    if (this.cancelV2Enabled()) {
+      if (parsed.customer === undefined) {
+        throw new ChatbotApiError(
+          'Sale cancel v2 requires the customer phone',
+          null,
+          undefined,
+          'CANCEL_CUSTOMER_PHONE_REQUIRED',
+        );
+      }
+      config = {
+        ...config,
+        data: {
+          phoneCountryCode: parsed.customer.phoneCountryCode,
+          phone: parsed.customer.phone,
+          ...legacyBody,
+        },
+        ...(parsed.idempotencyKey === undefined
+          ? {}
+          : { headers: { 'X-Idempotency-Key': parsed.idempotencyKey } }),
+      };
+    }
+    const response = await this.requestWithResponse<unknown>(config);
+    const result = parseCancelSaleResponse(response.status, response.data);
+    if (result === null) {
+      throw new UpstreamError(
+        'Chatbot API sale cancel response was invalid',
+        response.status,
+        response.data,
+        extractErrorCode(response.data),
+      );
+    }
+    return result;
+  }
+
+  /** T19a: `CHATBOT_API_CANCEL_V2` (validated boolean, or the raw env text
+   *  read like Joi does); anything else is off. */
+  private cancelV2Enabled(): boolean {
+    const raw = this.configService.get<unknown>('CHATBOT_API_CANCEL_V2');
+    if (typeof raw === 'boolean') return raw;
+    return typeof raw === 'string' ? envBoolean(raw) : false;
   }
 
   /**

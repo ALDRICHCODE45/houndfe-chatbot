@@ -23,6 +23,21 @@ export const CancelSaleInputSchema = z.object({
     'OTHER',
   ]),
   cashierUserId: z.string().min(1),
+  /** T19a: the customer's phone (backend v2 ownership check). Sent only with
+   *  `CHATBOT_API_CANCEL_V2`; required then. */
+  customer: z
+    .object({
+      phoneCountryCode: z.string().regex(/^[0-9]{1,10}$/),
+      phone: z.string().regex(/^[0-9]{1,20}$/),
+    })
+    .optional(),
+  /** T19a: `X-Idempotency-Key` (1-128 printable). Sent only with the flag. */
+  idempotencyKey: z
+    .string()
+    .min(1)
+    .max(128)
+    .regex(/^[\x21-\x7e]+$/)
+    .optional(),
 });
 
 export interface CancelSaleInput {
@@ -35,6 +50,13 @@ export interface CancelSaleInput {
   /** UUID of the cashier / bot identity. Injected from
    *  `CHATBOT_API_CASHIER_USER_ID`; never model-supplied. */
   cashierUserId: string;
+  /** T19a: customer phone derived from the sender wa_id
+   *  (`parseMexicanWhatsAppPhone`); the client sends it only with
+   *  `CHATBOT_API_CANCEL_V2` on. */
+  customer?: { phoneCountryCode: string; phone: string };
+  /** T19a: deterministic key (`saleCancelIdempotencyKey`); sent as
+   *  `X-Idempotency-Key` only with `CHATBOT_API_CANCEL_V2` on. */
+  idempotencyKey?: string;
 }
 
 /**
@@ -64,6 +86,72 @@ export interface CancelSaleResult {
   }>;
   /** ISO 8601 timestamp of the cancel operation. */
   canceledAt: string;
+  /** Backend cancel v2 (additive; absent on today's backend). */
+  outcome?: 'CANCELED';
+  folio?: string | null;
+  canceledVia?: string | null;
+  cancelReason?: string | null;
+  /** v2 refund block (masked destination only), `null` when nothing paid. */
+  refund?: Record<string, unknown> | null;
+}
+
+/**
+ * T19a: backend cancel v2 `202 PENDING_APPROVAL` — the branch needs a team
+ * approval; the sale stays active and the result arrives on the feed.
+ */
+export interface CancelSalePendingApproval {
+  outcome: 'PENDING_APPROVAL';
+  saleId: string;
+  folio: string | null;
+  requestId: string;
+  requestFolio: string | null;
+  requestedAt: string | null;
+  /** Informational preview (masked destination); `null` when absent. */
+  refundPreview: Record<string, unknown> | null;
+}
+
+export type CancelSaleResponse = CancelSaleResult | CancelSalePendingApproval;
+
+export const isCancelPendingApproval = (
+  value: CancelSaleResponse,
+): value is CancelSalePendingApproval =>
+  // Null-safe: a legacy 200 body passes through unvalidated.
+  typeof value === 'object' &&
+  value !== null &&
+  value.outcome === 'PENDING_APPROVAL';
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+const textOrNull = (value: unknown): string | null =>
+  typeof value === 'string' && value.length > 0 ? value : null;
+
+/**
+ * T19a: tolerant cancel response read, whatever `CHATBOT_API_CANCEL_V2` says.
+ * `202` or `outcome: PENDING_APPROVAL` → the pending shape (needs a text
+ * `saleId` + `requestId`, else `null` = invalid). Any other 2xx body is
+ * today's cancel projection, returned as received (legacy behavior; v2
+ * `outcome: CANCELED` + `refund` pass through).
+ */
+export function parseCancelSaleResponse(
+  status: number,
+  body: unknown,
+): CancelSaleResponse | null {
+  const pending =
+    status === 202 || (isRecord(body) && body.outcome === 'PENDING_APPROVAL');
+  if (!pending) return body as CancelSaleResult;
+  if (!isRecord(body)) return null;
+  const saleId = textOrNull(body.saleId);
+  const requestId = textOrNull(body.requestId);
+  if (saleId === null || requestId === null) return null;
+  return {
+    outcome: 'PENDING_APPROVAL',
+    saleId,
+    folio: textOrNull(body.folio),
+    requestId,
+    requestFolio: textOrNull(body.requestFolio),
+    requestedAt: textOrNull(body.requestedAt),
+    refundPreview: isRecord(body.refundPreview) ? body.refundPreview : null,
+  };
 }
 
 /**
