@@ -11,6 +11,7 @@ Owner asked (2026-12-10) to improve prompt caching / cost after seeing a 58.4% a
 - T1 [S2, S3] Stable prompt prefix + cache key + cost guard with cached tokens. Route: gentle-ai-worker. Commit: cc8ae2b9
 - T2 [S4] Dev key for sim/eval (owner creates the key; agent wires env and docs). Route: parent inline after the owner provides it. Commit: beaa57b6
 - T3 [S3] Fix live-eval regressions after the caching change. Route: gentle-ai-worker. Commit: bb7db62d
+- T4 [S3] forgetPet guard: never delete a pet on «ya no me lo guarden» / backorder or order wording; pay-in-store policy answer states the hold duration. Route: gentle-ai-worker. Commit: —
 
 ## Log
 - L1 (2026-12-10): explorer: tools come first in the prefix and change with state (buildTools/actionTools conditional); dynamic data embedded mid system prompt (selectionContext, pendingContext, memory lines); no promptCacheKey; history last 12 turns, post-processed; up to 6 requests per customer turn (4 steps + retry + render); eval/sim share the production key; cost guard ignores cached tokens. OpenAI docs: prefix must match exactly incl. tools and their order; prompt_cache_key helps routing (~15 req/min per key); in-memory retention 5-10 min (24h only gpt-4.1 / gpt-5.x); cached input discount gpt-4o-mini 50%, gpt-4.1-mini 75%, gpt-5-mini 90%. December spend so far $3.69.
