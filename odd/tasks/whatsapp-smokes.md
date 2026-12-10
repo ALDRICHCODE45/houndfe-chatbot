@@ -15,6 +15,11 @@ Things the local simulator cannot prove (Meta delivery, templates, real media, p
 - [ ] W10. Arrived backorder (T18): when a backorder arrives, «¿ya llegó lo que aparté?» → status with [Confirmar pedido] [Ya no lo quiero]; tapping Confirmar → existing confirm incl. «¿Te lo enviamos a tu dirección o prefieres recogerlo en tienda?».
 - [ ] W11. Per-presentation restock (T7): on a real product with presentations where one is sold out and others have stock, ask for the sold-out one → «Por ahora no tenemos «… (X)»; sí tengo … ¿Quieres que consulte…?» → «sí» → registered; when the team answers in the POS → notice naming the presentation with [Sí, apártamelo] → tap → BO with the presentation name.
 - [ ] W12. New number restock notice (T7 side fix): a number that never chatted before asks only for a restock of a sold-out product → after the team answers, the estimate notice arrives.
+- [ ] W13. Location pin (T21): send a real 📍 with nothing open → «Gracias por tu ubicación. ¿Es para un envío?…»; send one while giving a new address → «…la agregué como referencia…»; POS inbox still shows the location.
+- [ ] W14. Clear cart (T21): «vacíame el carrito» → [Sí, vaciar] [No] render; Sí empties, No keeps; «guárdamelo para mañana» → explanation that the cart stays.
+- [ ] W15. Partial stock (T21): ask more units than in stock → «Solo tengo N de «X». ¿Te agrego las N?» + [Sí, agregar N] adds them.
+- [ ] W16. After hours: «quiero hablar con una persona» (slot offer) then «borra mis datos» → the forget confirmation, not «no entendí qué horario».
+- [ ] W17. Arrived backorder paraphrase (T22): «¿y la arena ya llegó?» with a RESERVED backorder → reply carries [Confirmar pedido] [Ya no lo quiero].
 
 ## Done
 - [x] Steps 1-6, 8-10 of the 2026-12-08/09 live audit (see natural-language.md L13-L23).
