@@ -108,7 +108,7 @@ describe('store credit in the customer-state snapshot (T19i)', () => {
     restockRequests: [],
   };
 
-  it('a positive balance is a fact; 0 says none; unknown / not wired adds nothing', () => {
+  it('a positive balance is a fact; 0 says none; not wired adds nothing; unknown is listed as not read (T19j W5)', () => {
     expect(
       customerStateContext({ ...base, storeCreditBalanceCents: 45900 }, null),
     ).toContain('- Saldo a favor: $459.00 (lo puede usar en sus pedidos).');
@@ -119,6 +119,6 @@ describe('store credit in the customer-state snapshot (T19i)', () => {
     expect(unchanged).not.toContain('saldo');
     expect(
       customerStateContext({ ...base, storeCreditBalanceCents: null }, null),
-    ).toBe(unchanged);
+    ).toBe(`${unchanged}\n- No se pudo consultar: saldo a favor.`);
   });
 });

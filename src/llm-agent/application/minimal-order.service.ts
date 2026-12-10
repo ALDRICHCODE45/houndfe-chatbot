@@ -18,6 +18,7 @@ import { saleCancelV2Enabled } from '../../chatbot-api/domain/sale-cancel-flag';
 import { storeCreditBalanceOf } from '../../chatbot-api/domain/dtos/customers.dto';
 import {
   STORE_CREDIT_OFFER_PROMPT,
+  STORE_CREDIT_REST_PENDING_REPLY,
   storeCreditOfferQuestion,
   storeCreditSummaryLines,
 } from '../domain/store-credit';
@@ -32,6 +33,7 @@ import {
   checkoutErrorMismatches,
   type CheckoutPickupLocation,
   type CreateCheckoutInput,
+  type SalePaymentState,
 } from '../../chatbot-api/domain/dtos/checkout.dto';
 import {
   PACKAGING_DATA_MISSING,
@@ -102,6 +104,7 @@ import { backorderLineDecision } from './minimal-backorder-checkout';
 import { sourceDecisionOf } from './minimal-backorder-confirm.service';
 import { paymentMethodsFor } from '../domain/payment-methods';
 import {
+  MINIMAL_PAYMENT_ALREADY_PAID_REPLY,
   MINIMAL_PAYMENT_BUTTONS_PROMPT,
   MINIMAL_PAYMENT_QUESTION,
 } from './minimal-payment.service';
@@ -164,6 +167,15 @@ const STORE_CREDIT_SHORT_MARKER = Symbol(
 const PROMO_REPRICE_MARKER = Symbol('minimal-order.promo-reprice').toString();
 /** Test seam for quote expiry; production uses `Date.now`. */
 export const MINIMAL_ORDER_CLOCK = Symbol('MINIMAL_ORDER_CLOCK');
+/**
+ * natural-language T19j (W2): the id of the newest message Meta accepted
+ * for the sender (the T19d last-outbound rule of the cancel question);
+ * `null` when there is none. Absent: a typed answer to the store credit
+ * offer is never bound (fails closed).
+ */
+export const MINIMAL_ORDER_LAST_OUTBOUND = Symbol(
+  'MINIMAL_ORDER_LAST_OUTBOUND',
+);
 export const MINIMAL_ORDER_CHANGED_REPLY =
   'Su pedido cambió desde el último resumen; no se creó ningún pedido. Revise el resumen actualizado:';
 export const MINIMAL_ORDER_PHONE_AMBIGUOUS_REPLY =
@@ -327,9 +339,15 @@ export function minimalOrderCreatedReply(
   pickupLocation: CheckoutPickupLocation | null | undefined,
   /** natural-language T19i: the store credit the backend applied. */
   storeCreditAppliedCents = 0,
+  /** T19j (B1): what is left to pay as the backend said (`debtCents`);
+   *  `'unknown'`: credit applied but the rest could not be read (the total
+   *  is never shown as what is left to pay). Absent: total − credit. */
+  due?: number | 'unknown',
 ): string {
-  const total = (label: string, note: string | null) =>
-    `${bold(`${label}:`)} ${money(sale.totalCents)}${note === null ? '' : ` (${note})`}`;
+  const label = (name: string) =>
+    due === 'unknown' && name === 'Total a pagar' ? 'Total del pedido' : name;
+  const total = (name: string, note: string | null) =>
+    `${bold(`${label(name)}:`)} ${money(sale.totalCents)}${note === null ? '' : ` (${note})`}`;
   return [
     sectionTitle('¡Pedido registrado!', TITLE_EMOJI.created),
     ...(sale.folio === null ? [] : [`${bold('Folio:')} ${sale.folio}`]),
@@ -343,9 +361,13 @@ export function minimalOrderCreatedReply(
         : shipping.customerChargeCents === 0
           ? [total('Total a pagar', 'envío sin costo')]
           : [total('Total a pagar', 'envío incluido')]),
-    ...(storeCreditAppliedCents > 0
-      ? storeCreditSummaryLines(storeCreditAppliedCents, sale.totalCents)
-      : []),
+    ...(due === 'unknown'
+      ? []
+      : storeCreditAppliedCents > 0
+        ? storeCreditSummaryLines(storeCreditAppliedCents, sale.totalCents, due)
+        : due !== undefined && due !== sale.totalCents
+          ? [bold(`Resta por pagar: ${money(due)}`)]
+          : []),
     ...pickupLocationLines(pickupLocation),
   ].join('\n');
 }
@@ -360,6 +382,8 @@ interface OrderPlaced {
   location?: CustomerReplyLocation;
   /** T19i: paid in full with store credit: no payment step. */
   paid?: boolean;
+  /** T19j (B1): credit applied, the rest unknown: no payment step yet. */
+  noPaymentStep?: boolean;
 }
 
 /** Restock backorder T5b: the checkout refused a backorder line; nothing was created. */
@@ -370,7 +394,7 @@ interface BackorderRefused {
 /** The customer reply for a created order: text plus one button per method. */
 function orderReply(value: string | OrderPlaced): MinimalCheckoutReply {
   if (typeof value === 'string') return { reply: value };
-  if (value.paid === true)
+  if (value.paid === true || value.noPaymentStep === true)
     return {
       reply: value.reply,
       ...(value.location === undefined ? {} : { location: value.location }),
@@ -443,12 +467,17 @@ export class MinimalOrderService {
       balanceCents: number;
       expiresAt: number;
       armed: boolean;
+      /** T19j (W1): the cart lines the offer was made for. */
+      cartKey: string;
+      /** T19j (W2): the ids Meta accepted for it (the T19d rule). */
+      sentIds: readonly string[];
     }
   >();
-  /** T19i: the customer's answer per sender (use the credit or not). */
+  /** T19i: the customer's answer per sender (use the credit or not).
+   *  T19j (W1): bound to the cart lines it was given for. */
   private readonly creditChoices = new Map<
     string,
-    { use: boolean; expiresAt: number }
+    { use: boolean; expiresAt: number; cartKey: string }
   >();
   /** T19i: STORE_CREDIT_INSUFFICIENT's available cents (send → consume). */
   private readonly creditShortfalls = new Map<string, number | null>();
@@ -473,6 +502,13 @@ export class MinimalOrderService {
     // Multi-pet T4b (S8): after an order the prospect's local pets are
     // uploaded (the checkout may have created the Customer); optional.
     @Optional() private readonly pets?: CustomerPetsService,
+    // natural-language T19j (W2): the newest outbound id (T19d rule) for a
+    // typed answer to the store credit offer; absent: never bound.
+    @Optional()
+    @Inject(MINIMAL_ORDER_LAST_OUTBOUND)
+    private readonly lastOutboundId?: (
+      senderId: string,
+    ) => Promise<string | null>,
   ) {
     this.now = now ?? (() => Date.now());
     this.confirmation = new DurableOrderConfirmation(
@@ -553,9 +589,10 @@ export class MinimalOrderService {
 
   /**
    * natural-language T19i: the answer to «¿Lo usamos en este pedido?» (a tap
-   * of [Sí, usar saldo] / [No], or the typed yes / no): kept for this order,
-   * then the summary (with the credit when `use`) for a fresh SÍ. A tap on
-   * an older offer still records the answer: the summary is what binds.
+   * of [Sí, usar saldo] / [No], or the typed yes / no): kept for this order
+   * (its cart lines), then the summary (with the credit when `use`) for a
+   * fresh SÍ. T19j (W1): only the live offer's answer is recorded; a tap on
+   * an older offer re-shows the live one (or asks again when none is live).
    */
   async answerStoreCredit(
     senderId: string,
@@ -564,13 +601,35 @@ export class MinimalOrderService {
     inboundEvent: unknown,
   ): Promise<MinimalCheckoutReply> {
     const live = this.storeCreditOfferStatus(senderId);
+    const offer = this.creditOffers.get(senderId);
+    if (live === null || offer === undefined || live.reference !== reference) {
+      this.logger.log(
+        `store credit offer answered: stale live=${live === null ? 'none' : 'other'}`,
+      );
+      if (offer !== undefined && live !== null) {
+        // The live offer again, same reference (its buttons stay valid).
+        offer.armed = false;
+        offer.sentIds = [];
+        return this.presentCreditOffer(senderId, offer);
+      }
+      return this.prepareOrder(senderId, inboundEvent);
+    }
     this.creditOffers.delete(senderId);
-    this.logger.log(
-      `store credit offer answered: use=${use} live=${live !== null && live.reference === reference}`,
-    );
+    return this.recordCreditChoice(senderId, offer.cartKey, use, inboundEvent);
+  }
+
+  /** T19i: the answer to the live offer is kept, then the summary. */
+  private recordCreditChoice(
+    senderId: string,
+    cartKey: string,
+    use: boolean,
+    inboundEvent: unknown,
+  ): Promise<MinimalCheckoutReply> {
+    this.logger.log(`store credit offer answered: use=${use} live=true`);
     this.creditChoices.set(senderId, {
       use,
       expiresAt: this.now() + STORE_CREDIT_CHOICE_TTL_MS,
+      cartKey,
     });
     return this.prepareOrder(senderId, inboundEvent);
   }
@@ -592,14 +651,19 @@ export class MinimalOrderService {
     }
     // T19i: the typed answer to the store credit offer (once it was sent).
     const creditOffer = this.storeCreditOfferStatus(input.senderId);
-    if (creditOffer !== null) {
+    const offered = this.creditOffers.get(input.senderId);
+    if (creditOffer !== null && offered !== undefined) {
+      // Spent before any await (a double answer is read once).
       this.creditOffers.delete(input.senderId);
       const verdict = creditOffer.armed ? storeCreditVerdict(input.text) : null;
       if (verdict === null) return null;
-      return this.answerStoreCredit(
+      // T19j (W2, T19d rule): only while the offer is still the newest
+      // message the customer got from us.
+      if (!(await this.offerStillLast(input.senderId, offered))) return null;
+      return this.recordCreditChoice(
         input.senderId,
+        offered.cartKey,
         verdict === 'accept',
-        creditOffer.reference,
         input.inboundEvent,
       );
     }
@@ -752,6 +816,8 @@ export class MinimalOrderService {
             'pickupLocation' in status.checkout
               ? status.checkout.pickupLocation
               : undefined,
+            undefined,
+            status.paymentState,
           ),
         };
       }
@@ -805,7 +871,10 @@ export class MinimalOrderService {
     lead?: string,
   ): Promise<MinimalCheckoutReply | null> {
     if (!this.storeCreditOn || snapshot.customerId === '') return null;
-    if (balanceOverride === undefined && this.liveCreditChoice(senderId))
+    if (
+      balanceOverride === undefined &&
+      this.liveCreditChoice(senderId, snapshot) !== null
+    )
       return null;
     const balance = balanceOverride ?? (await this.readBalance(senderId));
     if (balance === null || balance <= 0) return null;
@@ -814,31 +883,80 @@ export class MinimalOrderService {
       balanceCents: balance,
       expiresAt: this.now() + STORE_CREDIT_OFFER_TTL_MS,
       armed: false,
+      cartKey: creditCartKey(snapshot),
+      sentIds: [] as readonly string[],
     };
     this.creditOffers.set(senderId, offer);
     this.logger.log('store credit offered before the summary');
-    const question = storeCreditOfferQuestion(balance);
+    return this.presentCreditOffer(senderId, offer, lead);
+  }
+
+  /** T19i: the offer's text and buttons; armed (with the ids Meta
+   *  accepted, T19j W2) once sent. */
+  private presentCreditOffer(
+    senderId: string,
+    offer: NonNullable<ReturnType<typeof this.creditOffers.get>>,
+    lead?: string,
+  ): MinimalCheckoutReply {
+    const question = storeCreditOfferQuestion(offer.balanceCents);
+    const onSent = (providerMessageIds?: readonly string[]) => {
+      if (this.creditOffers.get(senderId) !== offer) return;
+      offer.armed = true;
+      offer.sentIds = (providerMessageIds ?? []).filter(
+        (id) => typeof id === 'string' && id !== '',
+      );
+    };
     return {
       reply: lead === undefined ? question : `${lead} ${question}`,
       interactive: storeCreditButtons(
         offer.reference,
         STORE_CREDIT_OFFER_PROMPT,
       ),
-      onSent: () => {
-        if (this.creditOffers.get(senderId) === offer) offer.armed = true;
-      },
+      onSent,
     };
   }
 
-  /** T19i: the customer's live answer (`true` once answered). */
-  private liveCreditChoice(senderId: string): boolean {
+  /**
+   * T19j (W2): the T19d rule — the offer is the newest outbound message
+   * (one of the ids Meta accepted for it). Not sent, no reader, no record,
+   * an unreadable record or a newer message → false.
+   */
+  private async offerStillLast(
+    senderId: string,
+    offer: { sentIds: readonly string[] },
+  ): Promise<boolean> {
+    let reason: string | null = null;
+    if (offer.sentIds.length === 0) reason = 'not_sent';
+    else if (this.lastOutboundId === undefined) reason = 'no_record';
+    else
+      try {
+        const last = await this.lastOutboundId(senderId);
+        reason =
+          last === null
+            ? 'no_outbound'
+            : offer.sentIds.includes(last)
+              ? null
+              : 'newer_outbound';
+      } catch {
+        reason = 'unreadable';
+      }
+    if (reason !== null)
+      this.logger.log(`store credit offer spent: typed reply ${reason}`);
+    return reason === null;
+  }
+
+  /** T19i: the customer's live answer for these cart lines (T19j W1). */
+  private liveCreditChoice(
+    senderId: string,
+    snapshot: MinimalOrderSnapshot,
+  ): { use: boolean } | null {
     const choice = this.creditChoices.get(senderId);
-    if (choice === undefined) return false;
+    if (choice === undefined) return null;
     if (this.now() >= choice.expiresAt) {
       this.creditChoices.delete(senderId);
-      return false;
+      return null;
     }
-    return true;
+    return choice.cartKey === creditCartKey(snapshot) ? choice : null;
   }
 
   /** T19i: the snapshot with the chosen credit (= min(balance, payable)). */
@@ -847,10 +965,7 @@ export class MinimalOrderService {
     snapshot: MinimalOrderSnapshot,
   ): Promise<MinimalOrderSnapshot> {
     if (!this.storeCreditOn || snapshot.customerId === '') return snapshot;
-    if (
-      !this.liveCreditChoice(senderId) ||
-      this.creditChoices.get(senderId)?.use !== true
-    )
+    if (this.liveCreditChoice(senderId, snapshot)?.use !== true)
       return snapshot;
     const balance = await this.readBalance(senderId);
     const credit = Math.min(balance ?? 0, minimalOrderPayableCents(snapshot));
@@ -897,6 +1012,7 @@ export class MinimalOrderService {
     this.creditChoices.set(senderId, {
       use: false,
       expiresAt: this.now() + STORE_CREDIT_CHOICE_TTL_MS,
+      cartKey: creditCartKey(fresh.snapshot),
     });
     const offer = this.offer(senderId, inboundEvent, fresh.snapshot);
     return offer.onSent === undefined
@@ -1257,6 +1373,12 @@ export class MinimalOrderService {
           idempotencyKey: randomUUID(),
           idempotencyFingerprint: digest,
           idempotencyAttempts: 1,
+          // T19j (B1): the credit this payload carries, kept with its key
+          // (a recovered sale under the key had exactly this applied).
+          ...(snapshot.storeCreditCents !== undefined &&
+          snapshot.storeCreditCents > 0
+            ? { idempotencyStoreCreditCents: snapshot.storeCreditCents }
+            : {}),
         });
       } else if (cart.idempotencyFingerprint === digest) {
         keyed = structuredClone({
@@ -1301,6 +1423,7 @@ export class MinimalOrderService {
               snapshot.shipping,
               own.pickupLocation,
               checkoutFirstName(snapshot),
+              own.paymentState,
             )
           : MINIMAL_ORDER_AMBIGUOUS_OUTCOME_REPLY;
       }
@@ -1338,6 +1461,7 @@ export class MinimalOrderService {
             snapshot.shipping,
             own.pickupLocation,
             checkoutFirstName(snapshot),
+            own.paymentState,
           );
         earlierResolved = own.kind === 'absent';
       }
@@ -1376,6 +1500,7 @@ export class MinimalOrderService {
       const unkeyed = structuredClone({ ...keyed, idempotencyKey: '' });
       delete unkeyed.idempotencyFingerprint;
       delete unkeyed.idempotencyAttempts;
+      delete unkeyed.idempotencyStoreCreditCents;
       if (petRefusal) {
         // Multi-pet T5a R4: the same order without pets (products and prices
         // unchanged) under a new key; the stale current pet goes too. The
@@ -1585,6 +1710,8 @@ export class MinimalOrderService {
         kind: 'sale';
         sale: PlacedSaleIdentity;
         pickupLocation?: CheckoutPickupLocation | null;
+        /** T19j: the status read's live payment state, when sent. */
+        paymentState?: SalePaymentState;
       }
     | { kind: 'absent' | 'unknown' }
   > {
@@ -1599,6 +1726,9 @@ export class MinimalOrderService {
           'pickupLocation' in status.checkout
             ? status.checkout.pickupLocation
             : undefined,
+        ...(status.paymentState === undefined
+          ? {}
+          : { paymentState: status.paymentState }),
       };
     } catch {
       return { kind: 'unknown' };
@@ -1612,26 +1742,31 @@ export class MinimalOrderService {
     shipping?: { mode: 'pickup' } | { customerChargeCents: number },
     pickupLocation?: CheckoutPickupLocation | null,
     firstName?: string | null,
+    /** T19j (B1): the status read's top-level live payment state. */
+    paymentState?: SalePaymentState,
   ): Promise<OrderPlaced> {
     // Pay in store S3 (always on, odd/tasks/env-cleanup.md S2): a pickup
     // order keeps its checkout key (the feed notices read the live hold with
     // it) and its branch.
     const checkoutKey = checkoutKeyOf(stored);
-    // T19i (contract T4-7): the store credit the backend applied; covering
-    // the whole total, the order is paid (no payment step, no hold).
-    const appliedRaw = (sale as { storeCreditAppliedCents?: unknown })
-      .storeCreditAppliedCents;
-    const credit =
-      typeof appliedRaw === 'number' &&
-      Number.isSafeInteger(appliedRaw) &&
-      appliedRaw > 0
-        ? appliedRaw
-        : 0;
-    const paidByCredit = credit > 0 && credit >= sale.totalCents;
+    // T19i / T19j (B1): the store credit the backend applied, else the one
+    // sent under this key; paid and what is left come from the backend.
+    const settled = placedSettlement(
+      sale,
+      sentStoreCreditOf(stored),
+      paymentState,
+    );
+    const credit = settled.creditCents;
+    const paid = settled.kind === 'paid';
+    const dueUnknown = settled.kind === 'unknown';
+    if (credit > 0 || settled.kind !== 'unpaid')
+      this.logger.log(
+        `order placed: settlement=${settled.kind} credit=${credit > 0 ? 'yes' : 'no'}`,
+      );
     this.creditChoices.delete(senderId);
     this.creditOffers.delete(senderId);
     const payInStore =
-      !paidByCredit &&
+      !paid &&
       shipping !== undefined &&
       !('customerChargeCents' in shipping) &&
       checkoutKey !== null;
@@ -1644,7 +1779,9 @@ export class MinimalOrderService {
         folio: sale.folio,
         totalCents: sale.totalCents,
         ...(credit > 0 ? { storeCreditCents: credit } : {}),
-        ...(paidByCredit ? { paid: true as const } : {}),
+        ...(settled.kind === 'due' ? { amountDueCents: settled.dueCents } : {}),
+        ...(dueUnknown ? { amountDueUnknown: true as const } : {}),
+        ...(paid ? { paid: true as const } : {}),
         ...(payInStore
           ? {
               pickup: {
@@ -1680,16 +1817,33 @@ export class MinimalOrderService {
       pickupLocation === null || pickupLocation === undefined
         ? undefined
         : storePin(pickupLocation);
+    const created = minimalOrderCreatedReply(
+      sale,
+      shipping,
+      pickupLocation,
+      credit,
+      settled.kind === 'due'
+        ? settled.dueCents
+        : dueUnknown
+          ? 'unknown'
+          : paid && credit > 0
+            ? 0
+            : undefined,
+    );
+    const next = paid
+      ? credit >= sale.totalCents
+        ? MINIMAL_ORDER_STORE_CREDIT_PAID_REPLY
+        : MINIMAL_PAYMENT_ALREADY_PAID_REPLY
+      : dueUnknown
+        ? STORE_CREDIT_REST_PENDING_REPLY
+        : MINIMAL_PAYMENT_QUESTION;
     return {
-      reply: `${minimalOrderCreatedReply(sale, shipping, pickupLocation, credit)}\n\n${
-        paidByCredit
-          ? MINIMAL_ORDER_STORE_CREDIT_PAID_REPLY
-          : MINIMAL_PAYMENT_QUESTION
-      }`,
+      reply: `${created}\n\n${next}`,
       saleId: sale.saleId,
       payInStore,
       ...(location === undefined ? {} : { location }),
-      ...(paidByCredit ? { paid: true } : {}),
+      ...(paid ? { paid: true } : {}),
+      ...(dueUnknown ? { noPaymentStep: true } : {}),
     };
   }
 
@@ -1759,4 +1913,83 @@ function storeCreditVerdict(text: string): 'accept' | 'decline' | null {
   )
     return 'accept';
   return classifyConfirmationReply(text);
+}
+
+/**
+ * natural-language T19j (B1): how a placed sale stands. `paid`: nothing
+ * left; `due`: what is left (`dueCents`), stored on the placed sale;
+ * `unpaid`: today's order (no credit, nothing paid: the total is due);
+ * `unknown`: credit was applied but what is left cannot be read.
+ */
+type PlacedSettlement =
+  | { kind: 'paid' | 'unpaid' | 'unknown'; creditCents: number }
+  | { kind: 'due'; creditCents: number; dueCents: number };
+
+/** A non-negative safe integer, else `undefined`. */
+const countOf = (value: unknown): number | undefined =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+    ? value
+    : undefined;
+
+/** T19j (B1): the credit sent under the slot's key (`0`: none / unknown). */
+function sentStoreCreditOf(stored: unknown): number {
+  if (typeof stored !== 'object' || stored === null) return 0;
+  return (
+    countOf(
+      (stored as { idempotencyStoreCreditCents?: unknown })
+        .idempotencyStoreCreditCents,
+    ) ?? 0
+  );
+}
+
+/**
+ * T19j (B1): decided from the backend first — `paymentStatus` /
+ * `debtCents` of the sale (paid = PAID or no debt; what is left = the
+ * debt; checkout-time values, so a live `paymentState` PAID also counts)
+ * — then the status read's `paymentState`, then the credit sent
+ * under the key (the backend applied exactly that). A sale with credit is
+ * never `unpaid` (the full total is never what is left).
+ */
+function placedSettlement(
+  sale: PlacedSaleIdentity,
+  sentCreditCents: number,
+  paymentState: SalePaymentState | undefined,
+): PlacedSettlement {
+  const facts = sale as {
+    paymentStatus?: unknown;
+    debtCents?: unknown;
+    storeCreditAppliedCents?: unknown;
+  };
+  const applied = countOf(facts.storeCreditAppliedCents) ?? 0;
+  const creditCents = applied > 0 ? applied : sentCreditCents;
+  const debt = countOf(facts.debtCents);
+  const status = facts.paymentStatus;
+  // The sale's fields are checkout-time values; a live PAID also counts.
+  if (status === 'PAID' || debt === 0 || paymentState === 'PAID')
+    return { kind: 'paid', creditCents };
+  if (debt !== undefined && (creditCents > 0 || debt !== sale.totalCents))
+    return { kind: 'due', creditCents, dueCents: debt };
+  if (creditCents > 0) {
+    const dueCents = Math.max(0, sale.totalCents - creditCents);
+    return dueCents === 0
+      ? { kind: 'paid', creditCents }
+      : { kind: 'due', creditCents, dueCents };
+  }
+  if (
+    debt === undefined &&
+    (status === 'PARTIAL' || paymentState === 'PARTIALLY_PAID')
+  )
+    return { kind: 'unknown', creditCents };
+  return { kind: 'unpaid', creditCents };
+}
+
+/** T19j (W1): the cart lines a store credit offer / answer belongs to. */
+function creditCartKey(snapshot: MinimalOrderSnapshot): string {
+  return JSON.stringify(
+    snapshot.items
+      .map(
+        (item) => `${item.productId}|${item.variantId ?? ''}|${item.quantity}`,
+      )
+      .sort(),
+  );
 }

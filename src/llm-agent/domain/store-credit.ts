@@ -38,15 +38,25 @@ export const STORE_CREDIT_OFFER_PROMPT = '¿Usamos su saldo a favor?';
 export function storeCreditSummaryLines(
   appliedCents: number,
   totalCents: number,
+  /** natural-language T19j (B1): what is left as the backend said
+   *  (`debtCents`); absent: total − applied. */
+  restCents?: number,
 ): string[] {
-  const rest = Math.max(0, totalCents - appliedCents);
+  const rest = restCents ?? Math.max(0, totalCents - appliedCents);
   return [
     `${bold('Saldo a favor:')} -${money(appliedCents)}`,
-    rest === 0
+    rest === 0 && appliedCents >= totalCents
       ? `${bold(`Resta por pagar: ${money(0)}`)} (se paga completo con su saldo a favor)`
       : bold(`Resta por pagar: ${money(rest)}`),
   ];
 }
+
+/**
+ * natural-language T19j (B1): an order placed with store credit whose
+ * remaining amount could not be read (no bank details with a wrong amount).
+ */
+export const STORE_CREDIT_REST_PENDING_REPLY =
+  'Su pedido quedó registrado con su saldo a favor; le confirmo el monto restante por aquí.';
 
 const fold = (text: string): string =>
   text

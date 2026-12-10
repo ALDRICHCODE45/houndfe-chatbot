@@ -2,6 +2,7 @@ import { Logger } from '@nestjs/common';
 import type { OrderHistoryResponse } from '../../chatbot-api/domain/dtos/sales.dto';
 import { ChatbotApiError } from '../../chatbot-api/domain/errors';
 import { saleCancelIdempotencyKey } from '../../chatbot-api/domain/sale-cancel-idempotency';
+import { applyCustomerStyle } from '../domain/customer-style';
 import { MinimalSaleCancelService } from './minimal-sale-cancel.service';
 
 /**
@@ -498,6 +499,121 @@ describe('cancel of a sale paid with store credit (T19i, contract T4-3)', () => 
     await w.ask('cancela mi pedido');
     expect(replyOf(await w.say('sí'))).toBe(
       'Listo, cancelé su pedido *A-202612-000046*.',
+    );
+  });
+});
+
+describe('202 of a sale paid partly with store credit (T19j W4; contract T4.1)', () => {
+  beforeEach(() => {
+    jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  const SPLIT_ORDER = order({
+    totalCents: 89800,
+    paidCents: 89800,
+    payments: [
+      { method: 'STORE_CREDIT', amountCents: 70000, reference: null },
+      { method: 'TRANSFER', amountCents: 19800, reference: null },
+    ],
+  });
+  const LEAD =
+    'Su solicitud de cancelación del pedido *A-202612-000046* quedó en revisión con el equipo (folio S-000241); le aviso por aquí.';
+  const MASKED = {
+    type: 'BANK_TRANSFER',
+    holderName: 'Juan Pérez',
+    bankName: 'BBVA MEXICO',
+    clabeLast4: '1234',
+  };
+  const pending = (preview: Record<string, unknown>) => ({
+    outcome: 'PENDING_APPROVAL',
+    saleId: SALE,
+    folio: FOLIO,
+    requestId: 'req-1',
+    requestFolio: 'S-000241',
+    requestedAt: '2026-12-10T18:02:11.000Z',
+    refundPreview: {
+      paidCents: 89800,
+      expectedDeductions: [
+        { kind: 'SHIPPING', amountCents: 9900, percent: null },
+      ],
+      expectedNetCents: 79900,
+      destination: MASKED,
+      ...preview,
+    },
+  });
+
+  /** Paid order → choice → Transferencia → CLABE → [Sí, es correcta] → 202. */
+  async function toPending(
+    history: OrderHistoryResponse[],
+    preview: Record<string, unknown>,
+  ) {
+    const { w } = await toChoice(history);
+    await w.say('Transferencia', BANK_ID);
+    await w.say(`${CLABE} Juan Pérez`);
+    w.api.cancelSale.mockResolvedValueOnce(pending(preview));
+    return w.say('Sí', `sale_cancel:account_ok:${SALE}:attempt1:rb1`);
+  }
+
+  it('with the preview split: the balance part and the money part to the account', async () => {
+    const done = await toPending([SPLIT_ORDER], {
+      expectedStoreCreditedCents: 70000,
+      expectedRefundPendingCents: 9900,
+    });
+    expect(replyOf(done)).toBe(
+      `${LEAD} Si la aprueban, le regresamos $700.00 a su saldo a favor y le reembolsamos $99.00 (se descuenta el envío, $99.00) a la cuenta terminación 1234.`,
+    );
+  });
+
+  it('without the split (an older 202 replayed) and credit paid: neutral, never the whole net to the account', async () => {
+    const done = await toPending([SPLIT_ORDER], {});
+    expect(replyOf(done)).toBe(
+      `${LEAD} Si la aprueban, lo que pagó con saldo a favor vuelve a su saldo y le reembolsamos el resto (se descuenta el envío, $99.00) a la cuenta terminación 1234.`,
+    );
+    expect(replyOf(done)).not.toContain('$799.00');
+  });
+
+  it('still holds: no credit paid and no split → today’s copy with the expected net', async () => {
+    const done = await toPending([order()], {
+      paidCents: 45900,
+      expectedDeductions: [],
+      expectedNetCents: 45900,
+    });
+    expect(replyOf(done)).toBe(
+      `${LEAD} Si la aprueban, le reembolsamos $459.00 a la cuenta terminación 1234.`,
+    );
+  });
+
+  it('a split with nothing to the balance → today’s copy with the money part', async () => {
+    const done = await toPending([order()], {
+      paidCents: 45900,
+      expectedDeductions: [],
+      expectedNetCents: 45900,
+      expectedStoreCreditedCents: 0,
+      expectedRefundPendingCents: 45900,
+    });
+    expect(replyOf(done)).toBe(
+      `${LEAD} Si la aprueban, le reembolsamos $459.00 a la cuenta terminación 1234.`,
+    );
+  });
+
+  it('tú pairs of the split and neutral copies', async () => {
+    const tu = {
+      register: 'tu' as const,
+      emojis: false,
+      tone: 'casual' as const,
+    };
+    const split = await toPending([SPLIT_ORDER], {
+      expectedStoreCreditedCents: 70000,
+      expectedRefundPendingCents: 9900,
+    });
+    expect(applyCustomerStyle(replyOf(split), tu)).toContain(
+      'Si la aprueban, te regresamos $700.00 a tu saldo a favor y te reembolsamos $99.00',
+    );
+    const neutral = await toPending([SPLIT_ORDER], {});
+    expect(applyCustomerStyle(replyOf(neutral), tu)).toContain(
+      'Si la aprueban, lo que pagaste con saldo a favor vuelve a tu saldo y te reembolsamos el resto',
     );
   });
 });

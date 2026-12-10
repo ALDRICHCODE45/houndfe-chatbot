@@ -69,7 +69,7 @@ const freeQuote = (): ShippingQuoteResponse => ({
 type Decision = {
   reply: string;
   interactive?: CustomerReplyInteractive;
-  onSent?: () => void;
+  onSent?: (providerMessageIds?: readonly string[]) => void;
 };
 
 async function setup(
@@ -187,6 +187,8 @@ async function setup(
   const shipping = new MinimalShippingService(store, cart, checkout, quotes, {
     register: async () => undefined,
   });
+  // T19j (W2): the newest outbound id Meta accepted (T19d rule).
+  let lastOutbound: string | null = null;
   const order = new MinimalOrderService(
     client,
     store,
@@ -194,6 +196,12 @@ async function setup(
     checkout,
     config,
     shipping,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    () => Promise.resolve(lastOutbound),
   );
   let script: unknown[] = [];
   let calls = 0;
@@ -250,7 +258,8 @@ async function setup(
       ...(interactiveReplyId === undefined ? {} : { interactiveReplyId }),
     });
     if (result.kind !== 'handled') throw new Error('reply');
-    result.onSent?.();
+    lastOutbound = `wamid.out${n}`;
+    result.onSent?.([lastOutbound]);
     return result;
   };
   /** Delivery flow scripted the way the model runs it today. */

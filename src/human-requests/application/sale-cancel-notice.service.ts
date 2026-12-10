@@ -163,6 +163,8 @@ export class SaleCancelNoticeService implements SaleCancelHandler {
             item.payload.amountCents,
             item.payload.clabeLast4,
             item.payload.toStoreCredit === true,
+            // T19j (W3): the money / balance parts, or neutral (null).
+            item.payload.parts ?? null,
           ),
           style,
         );

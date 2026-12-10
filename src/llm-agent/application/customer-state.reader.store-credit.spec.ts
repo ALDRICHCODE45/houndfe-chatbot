@@ -1,5 +1,6 @@
 import { Logger } from '@nestjs/common';
 import { ChatbotApiError } from '../../chatbot-api/domain/errors';
+import { customerStateContext } from '../domain/customer-state';
 import { CustomerStateReader } from './customer-state.reader';
 
 /**
@@ -62,5 +63,49 @@ describe('CustomerStateReader store credit (T19i)', () => {
   it('not wired (flag off): no balance key at all (snapshot unchanged)', async () => {
     const state = await new CustomerStateReader({}).read(SENDER);
     expect(state).not.toHaveProperty('storeCreditBalanceCents');
+  });
+});
+
+describe('snapshot context: store credit (T19j W5)', () => {
+  const base = {
+    readAt: new Date('2026-12-10T18:00:00.000Z'),
+    backorders: [],
+    orders: [],
+    restockRequests: [],
+  };
+
+  it('an unknown balance (wired, unreadable) is listed as not read, so the model never says there is none', () => {
+    const context = customerStateContext(
+      { ...base, storeCreditBalanceCents: null },
+      null,
+    );
+    expect(context).toContain('- No se pudo consultar: saldo a favor.');
+    expect(context).not.toContain('Sin saldo a favor');
+    // The three read parts still say they are empty.
+    expect(context).toContain(
+      '- Sin pedidos apartados, pedidos en curso ni consultas de reposición abiertas.',
+    );
+  });
+
+  it('with other parts unread too, the balance joins the same list', () => {
+    const context = customerStateContext(
+      { ...base, orders: null, storeCreditBalanceCents: null },
+      null,
+    );
+    expect(context).toContain(
+      '- No se pudo consultar: pedidos, saldo a favor.',
+    );
+  });
+
+  it('still holds: a known balance is a fact; not wired (flag off) adds nothing', () => {
+    expect(
+      customerStateContext({ ...base, storeCreditBalanceCents: 45900 }, null),
+    ).toContain('- Saldo a favor: $459.00 (lo puede usar en sus pedidos).');
+    expect(
+      customerStateContext({ ...base, storeCreditBalanceCents: 0 }, null),
+    ).toContain('- Sin saldo a favor.');
+    const off = customerStateContext(base, null);
+    expect(off).not.toContain('saldo a favor');
+    expect(off).not.toContain('No se pudo consultar');
   });
 });

@@ -11,6 +11,7 @@ import {
   maskedDestinationType,
   readRefundDeductions,
   readRefundSplit,
+  readRefundPreviewSplit,
   type CancelSaleInput,
   type CancelSaleResponse,
   type OrderHistoryResponse,
@@ -154,6 +155,8 @@ type Pending =
       readonly attempt: string;
       /** T19i: what was paid in money (the destination question's $X). */
       readonly refundCents: number | null;
+      /** T19j (W4): part of the sale was paid with store credit. */
+      readonly creditPaid?: boolean;
       readonly expiresAt: number;
       /** T19d: the ids Meta accepted for the question (set by `onSent`). */
       readonly sentIds?: readonly string[];
@@ -169,6 +172,8 @@ type Pending =
       readonly folio: string | null;
       readonly attempt: string;
       readonly refundCents: number | null;
+      /** T19j (W4): part of the sale was paid with store credit. */
+      readonly creditPaid?: boolean;
       readonly expiresAt: number;
       readonly sentIds?: readonly string[];
     }
@@ -204,6 +209,8 @@ type Pending =
       /** T19g: which step this is (the wipe timer deletes only its own;
        *  `onSent` replaces the object, so identity cannot be used). */
       readonly step: number;
+      /** T19j (W4): part of the sale was paid with store credit. */
+      readonly creditPaid?: boolean;
       readonly expiresAt: number;
       readonly sentIds?: readonly string[];
     };
@@ -214,6 +221,9 @@ type CancelTarget = {
   readonly folio: string | null;
   /** T19i: what was paid in money; `null`/absent when unknown. */
   readonly refundCents?: number | null;
+  /** T19j (W4): part of the sale was paid with store credit (absent: no
+   *  or unknown). */
+  readonly creditPaid?: boolean;
 };
 
 /** T19i: «saldo a favor», «como saldo», «para mi próxima compra». */
@@ -368,6 +378,7 @@ export class MinimalSaleCancelService {
           attempt: intent.attempt ?? '',
           folio: pending.folio,
           refundCents: pending.refundCents,
+          ...creditPaidPart(pending),
         });
       // T19c: a yes with no open question for it (restart, an old message):
       // the order may have changed since; re-read it so a sale that is no
@@ -385,6 +396,7 @@ export class MinimalSaleCancelService {
         attempt: intent.attempt ?? '',
         folio: current?.folio ?? null,
         refundCents: current === undefined ? null : moneyPaidCents(current),
+        ...(current === undefined ? {} : creditPaidOf(current)),
       });
     }
     if (pending === null) return null;
@@ -587,6 +599,7 @@ export class MinimalSaleCancelService {
       holderName: step.holderName,
       readBack: step.stage === 'confirm' ? (step.readBack ?? null) : null,
       step: this.refundSteps,
+      ...creditPaidPart(step),
       expiresAt: this.clock() + SALE_CANCEL_REFUND_TTL_MS,
     };
     this.pending.set(senderId, pending);
@@ -627,6 +640,7 @@ export class MinimalSaleCancelService {
       attempt: target.attempt,
       clabe: null,
       holderName: null,
+      ...creditPaidPart(target),
     });
     return { kind: 'reply', reply: lead, onSent: this.armFor(senderId, asked) };
   }
@@ -646,6 +660,7 @@ export class MinimalSaleCancelService {
       folio: target.folio,
       attempt: target.attempt,
       refundCents: target.refundCents ?? null,
+      ...creditPaidPart(target),
       expiresAt: this.clock() + SALE_CANCEL_REFUND_TTL_MS,
     };
     this.pending.set(senderId, asked);
@@ -691,6 +706,7 @@ export class MinimalSaleCancelService {
         attempt: pending.attempt,
         clabe: null,
         holderName: null,
+        ...creditPaidPart(pending),
       });
       return this.answerAccount(senderId, phone, step, text);
     }
@@ -734,6 +750,7 @@ export class MinimalSaleCancelService {
           ...target,
           folio: current.folio,
           refundCents: moneyPaidCents(current),
+          ...creditPaidOf(current),
         };
       }
     }
@@ -884,6 +901,7 @@ export class MinimalSaleCancelService {
       saleId: tap.saleId,
       attempt: tap.attempt,
       folio: live?.folio ?? null,
+      ...(live === null ? {} : creditPaidPart(live)),
     };
     if (tap.action === 'account_fix')
       return this.askAccount(senderId, target, REFUND_ACCOUNT_FIX);
@@ -1025,6 +1043,7 @@ export class MinimalSaleCancelService {
       folio: order.folio,
       attempt,
       refundCents: moneyPaidCents(order),
+      ...creditPaidOf(order),
       expiresAt: this.clock() + SALE_CANCEL_PENDING_TTL_MS,
     };
     this.pending.set(senderId, asked);
@@ -1204,6 +1223,10 @@ export class MinimalSaleCancelService {
           storeCredit:
             (maskedDestinationType(preview?.destination) ??
               destination?.type) === 'STORE_CREDIT',
+          // T19j (W4): the balance / money split, else neutral wording
+          // when part of the sale was paid with store credit.
+          split: readRefundPreviewSplit(preview),
+          creditPaid: target.creditPaid === true,
         }),
       );
     }
@@ -1325,6 +1348,18 @@ const moneyPaidCents = (order: OrderHistoryResponse): number =>
         .filter((p) => p.method === 'STORE_CREDIT')
         .reduce((sum, p) => sum + p.amountCents, 0),
   );
+
+/** T19j (W4): part of the order was paid with store credit. */
+const creditPaidOf = (order: OrderHistoryResponse): { creditPaid?: true } =>
+  order.payments.some((p) => p.method === 'STORE_CREDIT' && p.amountCents > 0)
+    ? { creditPaid: true }
+    : {};
+
+/** T19j (W4): carries `creditPaid` from one step to the next. */
+const creditPaidPart = (from: {
+  readonly creditPaid?: boolean;
+}): { creditPaid?: true } =>
+  from.creditPaid === true ? { creditPaid: true } : {};
 
 const codeOf = (error: unknown): string | null =>
   error instanceof ChatbotApiError ? (error.errorCode ?? null) : null;

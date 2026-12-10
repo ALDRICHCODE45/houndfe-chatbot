@@ -310,6 +310,7 @@ const checkoutStatus = z.discriminatedUnion('status', [
 /** Our sale under our own key whose body has keys outside the contract: only
  * the identity and total are read (still validated), so an uncertain strict
  * 201 can still be completed instead of stranding the customer. */
+const tolerantCents = cents.optional().catch(undefined);
 const recoveredCheckoutStatus = z.object({
   status: z.literal('succeeded'),
   checkout: z.object({
@@ -317,13 +318,29 @@ const recoveredCheckoutStatus = z.object({
       saleId: uuid,
       folio: z.string().nullable(),
       totalCents: cents,
+      // natural-language T19j (backend feat/store-credit-reads, additive):
+      // the payment facts of the sale; each absent or malformed reads as
+      // absent (today's backend, production).
+      paymentStatus: z
+        .enum(['CREDIT', 'PARTIAL', 'PAID'])
+        .optional()
+        .catch(undefined),
+      paidCents: tolerantCents,
+      debtCents: tolerantCents,
+      storeCreditAppliedCents: tolerantCents,
     }),
   }),
+  paymentState: salePaymentStateField,
 });
 export interface CheckoutRecoveredSale {
   saleId: string;
   folio: string | null;
   totalCents: number;
+  /** T19j: present only when the backend sent a valid value. */
+  paymentStatus?: 'CREDIT' | 'PARTIAL' | 'PAID';
+  paidCents?: number;
+  debtCents?: number;
+  storeCreditAppliedCents?: number;
 }
 /** not_observed is NOT proof of rollback; callers must retain the same key.
  * `succeeded_unverified` carries only the recovered sale identity. */
@@ -332,6 +349,8 @@ export type CheckoutStatus =
   | {
       status: 'succeeded_unverified';
       checkout: { sale: CheckoutRecoveredSale };
+      /** T19j: the live payment state, when the backend sent a valid one. */
+      paymentState?: SalePaymentState;
     };
 
 export function normalizeCheckoutResponse(
@@ -345,10 +364,14 @@ export function normalizeCheckoutStatus(body: unknown): CheckoutStatus | null {
   if (parsed.success) return withoutUndefined(parsed.data);
   const recovered = recoveredCheckoutStatus.safeParse(body);
   if (!recovered.success) return null;
-  const { saleId, folio, totalCents } = recovered.data.checkout.sale;
+  const { saleId, folio, totalCents, ...facts } = recovered.data.checkout.sale;
+  const { paymentState } = recovered.data;
   return {
     status: 'succeeded_unverified',
-    checkout: { sale: { saleId, folio, totalCents } },
+    checkout: {
+      sale: { saleId, folio, totalCents, ...withoutUndefined(facts) },
+    },
+    ...(paymentState === undefined ? {} : { paymentState }),
   };
 }
 

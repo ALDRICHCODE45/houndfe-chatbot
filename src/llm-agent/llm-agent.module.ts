@@ -59,7 +59,10 @@ import { PaymentResumeStepRegistry } from './application/payment-resume-step';
 import { PaymentResumeStepModule } from './payment-resume-step.module';
 import { MinimalCartService } from './application/minimal-cart.service';
 import { MinimalCheckoutService } from './application/minimal-checkout.service';
-import { MinimalOrderService } from './application/minimal-order.service';
+import {
+  MINIMAL_ORDER_LAST_OUTBOUND,
+  MinimalOrderService,
+} from './application/minimal-order.service';
 import { MinimalPaymentService } from './application/minimal-payment.service';
 import { ReceiptReviewStatusRegistry } from './domain/receipt-review-status';
 import { ConversationActionsRegistry } from './domain/conversation-actions';
@@ -298,6 +301,18 @@ const PAYMENT_RESUME_STEP_BINDING = Symbol('PAYMENT_RESUME_STEP_BINDING');
     CustomerPetsService,
     MinimalCartService,
     MinimalCheckoutService,
+    {
+      // natural-language T19j (W2): a typed answer to the store credit
+      // offer needs the offer to be the newest outbound (the T19d rule of
+      // the cancel question: in-process record first, transcript after a
+      // restart).
+      provide: MINIMAL_ORDER_LAST_OUTBOUND,
+      inject: [LAST_OUTBOUND_REGISTRY, CONVERSATION_TRANSCRIPT],
+      useFactory: (
+        lastOutbound: LastOutboundRegistry,
+        transcript: ConversationTranscriptStore,
+      ) => lastOutboundFirst(lastOutbound, newestOutboundId(transcript)),
+    },
     MinimalOrderService,
     // Payment step after an order: bank details on demand.
     MinimalPaymentService,

@@ -127,6 +127,29 @@ export function readRefundSplit(refund: unknown): {
 }
 
 /**
+ * natural-language T19j (W4; contract «Adiciones T4.1»): the 202
+ * `refundPreview` split — what would return to the balance
+ * (`expectedStoreCreditedCents`) and what the team would refund in money
+ * (`expectedRefundPendingCents`). Optional (an older 202 replayed by
+ * idempotency lacks them): `null` unless both are valid counts.
+ */
+export function readRefundPreviewSplit(preview: unknown): {
+  storeCreditedCents: number;
+  refundPendingCents: number;
+} | null {
+  if (!isRecord(preview)) return null;
+  const count = (value: unknown): number | null =>
+    typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+      ? value
+      : null;
+  const credited = count(preview.expectedStoreCreditedCents);
+  const pending = count(preview.expectedRefundPendingCents);
+  return credited === null || pending === null
+    ? null
+    : { storeCreditedCents: credited, refundPendingCents: pending };
+}
+
+/**
  * T19f: the last four digits of a masked destination
  * (`{type: 'BANK_TRANSFER', clabeLast4}` in `refund.destination`,
  * `refundPreview.destination` and the feed); `null` otherwise.

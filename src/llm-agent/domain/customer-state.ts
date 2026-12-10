@@ -828,6 +828,10 @@ export function customerStateContext(
   if (state.orders === null) unread.push('pedidos');
   if (state.restockRequests === null) unread.push('consultas de reposición');
   if (unread.length === 3 && offer === null) return '';
+  const coreUnread = unread.length;
+  // natural-language T19j (W5): a wired but unreadable balance is listed as
+  // not read (the model never says there is no balance).
+  if (state.storeCreditBalanceCents === null) unread.push('saldo a favor');
   const facts = [
     ...bounded(state.backorders ?? [], (b) => backorderFact(b, now)),
     ...bounded(state.orders ?? [], orderFact),
@@ -842,7 +846,7 @@ export function customerStateContext(
       `- Oferta pendiente: apartarle ${quoted(offer.productName)}${date === null ? '' : ` (llega aprox. el ${date})`}; espera su respuesta.`,
     );
   }
-  if (facts.length === 0 && unread.length === 0)
+  if (facts.length === 0 && coreUnread === 0)
     facts.push(
       '- Sin pedidos apartados, pedidos en curso ni consultas de reposición abiertas.',
     );

@@ -70,6 +70,13 @@ const placedSaleSchema = z.strictObject({
   // natural-language T19i: store credit applied at checkout (the rest is
   // what the customer still pays). Absent: none.
   storeCreditCents: z.number().int().positive().optional(),
+  // natural-language T19j (B1): what is left to pay as the backend said it
+  // (`debtCents`), or the total minus the credit sent under the key when
+  // the backend did not say. Absent: `totalCents - storeCreditCents`.
+  amountDueCents: z.number().int().nonnegative().optional(),
+  // T19j (B1): store credit was applied but what is left could not be
+  // known; no bank details with an amount until it is read (order history).
+  amountDueUnknown: z.literal(true).optional(),
   // Pay in store S3: a store-pickup order (always on, env-cleanup S2).
   // Its checkout key reads the live hold (GET /checkouts/status) and the
   // branch is named in the replies. Absent: no «Pagar en tienda» offer.
@@ -95,6 +102,10 @@ const cartSchema = z.strictObject({
     .optional(),
   // Sale calls made under `idempotencyKey`, persisted BEFORE each call.
   idempotencyAttempts: z.number().int().positive().optional(),
+  // natural-language T19j (B1): `sale.storeCreditCents` of the payload sent
+  // under `idempotencyKey` (absent: none sent). A recovered sale under the
+  // key had exactly this credit applied.
+  idempotencyStoreCreditCents: z.number().int().positive().optional(),
   expectedTotalCents: z.number().int().nonnegative().optional(),
   placedSale: placedSaleSchema.optional(),
   // Backend-signed quote or store pickup.

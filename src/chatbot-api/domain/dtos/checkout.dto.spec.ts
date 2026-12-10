@@ -545,6 +545,10 @@ describe('checkout status recovery (R3-strict-receipt)', () => {
           saleId: contractPickup201.sale.saleId,
           folio: contractPickup201.sale.folio,
           totalCents: contractPickup201.sale.totalCents,
+          // T19j (B1): the valid payment facts are kept too.
+          paymentStatus: contractPickup201.sale.paymentStatus,
+          paidCents: contractPickup201.sale.paidCents,
+          debtCents: contractPickup201.sale.debtCents,
         },
       },
     });
@@ -743,5 +747,77 @@ describe('checkout status: payment reminders (audit S25a, additive)', () => {
     });
     expect(status?.status).toBe('succeeded');
     expect(status).not.toHaveProperty('paymentState', 'REFUNDED');
+  });
+});
+
+describe('checkout status: store credit facts (T19j B1; contract T4.1)', () => {
+  const SALE_ID = '55555555-5555-4555-8555-555555555555';
+  // A body the strict contract refuses (an unknown key) is recovered with
+  // the identity and, when valid, the payment facts.
+  const odd = (
+    sale: Record<string, unknown>,
+    top: Record<string, unknown> = {},
+  ) => ({
+    status: 'succeeded',
+    checkout: {
+      unexpected: true,
+      sale: { saleId: SALE_ID, folio: 'A-1', totalCents: 3000, ...sale },
+    },
+    ...top,
+  });
+
+  it('still holds: identity only → exactly today’s succeeded_unverified shape', () => {
+    expect(normalizeCheckoutStatus(odd({}))).toEqual({
+      status: 'succeeded_unverified',
+      checkout: { sale: { saleId: SALE_ID, folio: 'A-1', totalCents: 3000 } },
+    });
+  });
+
+  it('valid facts and paymentState are kept (additive, optional)', () => {
+    expect(
+      normalizeCheckoutStatus(
+        odd(
+          {
+            paymentStatus: 'PARTIAL',
+            paidCents: 1000,
+            debtCents: 2000,
+            storeCreditAppliedCents: 1000,
+          },
+          { paymentState: 'PARTIALLY_PAID' },
+        ),
+      ),
+    ).toEqual({
+      status: 'succeeded_unverified',
+      checkout: {
+        sale: {
+          saleId: SALE_ID,
+          folio: 'A-1',
+          totalCents: 3000,
+          paymentStatus: 'PARTIAL',
+          paidCents: 1000,
+          debtCents: 2000,
+          storeCreditAppliedCents: 1000,
+        },
+      },
+      paymentState: 'PARTIALLY_PAID',
+    });
+  });
+
+  it('malformed facts read as absent (the identity still recovers)', () => {
+    expect(
+      normalizeCheckoutStatus(
+        odd(
+          {
+            paymentStatus: 'MAYBE',
+            debtCents: -1,
+            storeCreditAppliedCents: 'x',
+          },
+          { paymentState: 'LATER' },
+        ),
+      ),
+    ).toEqual({
+      status: 'succeeded_unverified',
+      checkout: { sale: { saleId: SALE_ID, folio: 'A-1', totalCents: 3000 } },
+    });
   });
 });

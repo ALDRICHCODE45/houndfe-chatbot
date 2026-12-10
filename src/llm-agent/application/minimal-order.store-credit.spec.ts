@@ -69,6 +69,8 @@ function setup(
 ) {
   const store = new InMemoryConversationStore();
   let balance = options.balance ?? 45900;
+  // T19j (W2): the newest outbound id the sender got (T19d rule).
+  const outbound = { last: null as string | null, n: 0 };
   const api = {
     searchCatalog: jest.fn(() =>
       Promise.resolve([
@@ -197,6 +199,9 @@ function setup(
     undefined,
     undefined,
     gates,
+    undefined,
+    undefined,
+    () => Promise.resolve(outbound.last),
   );
   const payment = new MinimalPaymentService(client, store);
   if (options.newCustomer === true)
@@ -209,6 +214,48 @@ function setup(
     payment,
     checkout,
     gates,
+    outbound,
+    /** Meta accepted `reply` (its onSent gets the new outbound id). */
+    deliver: <T extends { onSent?: (ids?: readonly string[]) => void }>(
+      reply: T,
+    ): T => {
+      outbound.n += 1;
+      outbound.last = `wamid.out${outbound.n}`;
+      reply.onSent?.([outbound.last]);
+      return reply;
+    },
+    /** Another message reached the customer after the question. */
+    sendOther: () => {
+      outbound.n += 1;
+      outbound.last = `wamid.other${outbound.n}`;
+    },
+    setCartQuantity: async (quantity: number) => {
+      const raw = (await store.get(SENDER))?.data.minimalCart as Record<
+        string,
+        unknown
+      >;
+      await store.commitMinimalCart(
+        SENDER,
+        raw,
+        {
+          ...(raw as object),
+          items: [{ productId: PRODUCT, quantity, unitPriceCents: 1500 }],
+          expectedTotalCents: 1500 * quantity,
+          shipping: {
+            mode: 'pickup',
+            cartPin: [
+              {
+                productId: PRODUCT,
+                quantity,
+                unitPriceCents: 1500,
+                finalPriceCents: 1500 * quantity,
+              },
+            ],
+          },
+        },
+        '2026-12-10T00:00:01.000Z',
+      );
+    },
     setBalance: (cents: number) => {
       balance = cents;
     },
@@ -247,22 +294,15 @@ const payloadOf = (h: H, n = 0) =>
   ][0];
 
 async function prepare(h: H, id = 'wamid.o1') {
-  const offer = await h.order.prepareOrder(SENDER, EVENT(id));
-  offer.onSent?.();
-  return offer;
+  return h.deliver(await h.order.prepareOrder(SENDER, EVENT(id)));
 }
 const yes = (h: H, id = 'wamid.o9') =>
   h.order.consume({ senderId: SENDER, text: 'SÍ', inboundEvent: EVENT(id) });
 async function answerCredit(h: H, use: boolean, id = 'wamid.c1') {
   const reference = h.order.storeCreditOfferStatus(SENDER)?.reference ?? null;
-  const summary = await h.order.answerStoreCredit(
-    SENDER,
-    use,
-    reference,
-    EVENT(id),
+  return h.deliver(
+    await h.order.answerStoreCredit(SENDER, use, reference, EVENT(id)),
   );
-  summary.onSent?.();
-  return summary;
 }
 
 describe('store credit at checkout (T19i)', () => {
@@ -440,7 +480,7 @@ describe('store credit at checkout (T19i)', () => {
     expect(again?.reply).toBe(
       'Su saldo a favor cambió; no se creó ningún pedido. Tiene $10.00 de saldo a favor. ¿Lo usamos en este pedido?',
     );
-    again?.onSent?.();
+    if (again !== null) h.deliver(again);
     expect((await h.minimalCart())?.placedSale).toBeUndefined();
     expect((await h.minimalCart())?.idempotencyKey).toBe('');
     await answerCredit(h, true, 'wamid.c2');
@@ -532,5 +572,118 @@ describe('store credit at checkout (T19i)', () => {
     expect(done?.reply).toContain(
       'Su pedido quedó pagado con su saldo a favor.',
     );
+  });
+});
+
+describe('store credit offer binding (T19j W1, W2)', () => {
+  beforeEach(() => {
+    jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  it('W1: a tap on an older offer records nothing and re-shows the current offer (same reference)', async () => {
+    const h = setup();
+    await h.seedCart();
+    await prepare(h);
+    const older = h.order.storeCreditOfferStatus(SENDER)!.reference;
+    // The offer is presented again (another route, a later «hacer pedido»).
+    h.order.dismiss(SENDER);
+    await prepare(h, 'wamid.o2');
+    const current = h.order.storeCreditOfferStatus(SENDER)!.reference;
+    expect(current).not.toBe(older);
+    const tapped = h.deliver(
+      await h.order.answerStoreCredit(SENDER, true, older, EVENT('wamid.c1')),
+    );
+    expect(tapped.reply).toBe(OFFER);
+    expect(tapped.interactive).toMatchObject({
+      buttons: [{ id: `store_credit:yes:${current}` }, expect.anything()],
+    });
+    expect(h.order.offerStatus(SENDER)).toBeNull();
+    expect(h.order.storeCreditOfferStatus(SENDER)).toMatchObject({
+      reference: current,
+      armed: true,
+    });
+    // Nothing was recorded: the current offer still decides.
+    const summary = await answerCredit(h, false);
+    expect(summary.reply).toContain(MINIMAL_ORDER_SUMMARY_HEADING);
+    expect(summary.reply).not.toContain('*Saldo a favor:*');
+  });
+
+  it('W1: a tap on an older offer with no live one asks again (nothing recorded, no summary)', async () => {
+    const h = setup();
+    await h.seedCart();
+    await prepare(h);
+    const older = h.order.storeCreditOfferStatus(SENDER)!.reference;
+    h.order.dismiss(SENDER);
+    const tapped = h.deliver(
+      await h.order.answerStoreCredit(SENDER, true, older, EVENT('wamid.c1')),
+    );
+    expect(tapped.reply).toBe(OFFER);
+    expect(h.order.offerStatus(SENDER)).toBeNull();
+    expect(h.order.storeCreditOfferStatus(SENDER)?.reference).not.toBe(older);
+  });
+
+  it('W1: the answer is bound to the cart it was given for (a changed cart is offered again)', async () => {
+    const h = setup();
+    await h.seedCart();
+    await prepare(h);
+    await answerCredit(h, true);
+    await h.setCartQuantity(3);
+    h.order.dismiss(SENDER);
+    const again = await prepare(h, 'wamid.o2');
+    expect(again.reply).toBe(OFFER);
+    expect(h.order.offerStatus(SENDER)).toBeNull();
+  });
+
+  it('still holds: the same cart re-presented keeps the answer (no second offer)', async () => {
+    const h = setup();
+    await h.seedCart();
+    await prepare(h);
+    await answerCredit(h, true);
+    h.order.dismiss(SENDER);
+    const again = await prepare(h, 'wamid.o2');
+    expect(again.reply).toContain(MINIMAL_ORDER_SUMMARY_HEADING);
+    expect(again.reply).toContain('*Saldo a favor:* -$30.00');
+  });
+
+  it('W2: a typed «sí» after another outbound message is not an answer (spent, nothing recorded)', async () => {
+    const h = setup();
+    await h.seedCart();
+    await prepare(h);
+    h.sendOther();
+    expect(
+      await h.order.consume({
+        senderId: SENDER,
+        text: 'sí',
+        inboundEvent: EVENT('wamid.t1'),
+      }),
+    ).toBeNull();
+    expect(h.order.storeCreditOfferStatus(SENDER)).toBeNull();
+    // Not recorded: the next «hacer pedido» asks again.
+    expect((await prepare(h, 'wamid.o2')).reply).toBe(OFFER);
+  });
+
+  it('W2: the outbound record unreadable → fails closed (null)', async () => {
+    const h = setup();
+    await h.seedCart();
+    await prepare(h);
+    h.outbound.last = null;
+    expect(
+      await h.order.consume({
+        senderId: SENDER,
+        text: 'sí',
+        inboundEvent: EVENT('wamid.t1'),
+      }),
+    ).toBeNull();
+  });
+
+  it('still holds: a tap is not gated by the last outbound (the button binds it)', async () => {
+    const h = setup();
+    await h.seedCart();
+    await prepare(h);
+    h.sendOther();
+    const summary = await answerCredit(h, true);
+    expect(summary.reply).toContain('*Saldo a favor:* -$30.00');
   });
 });

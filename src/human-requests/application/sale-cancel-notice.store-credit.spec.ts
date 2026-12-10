@@ -121,6 +121,24 @@ const harness = () => {
   return { texts, acks, state, service };
 };
 
+const settlement = (amountCents: number, method: string) => ({
+  amountCents,
+  method,
+  reference: method === 'STORE_CREDIT' ? null : 'SPEI 1',
+  settledAt: '2026-12-11T16:30:00.000Z',
+});
+
+const settled = (patch: Record<string, unknown>) =>
+  wire('1', 'refund.settled', {
+    refundId: 'cmw1',
+    amountCents: 79900,
+    method: 'BANK_TRANSFER',
+    reference: 'SPEI 1',
+    settledAt: '2026-12-11T16:30:00.000Z',
+    destination: BANK,
+    ...patch,
+  });
+
 const BANK = {
   type: 'BANK_TRANSFER',
   holderName: 'Juan Pérez',
@@ -221,7 +239,7 @@ describe('store credit in the cancel notices (T19i)', () => {
           reference: null,
           settledAt: '2026-12-11T16:30:00.000Z',
           destination: { type: 'STORE_CREDIT' },
-          settlements: [],
+          settlements: [settlement(79900, 'STORE_CREDIT')],
         }),
       ),
     );
@@ -241,12 +259,126 @@ describe('store credit in the cancel notices (T19i)', () => {
           reference: 'SPEI 1',
           settledAt: '2026-12-11T16:30:00.000Z',
           destination: BANK,
-          settlements: [],
+          settlements: [settlement(79900, 'BANK_TRANSFER')],
         }),
       ),
     );
     expect(h.texts[0].text).toBe(
       'Listo, el equipo ya le reembolsó $799.00 de su pedido *A-2612-000031* a la cuenta terminación 1234.',
+    );
+  });
+});
+
+describe('refund.settled of a split refund (T19j W3; contract T4.1)', () => {
+  beforeEach(() => {
+    for (const method of ['log', 'warn', 'debug'] as const)
+      jest.spyOn(Logger.prototype, method).mockImplementation(() => undefined);
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  it('amountCents is the whole net: the account line is the BANK_TRANSFER sum, the balance part apart', async () => {
+    const h = harness();
+    await h.service.accept(
+      parsed(
+        settled({
+          settlements: [
+            settlement(70000, 'STORE_CREDIT'),
+            settlement(9900, 'BANK_TRANSFER'),
+          ],
+        }),
+      ),
+    );
+    expect(h.texts[0].text).toBe(
+      'Listo, el equipo ya le reembolsó $99.00 de su pedido *A-2612-000031* a la cuenta terminación 1234; además, $700.00 volvieron a su saldo a favor.',
+    );
+  });
+
+  it('tú pair of the split notice', async () => {
+    const h = harness();
+    h.state.style = TU;
+    await h.service.accept(
+      parsed(
+        settled({
+          settlements: [
+            settlement(70000, 'STORE_CREDIT'),
+            settlement(9900, 'BANK_TRANSFER'),
+          ],
+        }),
+      ),
+    );
+    expect(h.texts[0].text).toBe(
+      'Listo, el equipo ya te reembolsó $99.00 de tu pedido *A-2612-000031* a la cuenta terminación 1234; además, $700.00 volvieron a tu saldo a favor.',
+    );
+  });
+
+  it('several bank payments are summed (no balance part: today’s copy)', async () => {
+    const h = harness();
+    await h.service.accept(
+      parsed(
+        settled({
+          settlements: [
+            settlement(40000, 'BANK_TRANSFER'),
+            settlement(39900, 'BANK_TRANSFER'),
+          ],
+        }),
+      ),
+    );
+    expect(h.texts[0].text).toBe(
+      'Listo, el equipo ya le reembolsó $799.00 de su pedido *A-2612-000031* a la cuenta terminación 1234.',
+    );
+  });
+
+  it('part paid to the account, the rest moved to the balance by the team', async () => {
+    const h = harness();
+    await h.service.accept(
+      parsed(
+        settled({
+          method: 'STORE_CREDIT',
+          reference: null,
+          destination: { type: 'STORE_CREDIT' },
+          settlements: [
+            settlement(40000, 'BANK_TRANSFER'),
+            settlement(39900, 'STORE_CREDIT'),
+          ],
+        }),
+      ),
+    );
+    expect(h.texts[0].text).toBe(
+      'Listo, el equipo ya le reembolsó $400.00 de su pedido *A-2612-000031*; además, $399.00 volvieron a su saldo a favor.',
+    );
+  });
+
+  it.each([
+    ['absent', undefined],
+    ['empty', []],
+    ['malformed', [{ amountCents: 'x', method: 'BANK_TRANSFER' }]],
+  ])(
+    'settlements %s: neutral wording, no possibly wrong amount',
+    async (_label, settlements) => {
+      const h = harness();
+      await h.service.accept(
+        parsed(settled(settlements === undefined ? {} : { settlements })),
+      );
+      expect(h.texts[0].text).toBe(
+        'Listo, el equipo ya liquidó el reembolso de su pedido *A-2612-000031*.',
+      );
+    },
+  );
+
+  it('moved to the balance without settlements: neutral, with how to use it', async () => {
+    const h = harness();
+    h.state.style = TU;
+    await h.service.accept(
+      parsed(
+        settled({
+          method: 'STORE_CREDIT',
+          reference: null,
+          destination: { type: 'STORE_CREDIT' },
+        }),
+      ),
+    );
+    expect(h.texts[0].text).toBe(
+      'Listo, el equipo abonó a tu saldo a favor el reembolso de tu pedido *A-2612-000031*; lo puedes usar en tu próxima compra.',
     );
   });
 });

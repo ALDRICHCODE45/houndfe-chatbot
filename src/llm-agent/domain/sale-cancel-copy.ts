@@ -157,6 +157,12 @@ export function saleCancelPendingReply(input: {
   clabeLast4?: string | null;
   /** T19i: the destination is the store credit balance. */
   storeCredit?: boolean;
+  /** T19j (W4): the preview split (balance part / money part); `null` or
+   *  absent when the 202 has none. */
+  split?: { storeCreditedCents: number; refundPendingCents: number } | null;
+  /** T19j (W4): part of the sale was paid with store credit (it returns to
+   *  the balance); `false` / absent: none or unknown. */
+  creditPaid?: boolean;
 }): string {
   const request =
     input.requestFolio === null || input.requestFolio.trim() === ''
@@ -165,9 +171,21 @@ export function saleCancelPendingReply(input: {
   const lead = `Su solicitud de cancelación del pedido${folioPart(input.folio)} quedó en revisión con el equipo${request}; le aviso por aquí.`;
   if (input.expectedNetCents === null || input.expectedNetCents <= 0)
     return lead;
-  return input.storeCredit === true
-    ? `${lead} Si la aprueban, le abonamos ${money(input.expectedNetCents)} como saldo a favor${deductionNote(input.deductions, 'expected')}.`
-    : `${lead} Si la aprueban, le reembolsamos ${money(input.expectedNetCents)}${deductionNote(input.deductions, 'expected')}${accountPart(input.clabeLast4)}.`;
+  const note = deductionNote(input.deductions, 'expected');
+  const account = accountPart(input.clabeLast4);
+  if (input.storeCredit === true)
+    return `${lead} Si la aprueban, le abonamos ${money(input.expectedNetCents)} como saldo a favor${note}.`;
+  const split = input.split ?? null;
+  if (split !== null && split.storeCreditedCents > 0)
+    return split.refundPendingCents > 0
+      ? `${lead} Si la aprueban, le regresamos ${money(split.storeCreditedCents)} a su saldo a favor y le reembolsamos ${money(split.refundPendingCents)}${note}${account}.`
+      : `${lead} Si la aprueban, le abonamos ${money(split.storeCreditedCents)} como saldo a favor${note}.`;
+  if (split === null && input.creditPaid === true)
+    // An older 202 without the split: never the whole net to the account.
+    return `${lead} Si la aprueban, lo que pagó con saldo a favor vuelve a su saldo y le reembolsamos el resto${note}${account}.`;
+  const cents =
+    split === null ? input.expectedNetCents : split.refundPendingCents;
+  return `${lead} Si la aprueban, le reembolsamos ${money(cents)}${note}${account}.`;
 }
 
 /** T19e feed `sale.cancel_approved`: approved (+ the refund line). */
@@ -257,6 +275,13 @@ export function refundAccountPrompt(clabeLast4: string): string {
  * refund — «Listo, el equipo ya le reembolsó $X de su pedido *A-…* a la
  * cuenta terminación 1234.» (no account part when the destination is
  * unknown or not a bank account).
+ *
+ * T19j (W3; contract «Adiciones T4.1»): `amountCents` is the whole net,
+ * including what went back to the balance, so with `parts` (from
+ * `settlements[]`) the money line says only what was paid in money (the
+ * account only when all of it went by transfer) and the balance part is
+ * named apart; `parts === null` (no usable settlements) → neutral wording
+ * without an amount. `parts` absent: the T19f/T19i copy with `amountCents`.
  */
 export function refundSettledNotice(
   folio: string | null,
@@ -265,14 +290,36 @@ export function refundSettledNotice(
   /** T19i (contract T4-5): the team moved the refund to the store credit
    *  balance. */
   toStoreCredit = false,
+  parts?: {
+    bankCents: number;
+    creditCents: number;
+    otherCents: number;
+  } | null,
 ): string {
   const order =
     folio === null || folio.trim() === ''
       ? 'de su pedido'
       : `de su pedido ${bold(folio)}`;
-  return toStoreCredit
-    ? `Listo, el equipo le abonó ${money(amountCents)} ${order} como saldo a favor; ${STORE_CREDIT_USE_TAIL}`
-    : `Listo, el equipo ya le reembolsó ${money(amountCents)} ${order}${accountPart(clabeLast4)}.`;
+  const credited = (cents: number) =>
+    `Listo, el equipo le abonó ${money(cents)} ${order} como saldo a favor; ${STORE_CREDIT_USE_TAIL}`;
+  const refunded = (cents: number, account: string) =>
+    `Listo, el equipo ya le reembolsó ${money(cents)} ${order}${account}`;
+  if (parts === undefined)
+    return toStoreCredit
+      ? credited(amountCents)
+      : `${refunded(amountCents, accountPart(clabeLast4))}.`;
+  const moneyCents = parts === null ? 0 : parts.bankCents + parts.otherCents;
+  const creditCents = parts === null ? 0 : parts.creditCents;
+  if (moneyCents === 0 && creditCents === 0)
+    return toStoreCredit
+      ? `Listo, el equipo abonó a su saldo a favor el reembolso ${order}; ${STORE_CREDIT_USE_TAIL}`
+      : `Listo, el equipo ya liquidó el reembolso ${order}.`;
+  if (moneyCents === 0) return credited(creditCents);
+  const account =
+    parts !== null && parts.otherCents === 0 ? accountPart(clabeLast4) : '';
+  return creditCents === 0
+    ? `${refunded(moneyCents, account)}.`
+    : `${refunded(moneyCents, account)}; además, ${money(creditCents)} volvieron a su saldo a favor.`;
 }
 
 /**

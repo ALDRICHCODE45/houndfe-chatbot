@@ -742,6 +742,18 @@ const TU_PHRASES: ReadonlyArray<readonly [string, string]> = [
   ['No pude revisar su saldo', 'No pude revisar tu saldo'],
   ['Su saldo a favor cambió', 'Tu saldo a favor cambió'],
   ['¿Usamos su saldo a favor?', '¿Usamos tu saldo a favor?'],
+  // natural-language T19j (S23): split refunds, unknown rest after a
+  // checkout with store credit.
+  ['Si la aprueban, le regresamos', 'Si la aprueban, te regresamos'],
+  [
+    'Si la aprueban, lo que pagó con saldo a favor vuelve a su saldo',
+    'Si la aprueban, lo que pagaste con saldo a favor vuelve a tu saldo',
+  ],
+  ['y le reembolsamos', 'y te reembolsamos'],
+  [
+    'Su pedido quedó registrado con su saldo a favor; le confirmo el monto restante por aquí.',
+    'Tu pedido quedó registrado con tu saldo a favor; te confirmo el monto restante por aquí.',
+  ],
   // Audit T4: re-select and address-required questions (no command).
   ['o prefiere darme una nueva?', 'o prefieres darme una nueva?'],
   [

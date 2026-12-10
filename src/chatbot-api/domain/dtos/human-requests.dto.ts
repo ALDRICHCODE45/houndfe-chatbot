@@ -805,6 +805,21 @@ export interface RefundSettledPayload {
    *  balance (`method` or final `destination` STORE_CREDIT); present only
    *  when true. */
   toStoreCredit?: true;
+  /**
+   * natural-language T19j (W3; contract «Adiciones T4.1»): `amountCents` is
+   * the whole net, including what returned to the balance; `settlements[]`
+   * tell the parts apart. Present only when `settlements` is a non-empty
+   * list of valid entries: `bankCents` (BANK_TRANSFER / legacy TRANSFER,
+   * paid to the account), `creditCents` (STORE_CREDIT), `otherCents` (cash,
+   * card, …). Absent: the parts are unknown (neutral wording).
+   */
+  parts?: RefundSettledParts;
+}
+
+export interface RefundSettledParts {
+  bankCents: number;
+  creditCents: number;
+  otherCents: number;
 }
 
 export type RefundSettledItem = SaleFeedItemEnvelope & {
@@ -2351,8 +2366,40 @@ function parseRefundSettledItem(
       maskedDestinationType(payload.destination) === 'STORE_CREDIT'
         ? { toStoreCredit: true as const }
         : {}),
+      ...settledParts(payload.settlements),
     },
   };
+}
+
+/** T19j (W3): the parts of a settled refund from `settlements[]`; `{}`
+ *  when absent, empty or any entry is malformed. */
+function settledParts(settlements: unknown): { parts?: RefundSettledParts } {
+  if (!Array.isArray(settlements) || settlements.length === 0) return {};
+  const parts: RefundSettledParts = {
+    bankCents: 0,
+    creditCents: 0,
+    otherCents: 0,
+  };
+  for (const entry of settlements) {
+    if (
+      !isRecord(entry) ||
+      !isCount(entry.amountCents) ||
+      typeof entry.method !== 'string'
+    )
+      return {};
+    const key =
+      entry.method === 'STORE_CREDIT'
+        ? 'creditCents'
+        : entry.method === 'BANK_TRANSFER' || entry.method === 'TRANSFER'
+          ? 'bankCents'
+          : 'otherCents';
+    parts[key] += entry.amountCents;
+  }
+  return Number.isSafeInteger(
+    parts.bankCents + parts.creditCents + parts.otherCents,
+  )
+    ? { parts }
+    : {};
 }
 
 function parseItems(items: unknown): FeedItem[] | null {

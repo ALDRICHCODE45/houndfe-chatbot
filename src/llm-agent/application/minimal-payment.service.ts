@@ -39,6 +39,8 @@ import {
   type ReceiptReviewStatusPort,
 } from '../domain/receipt-review-status';
 import { bold, money, sectionTitle } from '../domain/whatsapp-format';
+import { STORE_CREDIT_REST_PENDING_REPLY } from '../domain/store-credit';
+import { parseMexicanWhatsAppPhone } from '../../sale-flow/domain/mexican-whatsapp-phone';
 import {
   parseMinimalCart,
   type MinimalCartState,
@@ -280,12 +282,15 @@ export class MinimalPaymentService {
   async placedOrderStatus(
     senderId: string,
   ): Promise<MinimalPlacedOrderStatus | null> {
-    const sale = (await this.read(senderId))?.cart.placedSale;
-    if (sale === undefined) return null;
+    const sale = await this.knownDue(senderId);
+    if (sale === null) return null;
     if (sale.paid === true)
       return {
         reply: `Pedido ${orderLabel(sale)}. Total: ${money(sale.totalCents)}.\n${MINIMAL_PAYMENT_ALREADY_PAID_REPLY}`,
       };
+    // T19j (B1): credit applied, the rest unknown: no amount, no buttons.
+    if (sale.amountDueUnknown === true)
+      return { reply: STORE_CREDIT_REST_PENDING_REPLY };
     // Follow-ups S6: no «Pagar en tienda» button while a receipt of this
     // order is in review (a tap or a typed «en tienda» still gets the
     // in-review reply). Read only when the button could be shown; an
@@ -334,7 +339,11 @@ export class MinimalPaymentService {
     senderId: string,
   ): Promise<MinimalPlacedOrderStatus | null> {
     const sale = (await this.read(senderId))?.cart.placedSale;
-    if (sale === undefined || !(await this.showsPayInStore(senderId, sale)))
+    if (
+      sale === undefined ||
+      sale.amountDueUnknown === true ||
+      !(await this.showsPayInStore(senderId, sale))
+    )
       return null;
     return {
       reply: pickupPaymentChoiceReply(sale.folio, amountDueCents(sale)),
@@ -463,11 +472,13 @@ export class MinimalPaymentService {
      */
     options: { lead?: string } = {},
   ): Promise<MinimalPaymentReply | null> {
-    const read = await this.read(senderId);
-    const sale = read?.cart.placedSale;
-    if (sale === undefined) return null;
+    const sale = await this.knownDue(senderId);
+    if (sale === null) return null;
     if (sale.paid === true)
       return { reply: MINIMAL_PAYMENT_ALREADY_PAID_REPLY };
+    // T19j (B1): never bank details with a wrong amount.
+    if (sale.amountDueUnknown === true)
+      return { reply: STORE_CREDIT_REST_PENDING_REPLY };
     if (
       !isPayRemainderRequest(customerText) &&
       (await this.receiptInReview(senderId, sale))
@@ -598,6 +609,52 @@ export class MinimalPaymentService {
     }
   }
 
+  /**
+   * natural-language T19j (B1): the sender's placed order; when store
+   * credit was applied but what is left was unknown, the order history is
+   * read once (its `debtCents`) and the answer stored (one CAS attempt).
+   * Unreadable: the order as stored (still unknown). Never throws.
+   */
+  private async knownDue(senderId: string): Promise<PlacedSale | null> {
+    const read = await this.read(senderId);
+    const sale = read?.cart.placedSale;
+    if (read === null || sale === undefined) return null;
+    if (sale.amountDueUnknown !== true || sale.paid === true) return sale;
+    const phone = parseMexicanWhatsAppPhone(senderId);
+    if (phone === null) return sale;
+    let debt: unknown;
+    try {
+      const history = await this.api.getOrderHistory(
+        phone.phone,
+        phone.phoneCountryCode,
+      );
+      debt = history.find((order) => order.saleId === sale.saleId)?.debtCents;
+    } catch (error) {
+      this.logger.warn(
+        `placed order rest not read: status=${error instanceof ChatbotApiError ? (error.statusCode ?? 'none') : 'none'}`,
+      );
+      return sale;
+    }
+    if (typeof debt !== 'number' || !Number.isSafeInteger(debt) || debt < 0)
+      return sale;
+    const { amountDueUnknown: _unknown, ...rest } = sale;
+    void _unknown;
+    const known: PlacedSale =
+      debt === 0 ? { ...rest, paid: true } : { ...rest, amountDueCents: debt };
+    try {
+      if (typeof this.store.commitMinimalCart === 'function')
+        await this.store.commitMinimalCart(
+          senderId,
+          read.raw,
+          { ...read.cart, placedSale: known },
+          new Date().toISOString(),
+        );
+    } catch {
+      this.logger.warn('placed order rest not stored');
+    }
+    return known;
+  }
+
   /** Fails open: an unreadable receipt state never withholds the details. */
   private async receiptInReview(
     senderId: string,
@@ -663,20 +720,28 @@ const orderLabel = (sale: PlacedSale) =>
 
 /** natural-language T19i: what is left to pay after the store credit. */
 function amountDueCents(sale: PlacedSale): number {
-  return Math.max(0, sale.totalCents - (sale.storeCreditCents ?? 0));
+  // T19j (B1): the backend's debt when stored.
+  return (
+    sale.amountDueCents ??
+    Math.max(0, sale.totalCents - (sale.storeCreditCents ?? 0))
+  );
 }
 
 function paymentLead(sale: PlacedSale): string {
   // T19i: with store credit applied, what is left to pay (and why).
-  return sale.storeCreditCents !== undefined && sale.storeCreditCents > 0
-    ? `Pedido ${orderLabel(sale)}. Resta por pagar: ${money(amountDueCents(sale))} (ya se aplicaron ${money(sale.storeCreditCents)} de su saldo a favor).`
+  if (sale.storeCreditCents !== undefined && sale.storeCreditCents > 0)
+    return `Pedido ${orderLabel(sale)}. Resta por pagar: ${money(amountDueCents(sale))} (ya se aplicaron ${money(sale.storeCreditCents)} de su saldo a favor).`;
+  // T19j: a part already paid (the backend's debt is less than the total).
+  return sale.amountDueCents !== undefined &&
+    sale.amountDueCents !== sale.totalCents
+    ? `Pedido ${orderLabel(sale)}. Resta por pagar: ${money(sale.amountDueCents)}.`
     : `Pedido ${orderLabel(sale)}. Total a pagar: ${money(sale.totalCents)}.`;
 }
 
 function pendingQuestion(sale: PlacedSale): string {
   return (
     `El cliente quiere pagar por transferencia el pedido ${orderLabel(sale)} ` +
-    `(${sale.storeCreditCents ? 'resta' : 'total'} ${money(amountDueCents(sale))}) y no pude obtener los datos bancarios; ` +
+    `(${amountDueCents(sale) !== sale.totalCents ? 'resta' : 'total'} ${money(amountDueCents(sale))}) y no pude obtener los datos bancarios; ` +
     'necesita que el equipo se los comparta.'
   );
 }
