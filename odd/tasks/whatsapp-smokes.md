@@ -23,6 +23,8 @@ Things the local simulator cannot prove (Meta delivery, templates, real media, p
 - [ ] W18. Cancel unpaid order (T19b, only after D1 with the flag on): «cancela mi pedido» → «¿Cancelo tu pedido *A-…* ($X)?» → [No] keeps it; again → [Sí, cancelar] → «Listo, cancelé tu pedido…»; POS shows it cancelled.
 - [ ] W19. Cancel paid order (T19b, after D1): the question and the confirmation show «Te reembolsamos $Y» / «El equipo te reembolsa $Y…»; POS shows the pending refund.
 - [ ] W20. Staff cancel from the POS of a bot order (after D1) → customer gets «El equipo canceló tu pedido *A-…*.»; an auto-rejected pending receipt sends nothing.
+- [ ] W21. Cancel with approval (T19e, after D1, branch in approval mode): «cancela mi pedido» on a paid order → «Tu solicitud de cancelación… quedó en revisión (folio S-…)…»; approve in the POS → «El equipo aprobó la cancelación…»; reject with a reason → the reason exactly as staff wrote it + «Tu pedido sigue en curso.»; leave it pending past the reminder hours → «…sigue en revisión…».
+- [ ] W22. Withdraw (T19e, after D1): while a cancellation is in review, «ya no quiero cancelarlo» → «Listo, retiré tu solicitud; tu pedido *A-…* sigue en curso.»
 
 ## Done
 - [x] Steps 1-6, 8-10 of the 2026-12-08/09 live audit (see natural-language.md L13-L23).
