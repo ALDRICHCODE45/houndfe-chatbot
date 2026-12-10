@@ -54,9 +54,19 @@ export function storeCreditSummaryLines(
 /**
  * natural-language T19j (B1): an order placed with store credit whose
  * remaining amount could not be read (no bank details with a wrong amount).
+ * T19k (W-b): nothing is sent proactively; the amount is read (order
+ * history) when the customer writes to pay.
  */
 export const STORE_CREDIT_REST_PENDING_REPLY =
-  'Su pedido quedó registrado con su saldo a favor; le confirmo el monto restante por aquí.';
+  'Su pedido quedó registrado con su saldo a favor; cuando quiera pagar lo que resta, escríbame y le confirmo el monto.';
+
+/**
+ * natural-language T19k (W-a/W-b): the customer asked to pay (status,
+ * details, resume, pay in store) and the rest still could not be read: no
+ * amount, no payment buttons.
+ */
+export const STORE_CREDIT_REST_UNREAD_REPLY =
+  'Su pedido ya tiene aplicado su saldo a favor, pero en este momento no pude consultar cuánto resta por pagar. Escríbame de nuevo en unos minutos y se lo confirmo.';
 
 const fold = (text: string): string =>
   text

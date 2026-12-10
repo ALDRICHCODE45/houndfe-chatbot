@@ -422,15 +422,20 @@ const isUploadFence = (input: LeaseFenceInput): boolean =>
 const isCents = (value: unknown): boolean =>
   Number.isSafeInteger(value) && (value as number) >= 0;
 
-/** Exactly the four optional keys, each bounded. Follow-ups S7:
- * `payInStoreHold` is only `true`. */
+/** Exactly the five optional keys, each bounded. Follow-ups S7:
+ * `payInStoreHold` is only `true`. T19k (W-c): `amountDueCents`. */
 const isUploadTemplateArgs = (args: UploadTemplateArgs): boolean =>
   isRecord(args) &&
   Object.keys(args).every((k) =>
-    ['folio', 'extractedAmountCents', 'totalCents', 'payInStoreHold'].includes(
-      k,
-    ),
+    [
+      'folio',
+      'extractedAmountCents',
+      'totalCents',
+      'amountDueCents',
+      'payInStoreHold',
+    ].includes(k),
   ) &&
+  (args.amountDueCents === undefined || isCents(args.amountDueCents)) &&
   (args.payInStoreHold === undefined || args.payInStoreHold === true) &&
   (args.folio === undefined ||
     (typeof args.folio === 'string' &&

@@ -2,6 +2,8 @@ import { customerStateContext, type CustomerState } from './customer-state';
 import { applyCustomerStyle } from './customer-style';
 import {
   STORE_CREDIT_NONE_REPLY,
+  STORE_CREDIT_REST_PENDING_REPLY,
+  STORE_CREDIT_REST_UNREAD_REPLY,
   isStoreCreditBalanceQuestion,
   storeCreditBalanceReply,
   storeCreditOfferQuestion,
@@ -85,6 +87,18 @@ describe('store credit balance question (T19i)', () => {
       ),
     ).toBe(
       'No pude revisar tu saldo a favor por ahora. Intenta de nuevo en unos minutos.',
+    );
+  });
+
+  it('T19k W-b: the unknown-rest copy in tú (no proactive promise)', () => {
+    expect(applyCustomerStyle(STORE_CREDIT_REST_PENDING_REPLY, TU)).toBe(
+      'Tu pedido quedó registrado con tu saldo a favor; cuando quieras pagar lo que resta, escríbeme y te confirmo el monto.',
+    );
+    expect(applyCustomerStyle(STORE_CREDIT_REST_UNREAD_REPLY, TU)).toBe(
+      'Tu pedido ya tiene aplicado tu saldo a favor, pero en este momento no pude consultar cuánto resta por pagar. Escríbeme de nuevo en unos minutos y te lo confirmo.',
+    );
+    expect(applyCustomerStyle(STORE_CREDIT_REST_PENDING_REPLY, USTED)).toBe(
+      STORE_CREDIT_REST_PENDING_REPLY,
     );
   });
 

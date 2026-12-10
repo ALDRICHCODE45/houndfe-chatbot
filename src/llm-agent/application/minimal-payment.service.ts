@@ -39,7 +39,7 @@ import {
   type ReceiptReviewStatusPort,
 } from '../domain/receipt-review-status';
 import { bold, money, sectionTitle } from '../domain/whatsapp-format';
-import { STORE_CREDIT_REST_PENDING_REPLY } from '../domain/store-credit';
+import { STORE_CREDIT_REST_UNREAD_REPLY } from '../domain/store-credit';
 import { parseMexicanWhatsAppPhone } from '../../sale-flow/domain/mexican-whatsapp-phone';
 import {
   parseMinimalCart,
@@ -290,7 +290,7 @@ export class MinimalPaymentService {
       };
     // T19j (B1): credit applied, the rest unknown: no amount, no buttons.
     if (sale.amountDueUnknown === true)
-      return { reply: STORE_CREDIT_REST_PENDING_REPLY };
+      return { reply: STORE_CREDIT_REST_UNREAD_REPLY };
     // Follow-ups S6: no «Pagar en tienda» button while a receipt of this
     // order is in review (a tap or a typed «en tienda» still gets the
     // in-review reply). Read only when the button could be shown; an
@@ -313,8 +313,10 @@ export class MinimalPaymentService {
    * in review), bound to the sale; `null` with no placed order or paid.
    */
   async paymentResume(senderId: string): Promise<MinimalPaymentResume | null> {
-    const sale = (await this.read(senderId))?.cart.placedSale;
-    if (sale === undefined || sale.paid === true) return null;
+    // T19k (W-a): an unknown rest is read first; still unknown → no step.
+    const sale = await this.knownDue(senderId);
+    if (sale === null || sale.paid === true || sale.amountDueUnknown === true)
+      return null;
     const payInStore = await this.showsPayInStore(senderId, sale);
     return {
       reply: minimalPaymentResumeText(sale.folio),
@@ -368,13 +370,14 @@ export class MinimalPaymentService {
     senderId: string,
     saleId: string,
   ): Promise<MinimalPlacedOrderStatus | null> {
-    const sale = (await this.read(senderId))?.cart.placedSale;
-    if (
-      sale === undefined ||
-      sale.saleId !== saleId ||
-      !(await this.showsPayInStore(senderId, sale))
-    )
-      return null;
+    const placed = (await this.read(senderId))?.cart.placedSale;
+    if (placed === undefined || placed.saleId !== saleId) return null;
+    // T19k (W-a): an unknown rest is read first; still unknown → no buttons.
+    const sale = await this.knownDue(senderId);
+    if (sale === null || sale.saleId !== saleId) return null;
+    if (sale.amountDueUnknown === true && sale.paid !== true)
+      return { reply: STORE_CREDIT_REST_UNREAD_REPLY };
+    if (!(await this.showsPayInStore(senderId, sale))) return null;
     return {
       reply: PAY_IN_STORE_CONFIRM_ASK,
       interactive: payInStoreConfirmButtons(
@@ -478,7 +481,7 @@ export class MinimalPaymentService {
       return { reply: MINIMAL_PAYMENT_ALREADY_PAID_REPLY };
     // T19j (B1): never bank details with a wrong amount.
     if (sale.amountDueUnknown === true)
-      return { reply: STORE_CREDIT_REST_PENDING_REPLY };
+      return { reply: STORE_CREDIT_REST_UNREAD_REPLY };
     if (
       !isPayRemainderRequest(customerText) &&
       (await this.receiptInReview(senderId, sale))

@@ -428,14 +428,16 @@ describe('store credit survives checkout recovery (T19j B1)', () => {
     );
     const done = await nextTurn(h);
     expect(done?.reply).toContain(
-      'Su pedido quedó registrado con su saldo a favor; le confirmo el monto restante por aquí.',
+      'Su pedido quedó registrado con su saldo a favor; cuando quiera pagar lo que resta, escríbame y le confirmo el monto.',
     );
     expect(done?.reply).not.toContain('Total a pagar');
     expect(done?.reply).not.toContain('¿Cómo desea pagar?');
     expect(done?.interactive).toBeUndefined();
     const details = await h.payment.paymentDetails(SENDER);
     expect(details?.reply).not.toContain('CLABE');
-    expect(details?.reply).toContain('le confirmo el monto restante');
+    expect(details?.reply).toContain(
+      'no pude consultar cuánto resta por pagar',
+    );
     expect(h.api.getPaymentDetails).not.toHaveBeenCalled();
   });
 

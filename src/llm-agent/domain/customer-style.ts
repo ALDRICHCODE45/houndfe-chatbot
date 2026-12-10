@@ -750,9 +750,16 @@ const TU_PHRASES: ReadonlyArray<readonly [string, string]> = [
     'Si la aprueban, lo que pagaste con saldo a favor vuelve a tu saldo',
   ],
   ['y le reembolsamos', 'y te reembolsamos'],
+  // T19k (W-b): no proactive promise; the on-request unread rest.
+  // Fragments: earlier pairs already turn «Su pedido» / «su saldo».
   [
-    'Su pedido quedó registrado con su saldo a favor; le confirmo el monto restante por aquí.',
-    'Tu pedido quedó registrado con tu saldo a favor; te confirmo el monto restante por aquí.',
+    'cuando quiera pagar lo que resta, escríbame y le confirmo el monto.',
+    'cuando quieras pagar lo que resta, escríbeme y te confirmo el monto.',
+  ],
+  ['ya tiene aplicado su saldo a favor', 'ya tiene aplicado tu saldo a favor'],
+  [
+    'Escríbame de nuevo en unos minutos y se lo confirmo.',
+    'Escríbeme de nuevo en unos minutos y te lo confirmo.',
   ],
   // Audit T4: re-select and address-required questions (no command).
   ['o prefiere darme una nueva?', 'o prefieres darme una nueva?'],

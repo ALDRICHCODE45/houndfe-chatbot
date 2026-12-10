@@ -20,7 +20,11 @@ import {
   type MetaMediaPort,
   type ValidatedMediaFile,
 } from '../domain/meta-media.port';
-import { readPlacedOrder, type PlacedOrder } from '../domain/placed-order';
+import {
+  expectedPaymentCents,
+  readPlacedOrder,
+  type PlacedOrder,
+} from '../domain/placed-order';
 import type {
   ReceiptExtraction,
   ReceiptExtractionPort,
@@ -302,7 +306,8 @@ export class ReceiptIngestionProcessor {
     return this.extraction.extract({
       bytes,
       mimeType: file.mimeType,
-      expectedAmountCents: order?.totalCents ?? null,
+      // T19k (W-c): the amount due on a store-credit order.
+      expectedAmountCents: expectedPaymentCents(order),
     });
   }
 

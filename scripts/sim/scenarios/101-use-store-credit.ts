@@ -22,7 +22,8 @@
  * (credit applied) left CONFIRMED. Branch settings untouched; Mariana
  * untouched.
  */
-import { backendHistory, placedFolio } from '../lib/sale-cancel';
+import { readableText } from '../lib/events';
+import { backendHistory } from '../lib/sale-cancel';
 import {
   PAID_QUESTION,
   approvalSkip,
@@ -39,6 +40,22 @@ import { defineScenario, type RunContext, type Step } from '../scenario';
 
 const state = newApprovalState();
 
+/**
+ * T19k sim: the folio of the newest «¡Pedido registrado!» message. A late
+ * receipt-confirmed notice of the cancelled first order (known, L72) may
+ * name an older folio after it, so the last folio sent is not enough.
+ */
+function registeredFolio(events: RunContext['events'], waId: string): string {
+  const folio = events()
+    .filter((event) => event.to === waId)
+    .map((event) => readableText(event))
+    .filter((text) => text.includes('Pedido registrado'))
+    .flatMap((text) => text.match(/A-\d{6}-\d{6}/g) ?? [])
+    .at(-1);
+  if (folio === undefined) throw new Error('no registered order folio');
+  return folio;
+}
+
 /** The newest order: paid amount and its STORE_CREDIT payment. */
 function newestOrderPaid(
   label: string,
@@ -48,7 +65,7 @@ function newestOrderPaid(
     run: {
       label,
       fn: async ({ waId, events }: RunContext) => {
-        state.folio = placedFolio(events(), waId);
+        state.folio = registeredFolio(events, waId);
         const row = (await backendHistory(waId)).find(
           (o) => o.folio === state.folio,
         );

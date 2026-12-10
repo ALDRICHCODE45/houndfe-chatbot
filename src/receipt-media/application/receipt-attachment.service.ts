@@ -16,7 +16,7 @@ import {
   type ReceiptUploadFields,
   type ReceiptUploadMimeType,
 } from '../../chatbot-api/domain/dtos/receipt-upload.dto';
-import type { PlacedOrder } from '../domain/placed-order';
+import { expectedPaymentCents, type PlacedOrder } from '../domain/placed-order';
 import type {
   LeaseFenceInput,
   ReceiptMediaStorePort,
@@ -117,12 +117,16 @@ export class ReceiptAttachmentService {
       return this.failure(result.error, invocation, folioArgs, replacedFields);
     const backendReceiptId = result.receiptId;
     const extractedAmountCents = fields.extracted?.amountCents ?? null;
-    const totalCents = order?.totalCents ?? null;
+    // T19k (W-c): a store-credit order compares against what was left to
+    // pay (named so in the note); without credit, the total as before.
+    const expected = expectedPaymentCents(order);
     const mismatch =
       extractedAmountCents !== null &&
-      totalCents !== null &&
-      computeAmountMismatch(extractedAmountCents, totalCents)
-        ? { extractedAmountCents, totalCents }
+      expected !== null &&
+      computeAmountMismatch(extractedAmountCents, expected)
+        ? order?.amountDueCents !== undefined
+          ? { extractedAmountCents, amountDueCents: expected }
+          : { extractedAmountCents, totalCents: expected }
         : {};
     return {
       kind: 'uploaded',

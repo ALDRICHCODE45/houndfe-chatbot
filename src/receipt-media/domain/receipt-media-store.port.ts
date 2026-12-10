@@ -128,9 +128,13 @@ export const MAX_UPLOAD_ATTEMPTS = 6;
 /** Bounded customer-message arguments for the upload outcome intents. */
 export interface UploadTemplateArgs {
   folio?: string;
-  /** Present with `totalCents` only when the extracted amount differs. */
+  /** Present with `totalCents` (or `amountDueCents`) only when the
+   * extracted amount differs. */
   extractedAmountCents?: number;
   totalCents?: number;
+  /** natural-language T19k (W-c): instead of `totalCents` on an order
+   * placed with store credit — what was left to pay. */
+  amountDueCents?: number;
   /** Follow-ups S7: only on a `RECEIPT_SALE_NOT_PAYABLE` refusal of an
    * order the customer held to pay in store (the hold sweep cancelled it). */
   payInStoreHold?: true;

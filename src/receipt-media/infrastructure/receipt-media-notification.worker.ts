@@ -170,13 +170,15 @@ const renderUsted = (
         folio === null
           ? TEXT.RECEIPT_ATTACHED_PENDING
           : `Recibimos su comprobante ${ofOrder(folio)}. ${RECEIVED_SUFFIX}`;
-      const { extractedAmountCents: seen, totalCents: owed } = args;
+      // T19k (W-c): a store-credit order names what was left to pay.
+      const { extractedAmountCents: seen, amountDueCents: due } = args;
+      const owed = isCents(due) ? due : args.totalCents;
       return isCents(seen) && isCents(owed) && seen !== owed
         ? [
             received,
             '',
             `${bold('Monto en el comprobante:')} ${money(seen)}`,
-            `${bold('Total de su pedido:')} ${money(owed)}`,
+            `${bold(isCents(due) ? 'Resta por pagar de su pedido:' : 'Total de su pedido:')} ${money(owed)}`,
             'Lo revisamos igual.',
           ].join('\n')
         : received;

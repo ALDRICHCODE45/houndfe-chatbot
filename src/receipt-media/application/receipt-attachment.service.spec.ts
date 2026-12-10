@@ -214,6 +214,48 @@ describe('ReceiptAttachmentService.upload (R2)', () => {
     });
   });
 
+  it('T19k W-c: a store-credit order compares against the amount due (exact rest → no note)', async () => {
+    const { service, store } = fixture();
+    const order = {
+      saleId: SALE_ID,
+      totalCents: 150000,
+      amountDueCents: 100000,
+      folio: 'F-0042',
+    };
+    await service.upload(
+      invocation({ order, extraction: extracted({ amountCents: 100000 }) }),
+    );
+    expect(store.commitUploadSuccess.mock.calls[0][0].templateArgs).toEqual({
+      folio: 'F-0042',
+    });
+    await service.upload(
+      invocation({ order, extraction: extracted({ amountCents: 150000 }) }),
+    );
+    expect(store.commitUploadSuccess.mock.calls[1][0].templateArgs).toEqual({
+      folio: 'F-0042',
+      extractedAmountCents: 150000,
+      amountDueCents: 100000,
+    });
+  });
+
+  it('T19k W-c: a store-credit order whose rest is unknown → no mismatch note', async () => {
+    const { service, store } = fixture();
+    await service.upload(
+      invocation({
+        order: {
+          saleId: SALE_ID,
+          totalCents: 150000,
+          amountDueCents: null,
+          folio: 'F-0042',
+        },
+        extraction: extracted({ amountCents: 90000 }),
+      }),
+    );
+    expect(store.commitUploadSuccess.mock.calls[0][0].templateArgs).toEqual({
+      folio: 'F-0042',
+    });
+  });
+
   it('sends persisted retry fields unchanged and derives the mismatch from them', async () => {
     const { service, client, store } = fixture();
     const fields = { extracted: { amountCents: 140000, confidence: 0.6 } };

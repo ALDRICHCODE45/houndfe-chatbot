@@ -131,6 +131,33 @@ ddescribe('R2 backend upload commits (Testcontainers)', () => {
     expect(await intents(id)).toHaveLength(1);
   });
 
+  it('T19k W-c: commits the amount due of a store-credit order; a malformed one is fenced', async () => {
+    const bad = await downloaded();
+    await expect(
+      store.commitUploadSuccess({
+        ...bad.fence,
+        backendReceiptId: BACKEND_RECEIPT,
+        templateArgs: { extractedAmountCents: 9900, amountDueCents: -1 },
+      }),
+    ).resolves.toEqual({ kind: 'fenced' });
+    const { id, fence } = await downloaded();
+    const args = {
+      folio: 'F-12',
+      extractedAmountCents: 9900,
+      amountDueCents: 7000,
+    };
+    const out = await store.commitUploadSuccess({
+      ...fence,
+      backendReceiptId: BACKEND_RECEIPT,
+      templateArgs: args,
+    });
+    expect(out).toMatchObject({
+      kind: 'committed',
+      intent: { templateKey: 'RECEIPT_ATTACHED_PENDING', templateArgs: args },
+    });
+    expect(await intents(id)).toHaveLength(1);
+  });
+
   it.each([
     [409, 'SALE_ALREADY_PAID', 'RECEIPT_SALE_ALREADY_PAID'],
     [413, 'RECEIPT_FILE_TOO_LARGE', 'RECEIPT_UNSUPPORTED_FORMAT'],

@@ -233,6 +233,18 @@ describe('ReceiptMediaNotificationWorker (WU9)', () => {
       );
     });
 
+    it('T19k W-c: on a store-credit order the note names what was left to pay', () => {
+      expect(
+        render('RECEIPT_ATTACHED_PENDING', {
+          folio: 'F-0042',
+          extractedAmountCents: 150000,
+          amountDueCents: 100000,
+        }),
+      ).toBe(
+        'Recibimos su comprobante del pedido *F-0042*. Lo estamos revisando y le avisamos en cuanto se confirme.\n\n*Monto en el comprobante:* $1,500.00\n*Resta por pagar de su pedido:* $1,000.00\nLo revisamos igual.',
+      );
+    });
+
     it.each([
       [
         'RECEIPT_SALE_ALREADY_PAID',

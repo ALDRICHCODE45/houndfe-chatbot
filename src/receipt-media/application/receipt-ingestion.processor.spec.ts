@@ -257,6 +257,32 @@ describe('ReceiptIngestionProcessor (R2: download → extract → backend upload
     expect(f.upload.mock.calls[0][0].fields).toEqual({});
   });
 
+  it('T19k W-c: a store-credit order pre-fills the vision with the amount due, not the total', async () => {
+    const f = fixture({
+      placedSale: {
+        saleId: SALE_ID,
+        folio: 'F-7',
+        totalCents: 150000,
+        storeCreditCents: 50000,
+      },
+    });
+    await f.processor.process(row(), OWNER);
+    expect(f.extract.mock.calls[0][0].expectedAmountCents).toBe(100000);
+  });
+
+  it('T19k W-c: a store-credit order whose rest is unknown gives no expected amount', async () => {
+    const f = fixture({
+      placedSale: {
+        saleId: SALE_ID,
+        folio: 'F-7',
+        totalCents: 150000,
+        amountDueUnknown: true,
+      },
+    });
+    await f.processor.process(row(), OWNER);
+    expect(f.extract.mock.calls[0][0].expectedAmountCents).toBeNull();
+  });
+
   it('extracts without an expected amount when the placed order is another sale', async () => {
     const f = fixture({
       placedSale: {

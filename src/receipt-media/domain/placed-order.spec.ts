@@ -1,5 +1,5 @@
 import type { ConversationState } from '../../conversation/domain/conversation-store';
-import { readPlacedOrder } from './placed-order';
+import { expectedPaymentCents, readPlacedOrder } from './placed-order';
 
 const SALE = '55555555-5555-4555-8555-555555555555';
 const state = (placedSale: unknown): ConversationState =>
@@ -43,5 +43,28 @@ describe('readPlacedOrder (S7 compatibility)', () => {
         }),
       ),
     ).toEqual({ saleId: SALE, folio: 'B-0042', totalCents: 3000 });
+  });
+
+  it('T19k W-c: store credit → the amount due (backend debt, else total − credit; unknown → null)', () => {
+    const base = { saleId: SALE, folio: 'B-0042', totalCents: 3000 };
+    const credit = readPlacedOrder(state({ ...base, storeCreditCents: 1000 }));
+    expect(credit).toEqual({ ...base, amountDueCents: 2000 });
+    expect(expectedPaymentCents(credit)).toBe(2000);
+    const debt = readPlacedOrder(
+      state({ ...base, storeCreditCents: 1000, amountDueCents: 1800 }),
+    );
+    expect(expectedPaymentCents(debt)).toBe(1800);
+    const unknown = readPlacedOrder(state({ ...base, amountDueUnknown: true }));
+    expect(unknown).toEqual({ ...base, amountDueCents: null });
+    expect(expectedPaymentCents(unknown)).toBeNull();
+  });
+
+  it('T19k W-c still holds: no credit → no amountDueCents, the expected amount is the total', () => {
+    const order = readPlacedOrder(
+      state({ saleId: SALE, folio: 'B-0042', totalCents: 3000 }),
+    );
+    expect(order).not.toHaveProperty('amountDueCents');
+    expect(expectedPaymentCents(order)).toBe(3000);
+    expect(expectedPaymentCents(null)).toBeNull();
   });
 });
