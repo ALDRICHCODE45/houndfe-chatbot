@@ -1,0 +1,55 @@
+# Local WhatsApp simulator (scripts/sim/README.md).
+# Copy to .env.sim at the repo root (gitignored) and fill the local-backend
+# values:   cp scripts/sim/sim-env.example .env.sim
+# Never put production secrets here: every Meta value below is FAKE and only
+# has to match between the simulator's webhook client and the app.
+# The repo's .env is NOT read by the simulator.
+
+# ── Fake Meta (any values; the simulator signs and receives with them) ──
+META_VERIFY_TOKEN=sim-verify-token
+META_APP_SECRET=sim-app-secret-not-real
+META_ACCESS_TOKEN=sim-access-token-not-real
+META_PHONE_NUMBER_ID=100000000000001
+# Leave unset: the simulator points it at the in-process fake Graph API
+# (http://127.0.0.1:${SIM_GRAPH_PORT}/v23.0). Only set it for `pnpm sim:graph`
+# + a separately started app.
+# META_GRAPH_API_BASE_URL=http://127.0.0.1:3901/v23.0
+META_SANDBOX_RECIPIENT_NORMALIZATION=false
+
+# ── Local houndfe-backend (chatbot-api) ──
+CHATBOT_API_BASE_URL=http://localhost:3003
+# svc_ key of the seeded local ServiceCredential. Prefer SIM_SERVICE_KEY_FILE
+# (read when SERVICE_KEY is empty) so the key never sits in this file.
+SERVICE_KEY=
+SIM_SERVICE_KEY_FILE=/tmp/houndfe-dev-bot-token.txt
+CHATBOT_API_BRANCH_ID=00000000-0000-4000-8000-000000000000
+CHATBOT_API_CASHIER_USER_ID=00000000-0000-4000-8000-000000000001
+
+# ── Ops phone: must differ from SIM_CUSTOMER_WA_ID (digits only) ──
+OPS_CHANNEL_PHONE=5215550009999
+
+# ── Chatbot Postgres (docker compose up -d postgres; pnpm migrate) ──
+DATABASE_URL=postgres://houndfe:houndfe@localhost:5432/houndfe_chatbot
+
+# ── LLM: real model. Leave OPENAI_API_KEY empty to use the developer shell's.
+OPENAI_API_KEY=
+LLM_MODEL=gpt-4o-mini
+# Keep local runs cheap.
+LLM_DAILY_BUDGET_USD=2
+LLM_MONTHLY_BUDGET_USD=20
+
+# ── Simulator knobs ──
+# Simulated customer (wa_id as Meta sends it). Must match the backend seed's
+# customer phone for the seeded scenarios.
+SIM_CUSTOMER_WA_ID=5215550001111
+SIM_CUSTOMER_NAME=Cliente Simulado
+SIM_APP_PORT=3900
+SIM_GRAPH_PORT=3901
+# Quiet window after each webhook POST to collect async sends (ms).
+SIM_QUIET_MS=1500
+# Abort a webhook POST after this long (the turn runs inline).
+SIM_MAX_TURN_MS=90000
+# 1 = the fake Graph posts signed sent/delivered/read status webhooks back.
+SIM_STATUS_WEBHOOKS=0
+# 1 = the local backend has the T15 seed loaded (enables seeded scenarios).
+SIM_SEEDED=0

@@ -27,7 +27,10 @@
     "e2e:conversation-mirror": "ts-node -r tsconfig-paths/register scripts/e2e/conversation-mirror-e2e.ts",
     "e2e:backorder": "ts-node -r tsconfig-paths/register scripts/e2e/backorder-e2e.ts",
     "e2e:pets": "ts-node -r tsconfig-paths/register scripts/e2e/pets-e2e.ts",
-    "e2e:shipping-charge": "ts-node -r tsconfig-paths/register scripts/e2e/shipping-charge-smoke.ts"
+    "e2e:shipping-charge": "ts-node -r tsconfig-paths/register scripts/e2e/shipping-charge-smoke.ts",
+    "sim:chat": "ts-node -r tsconfig-paths/register scripts/sim/repl.ts",
+    "sim:run": "ts-node -r tsconfig-paths/register scripts/sim/run.ts",
+    "sim:graph": "ts-node -r tsconfig-paths/register scripts/sim/fake-graph.ts"
   },
   "pg-migrate": {
     "databaseUrl": "DATABASE_URL",
@@ -89,6 +92,10 @@
       "ts"
     ],
     "rootDir": "src",
+    "roots": [
+      "<rootDir>",
+      "<rootDir>/../scripts/sim"
+    ],
     "testRegex": ".*\\.spec\\.ts$",
     "transform": {
       "^.+\\.(t|j)s$": [
