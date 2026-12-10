@@ -206,6 +206,7 @@ import {
   isPayInStoreStatement,
   orderAlreadyPaidReply,
   orderFulfilment,
+  payInStoreInfoReply,
   orderPaid,
   owedCents,
   referencedOrder,
@@ -3645,10 +3646,12 @@ export class MinimalCatalogAgentService
    *    recogerlo. ¿Quiere que se lo deje así?» with buttons (no hold until
    *    the customer confirms; a plain statement «el otro lo pago en tienda»
    *    sets it through the [Pagar en tienda] path);
-   *  - a delivery order (it has a shipping address) → why it is transfer,
-   *    and the transfer details;
-   *  - pickup or delivery unknown (no address, not this chat's order) →
-   *    says so and asks which (never guessed).
+   *  - T16: another order the backend marks PICKUP → the informational yes
+   *    (the hold path supports only this chat's order);
+   *  - a delivery order (fulfillmentMode DELIVERY, or a shipping address)
+   *    → why it is transfer, and the transfer details;
+   *  - pickup or delivery unknown (no mode, no address, not this chat's
+   *    order) → says so and asks which (never guessed).
    * Anything else (no reference, ambiguous, unreadable) → `null`.
    */
   private async answerOrderPayInStore(input: {
@@ -3680,6 +3683,18 @@ export class MinimalCatalogAgentService
         const placed = await payment.placedSale(input.senderId);
         switch (orderFulfilment(order, placed)) {
           case 'pickup':
+            // T16 (S18): a PICKUP order (backend fulfillmentMode) that is not
+            // this chat's pickup order: the hold path supports only that
+            // one, so the answer is informational (no buttons, nothing set).
+            if (
+              placed?.saleId !== order.saleId ||
+              placed.pickup === undefined
+            ) {
+              answer = {
+                reply: payInStoreInfoReply(order.folio, owedCents(order)),
+              };
+              break;
+            }
             if (isPayInStoreStatement(input.text))
               return await this.sendPayInStore(input, order.saleId);
             answer = await payment.payInStoreAsk(input.senderId, order.saleId);

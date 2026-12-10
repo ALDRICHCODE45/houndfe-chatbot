@@ -174,6 +174,7 @@ import type {
 import {
   CancelSaleInputSchema,
   CreateSaleInputSchema,
+  dropInvalidHistoryFulfillmentModes,
   dropInvalidHistoryLinePets,
   parseOrderHistoryResponse,
 } from '../domain/dtos/sales.dto';
@@ -861,11 +862,19 @@ export class ChatbotApiHttpClient
       { retryable: true },
     );
     // T4b (L13 c): a drifted per-line pet degrades to absent (by-phone policy).
-    const { body, dropped } = dropInvalidHistoryLinePets(response.data);
-    if (dropped > 0)
+    const pets = dropInvalidHistoryLinePets(response.data);
+    if (pets.dropped > 0)
       new Logger(ChatbotApiHttpClient.name).warn(
-        `Chatbot API order history line pet was invalid; treating it as absent (lines=${dropped})`,
+        `Chatbot API order history line pet was invalid; treating it as absent (lines=${pets.dropped})`,
       );
+    // natural-language T16: an unknown fulfillmentMode reads as unknown; the
+    // order is kept and only the key name is logged (never the value).
+    const modes = dropInvalidHistoryFulfillmentModes(pets.body);
+    if (modes.dropped > 0)
+      new Logger(ChatbotApiHttpClient.name).warn(
+        `Chatbot API order history fulfillmentMode was invalid; treating it as unknown (orders=${modes.dropped})`,
+      );
+    const body = modes.body;
     return this.acceptTolerantRead(
       'order history',
       response,

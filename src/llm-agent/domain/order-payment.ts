@@ -6,11 +6,13 @@ import { bold, money } from './whatsapp-format';
 /**
  * natural-language T14 (S17, S18): paying ONE placed order. Pure, no I/O.
  *
- * - How the order is received (`orderFulfilment`): the backend order history
- *   carries the shipping address of a delivery sale (a pickup sale never
- *   has one), and this chat's placed order records its store pickup. Any
- *   other order without an address is `unknown` — the history does not say
- *   pickup or delivery, so the bot never guesses.
+ * - How the order is received (`orderFulfilment`): T16 — the backend's
+ *   `fulfillmentMode` (PICKUP / DELIVERY) wins when present; a DELIVERY
+ *   order may have no address. When it is null or absent (older backend):
+ *   the order history carries the shipping address of a delivery sale (a
+ *   pickup sale never has one), and this chat's placed order records its
+ *   store pickup. Any other order without an address is `unknown` — the bot
+ *   never guesses.
  * - Which order a question refers to (`referencedOrder`): «y el otro», «ese
  *   de 2318», «el de las croquetas», «el segundo», a folio — resolved only
  *   against the orders the bot's last messages named.
@@ -27,11 +29,17 @@ export interface PlacedOrderRef {
 
 export function orderFulfilment(
   order:
-    | Pick<OrderHistoryResponse, 'saleId' | 'shippingAddress'>
+    | Pick<
+        OrderHistoryResponse,
+        'saleId' | 'shippingAddress' | 'fulfillmentMode'
+      >
     | null
     | undefined,
   placed: PlacedOrderRef | null | undefined,
 ): OrderFulfilment {
+  // T16: the backend's own answer wins over any inference.
+  if (order?.fulfillmentMode === 'PICKUP') return 'pickup';
+  if (order?.fulfillmentMode === 'DELIVERY') return 'delivery';
   if (
     order !== null &&
     order !== undefined &&
@@ -274,6 +282,19 @@ export const PAY_IN_STORE_CONFIRM_ASK =
   'Sí, puede pagarlo en la tienda al recogerlo. ¿Quiere que se lo deje así?';
 /** S18: the body of the buttons when the reply is too long for them. */
 export const PAY_IN_STORE_CONFIRM_PROMPT = '¿Quiere que se lo deje así?';
+
+/**
+ * T16 (S18): an earlier pickup order (the backend says PICKUP; not this
+ * chat's placed order) can be paid in store, but the hold path ([Sí, pagar
+ * en tienda], PATCH payment-intent) supports only this chat's order: the
+ * answer is informational — no question, no buttons, nothing set.
+ */
+export function payInStoreInfoReply(
+  folio: string | null,
+  cents: number,
+): string {
+  return `Sí, puede pagarlo en la tienda al recogerlo. Su pedido${folioPart(folio)} (${money(cents)}) es para recoger en tienda; lo paga en caja cuando pase por él.`;
+}
 
 /** S18: a delivery order cannot be paid in store; the transfer follows. */
 export function deliveryPayInStoreLead(

@@ -104,6 +104,43 @@ describe('getOrderHistory response parsing', () => {
     expect(logged).not.toContain('SECRET-NOTE');
   });
 
+  describe('natural-language T16: fulfillmentMode (additive)', () => {
+    it.each([['DELIVERY'], ['PICKUP'], [null]])(
+      'keeps fulfillmentMode %j without a warning',
+      async (fulfillmentMode) => {
+        request.mockReturnValue(of(response([{ ...order, fulfillmentMode }])));
+        await expect(
+          client.getOrderHistory('5512345678', '52'),
+        ).resolves.toEqual([{ ...order, fulfillmentMode }]);
+        expect(warn).not.toHaveBeenCalled();
+      },
+    );
+
+    it('absent: today’s shape, no key added', async () => {
+      request.mockReturnValue(of(response([order])));
+      const [parsed] = await client.getOrderHistory('5512345678', '52');
+      expect('fulfillmentMode' in parsed).toBe(false);
+    });
+
+    it('an unknown value reads as unknown, keeps the order and warns by name only', async () => {
+      request.mockReturnValue(
+        of(
+          response([
+            { ...order, fulfillmentMode: 'SECRET-MODE' },
+            { ...order, saleId: 's-2', fulfillmentMode: 'PICKUP' },
+          ]),
+        ),
+      );
+      const parsed = await client.getOrderHistory('5512345678', '52');
+      expect(parsed).toHaveLength(2);
+      expect(parsed[0]).toEqual(order);
+      expect(parsed[1].fulfillmentMode).toBe('PICKUP');
+      const logged = JSON.stringify(warn.mock.calls);
+      expect(logged).toContain('fulfillmentMode');
+      expect(logged).not.toContain('SECRET-MODE');
+    });
+  });
+
   it.each([
     ['an object', { orders: [order] }],
     [

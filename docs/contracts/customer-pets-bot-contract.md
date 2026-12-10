@@ -247,6 +247,28 @@ Deleting a customer (POS) deletes its pets; their sale lines keep the snapshot w
 - `?petId=<uuid>` keeps orders with at least one line for that pet, each with **all** its lines. Malformed → `400`. Pet not of this customer (or unknown) → `404 PET_NOT_FOUND`; unknown phone **with** `petId` → `404 PET_NOT_FOUND` (without `petId` still `[]`). Pet with no orders → `200 []`.
 - **Line order inside an order is not guaranteed**; match lines by `productId` / `variantId`.
 
+### 6.1 `fulfillmentMode` per order (additive)
+
+Each order of the same response carries how it is received (backend branch `feat/chatbot-sim-support`; not deployed as of 2026-12-09):
+
+```json
+{ "saleId": "uuid", "folio": "A-202612-000003", "shippingAddress": null,
+  "fulfillmentMode": "PICKUP", "…": "…" }
+```
+
+| `fulfillmentMode` | Source (backend precedence) |
+| --- | --- |
+| `"DELIVERY"` / `"PICKUP"` | `Sale.fulfillmentMode`; else the POS `deliveryMethod` (`STORE_PICKUP` → `PICKUP`, `CARRIER` / `OWN_ROUTE` → `DELIVERY`) |
+| `null` | neither is known |
+
+No origin field. **A `DELIVERY` order can have `shippingAddress: null`.**
+
+Bot side (natural-language T16):
+
+- Parser (`parseOrderHistoryResponse`): `DELIVERY` / `PICKUP` / `null` are kept; absent → no key (older backend); any other value → the key is removed (mode unknown), the order is kept and only the key name is logged (never the value).
+- Fulfilment (`orderFulfilment`): `PICKUP` → pickup and `DELIVERY` → delivery win over inference (a missing address never makes a `DELIVERY` order pickup / unknown). `null` / absent → the previous inference: shipping address → delivery; this chat's placed pickup order → pickup; else unknown (the bot asks).
+- Pay in store for a `PICKUP` order that is not this chat's placed pickup order is informational only («Sí, puede pagarlo en la tienda al recogerlo. …»): the hold path (`PATCH …/payment-intent`, [Sí, pagar en tienda]) supports only this chat's placed order.
+
 ## 7. Migration of the bot's existing pets
 
 1. **Dry run first**: for each stored phone call `GET customers/by-phone`, keep `found: true` (customers are not created for pets); optionally compare with `customer.pets`.

@@ -8,6 +8,7 @@ import {
   isOrderPayInStoreQuestion,
   isPayInStoreStatement,
   orderFulfilment,
+  payInStoreInfoReply,
   pickupPaymentChoiceReply,
   referencedOrder,
   refersToOrderPayment,
@@ -165,6 +166,58 @@ describe('natural-language T14 (S17/S18): how a placed order is received', () =>
     );
     expect(orderFulfilment(CROQUETAS, { saleId: 's-3' })).toBe('unknown');
     expect(orderFulfilment(undefined, { saleId: 's-3' })).toBe('unknown');
+  });
+});
+
+describe('natural-language T16 (S17/S18): the backend fulfillmentMode wins over inference', () => {
+  it('PICKUP: an earlier order (not this chat’s) without an address is pickup', () => {
+    expect(
+      orderFulfilment({ ...CROQUETAS, fulfillmentMode: 'PICKUP' }, null),
+    ).toBe('pickup');
+  });
+  it('PICKUP wins over a shipping address', () => {
+    expect(orderFulfilment({ ...FISH, fulfillmentMode: 'PICKUP' }, null)).toBe(
+      'pickup',
+    );
+  });
+  it('DELIVERY + shippingAddress null is delivery (never pickup / unknown)', () => {
+    expect(
+      orderFulfilment({ ...CROQUETAS, fulfillmentMode: 'DELIVERY' }, null),
+    ).toBe('delivery');
+  });
+  it('DELIVERY wins over this chat’s pickup record', () => {
+    expect(
+      orderFulfilment(
+        { ...CROQUETAS, fulfillmentMode: 'DELIVERY' },
+        { saleId: 's-3', pickup: { held: false } },
+      ),
+    ).toBe('delivery');
+  });
+  it('null or absent: today’s inference still holds', () => {
+    expect(orderFulfilment({ ...FISH, fulfillmentMode: null }, null)).toBe(
+      'delivery',
+    );
+    expect(
+      orderFulfilment(
+        { ...CROQUETAS, fulfillmentMode: null },
+        { saleId: 's-3', pickup: {} },
+      ),
+    ).toBe('pickup');
+    expect(orderFulfilment({ ...CROQUETAS, fulfillmentMode: null }, null)).toBe(
+      'unknown',
+    );
+    expect(orderFulfilment(CROQUETAS, null)).toBe('unknown');
+  });
+});
+
+describe('natural-language T16 (S18): pay in store for an earlier pickup order (informational)', () => {
+  it('says yes without offering to set it (the hold path is this chat’s order only)', () => {
+    expect(payInStoreInfoReply('A-202612-000003', 231800)).toBe(
+      'Sí, puede pagarlo en la tienda al recogerlo. Su pedido *A-202612-000003* ($2,318.00) es para recoger en tienda; lo paga en caja cuando pase por él.',
+    );
+    expect(payInStoreInfoReply(null, 231800)).toBe(
+      'Sí, puede pagarlo en la tienda al recogerlo. Su pedido ($2,318.00) es para recoger en tienda; lo paga en caja cuando pase por él.',
+    );
   });
 });
 

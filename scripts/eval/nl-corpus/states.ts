@@ -271,6 +271,8 @@ export const OWED_CROQUETAS_NAME =
 function owedTwo(
   now: number,
   croquetas: 'pickup' | 'delivery' | 'unknown',
+  // T16: the backend's fulfillmentMode on A-202612-000003 (absent if unset).
+  fulfillmentMode?: 'PICKUP' | 'DELIVERY',
 ): NlStateFixture {
   const unpaid = (total: number): Partial<OrderHistoryResponse> => ({
     paymentStatus: 'CREDIT',
@@ -321,6 +323,7 @@ function owedTwo(
       },
     ],
     ...(croquetas === 'delivery' ? {} : { shippingAddress: null }),
+    ...(fulfillmentMode === undefined ? {} : { fulfillmentMode }),
   });
   return {
     ...EMPTY,
@@ -446,6 +449,10 @@ export function stateFixture(name: NlStateName, now: number): NlStateFixture {
       return owedTwo(now, 'delivery');
     case 'owed_two_unknown':
       return owedTwo(now, 'unknown');
+    case 'owed_two_mode_pickup':
+      return owedTwo(now, 'unknown', 'PICKUP');
+    case 'owed_two_mode_delivery':
+      return owedTwo(now, 'unknown', 'DELIVERY');
     case 'restock_open':
       return {
         ...EMPTY,

@@ -1,4 +1,7 @@
-import { parseOrderHistoryResponse } from './sales.dto';
+import {
+  dropInvalidHistoryFulfillmentModes,
+  parseOrderHistoryResponse,
+} from './sales.dto';
 
 /** Real `GET /chatbot-api/customers/by-phone/:phone/orders` entry (§4.4.9). */
 const order = () => ({
@@ -122,5 +125,64 @@ describe('parseOrderHistoryResponse: payment reminders (audit S25a, additive)', 
     expect(parsed).not.toBeNull();
     expect(parsed?.value[0].paymentState).toBeUndefined();
     expect(parsed?.value[0].paymentDueAt).toBeUndefined();
+  });
+});
+
+describe('parseOrderHistoryResponse: fulfillmentMode (natural-language T16, additive)', () => {
+  it.each(['DELIVERY', 'PICKUP'] as const)(
+    'reads fulfillmentMode %s',
+    (fulfillmentMode) => {
+      const body = { ...order(), fulfillmentMode };
+      const parsed = parseOrderHistoryResponse([body]);
+      expect(parsed?.value).toEqual([body]);
+      expect(parsed?.unknownKeys).toEqual([]);
+    },
+  );
+
+  it('a null fulfillmentMode is kept as null', () => {
+    const body = { ...order(), fulfillmentMode: null };
+    expect(parseOrderHistoryResponse([body])?.value).toEqual([body]);
+  });
+
+  it('absent keeps today’s shape (no key added)', () => {
+    const [row] = parseOrderHistoryResponse([order()])!.value;
+    expect('fulfillmentMode' in row).toBe(false);
+  });
+
+  it.each([['SHIPPING'], ['pickup'], [42], [{}]])(
+    'an unknown fulfillmentMode %j reads as unknown and never drops the order',
+    (fulfillmentMode) => {
+      const parsed = parseOrderHistoryResponse([
+        { ...order(), fulfillmentMode },
+        { ...order(), saleId: 's-2', fulfillmentMode: 'PICKUP' },
+      ]);
+      expect(parsed?.value).toHaveLength(2);
+      expect('fulfillmentMode' in parsed!.value[0]).toBe(false);
+      expect(parsed?.value[1].fulfillmentMode).toBe('PICKUP');
+    },
+  );
+});
+
+describe('dropInvalidHistoryFulfillmentModes (natural-language T16)', () => {
+  it('removes only invalid values and counts them; valid, null and absent untouched', () => {
+    const body = [
+      { ...order(), fulfillmentMode: 'SHIPPING' },
+      { ...order(), fulfillmentMode: 'DELIVERY' },
+      { ...order(), fulfillmentMode: null },
+      order(),
+    ];
+    const { body: next, dropped } = dropInvalidHistoryFulfillmentModes(body);
+    expect(dropped).toBe(1);
+    expect(next).toEqual([order(), body[1], body[2], body[3]]);
+  });
+
+  it('returns the same body when nothing is invalid or the shape is not an array', () => {
+    const body = [order()];
+    expect(dropInvalidHistoryFulfillmentModes(body)).toEqual({
+      body,
+      dropped: 0,
+    });
+    const odd = { orders: [] };
+    expect(dropInvalidHistoryFulfillmentModes(odd).body).toBe(odd);
   });
 });

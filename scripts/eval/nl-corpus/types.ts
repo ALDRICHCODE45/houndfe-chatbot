@@ -58,7 +58,14 @@ export type NlStateName =
    */
   | 'owed_two_pickup'
   | 'owed_two_delivery'
-  | 'owed_two_unknown';
+  | 'owed_two_unknown'
+  /**
+   * natural-language T16 (S17, S18): the same two orders with the backend's
+   * `fulfillmentMode` on A-202612-000003 (no address, not this chat's
+   * order — this chat's order is the $178 one): `PICKUP` / `DELIVERY`.
+   */
+  | 'owed_two_mode_pickup'
+  | 'owed_two_mode_delivery';
 
 /** T14: the tool call of a case's `before` turn in the oracle dry run. */
 export interface NlBeforeOracle {

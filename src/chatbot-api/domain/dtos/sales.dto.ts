@@ -181,7 +181,16 @@ export interface OrderHistoryResponse {
   /** Audit S25a (additive): the live payment state; absent from older
    *  backends and when the value is unknown to this bot. */
   paymentState?: SalePaymentState;
+  /** natural-language T16 (additive, customer-pets contract §6.1): how the
+   *  order is received — the sale's own mode, else the POS delivery method
+   *  (STORE_PICKUP → PICKUP, CARRIER / OWN_ROUTE → DELIVERY), else `null`.
+   *  A DELIVERY order may have `shippingAddress: null`. Absent from older
+   *  backends and when the value is unknown to this bot (logged by name). */
+  fulfillmentMode?: OrderFulfillmentMode | null;
 }
+
+export const ORDER_FULFILLMENT_MODES = ['DELIVERY', 'PICKUP'] as const;
+export type OrderFulfillmentMode = (typeof ORDER_FULFILLMENT_MODES)[number];
 
 /** `status` is the pet's CURRENT status; the rest is the frozen snapshot. */
 export type OrderHistoryLinePet =
@@ -218,6 +227,8 @@ const historyLinePet = z.union([
     status: z.null(),
   }),
 ]);
+
+const historyFulfillmentMode = z.enum(ORDER_FULFILLMENT_MODES).nullable();
 
 const orderHistorySchema = z.array(
   z.object({
@@ -257,6 +268,8 @@ const orderHistorySchema = z.array(
     // Audit S25a (additive, tolerant): a malformed value reads as absent.
     paymentDueAt: z.string().nullable().optional().catch(undefined),
     paymentState: salePaymentStateField,
+    // T16 (additive, tolerant): an unknown value reads as absent (unknown).
+    fulfillmentMode: historyFulfillmentMode.optional().catch(undefined),
   }),
 );
 
@@ -293,6 +306,34 @@ export function dropInvalidHistoryLinePets(body: unknown): {
   return { body: dropped === 0 ? body : next, dropped };
 }
 
+/**
+ * natural-language T16: an order whose `fulfillmentMode` is not DELIVERY,
+ * PICKUP or null loses the key (the order reads as «mode unknown» and the
+ * bot falls back to its inference) instead of failing the history. Returns
+ * a copy and how many were removed, so the caller can warn by name only;
+ * anything that is not the documented array shape is returned untouched.
+ */
+export function dropInvalidHistoryFulfillmentModes(body: unknown): {
+  body: unknown;
+  dropped: number;
+} {
+  if (!Array.isArray(body)) return { body, dropped: 0 };
+  let dropped = 0;
+  const next = body.map((order: unknown) => {
+    if (
+      typeof order !== 'object' ||
+      order === null ||
+      !('fulfillmentMode' in order)
+    )
+      return order;
+    const { fulfillmentMode, ...rest } = order;
+    if (historyFulfillmentMode.safeParse(fulfillmentMode).success) return order;
+    dropped += 1;
+    return rest;
+  });
+  return { body: dropped === 0 ? body : next, dropped };
+}
+
 /** `GET /chatbot-api/customers/by-phone/:phone/orders`; null on contract breaks.
  *  Names and unit prices are historical: never a price for a new sale. */
 export function parseOrderHistoryResponse(
@@ -304,11 +345,12 @@ export function parseOrderHistoryResponse(
   return {
     ...read,
     value: read.value.map((order) => {
-      const { paymentDueAt, paymentState, ...rest } = order;
+      const { paymentDueAt, paymentState, fulfillmentMode, ...rest } = order;
       return {
         ...rest,
         ...(paymentDueAt === undefined ? {} : { paymentDueAt }),
         ...(paymentState === undefined ? {} : { paymentState }),
+        ...(fulfillmentMode === undefined ? {} : { fulfillmentMode }),
       };
     }),
   };

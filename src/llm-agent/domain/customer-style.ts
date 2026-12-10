@@ -483,6 +483,16 @@ const TU_PHRASES: ReadonlyArray<readonly [string, string]> = [
     'Sí, puedes pagarlo en la tienda al recogerlo. ¿Quieres que te lo deje así?',
   ],
   ['¿Quiere que se lo deje así?', '¿Quieres que te lo deje así?'],
+  // natural-language T16 (S18): the informational yes of an earlier pickup
+  // order (after the full ask pair above, so that one keeps its own text).
+  [
+    'Sí, puede pagarlo en la tienda al recogerlo. ',
+    'Sí, puedes pagarlo en la tienda al recogerlo. ',
+  ],
+  [
+    '; lo paga en caja cuando pase por él.',
+    '; lo pagas en caja cuando pases por él.',
+  ],
   [
     ': puede pagarlo por transferencia o en la tienda al recogerlo.',
     ': puedes pagarlo por transferencia o en la tienda al recogerlo.',
